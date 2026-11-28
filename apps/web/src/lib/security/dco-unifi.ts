@@ -1,12 +1,12 @@
 /**
  * UniFi OS (Network 11.x) read-only client for the DCO inventory sync
  * (docs/design/dco-visibility.md §5.1, §10). One session per run: login, four GETs, logout.
- * A 429 (login rate limit) or 403 (bad credentials / no permission) throws UnifiBackoffError:
+ * A 429 (login rate limit), 403 or 401 (bad credentials / no permission) throws UnifiBackoffError:
  * the caller backs off instead of retrying. Nothing here is ever retried.
  */
 import https from 'node:https'
 
-export interface UnifiConn { host: string; site: string; verifyTls: boolean }
+export interface UnifiConn { host: string; site: string; verifyTls: boolean; caPem?: string }
 export interface UnifiCreds extends UnifiConn { username: string; password: string }
 export type Http = (req: { method: string; path: string; headers: Record<string, string>; body?: string }) =>
   Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }>
@@ -15,7 +15,7 @@ export interface UnifiData {
   clients: Array<{ mac: string; ip?: string; hostname?: string; name?: string; oui?: string }>
   users: Array<{ mac: string; name?: string; use_fixedip?: boolean }>
   devices: Array<{ mac: string; ip?: string; name?: string; model?: string; ethernet_table?: Array<{ mac?: string }> }>
-  networks: Array<{ name: string; ip_subnet?: string }>
+  networks: Array<{ name: string; ip_subnet?: string; purpose?: string }>
 }
 
 export class UnifiBackoffError extends Error {
@@ -27,7 +27,7 @@ export const backoffMs = (failures: number): number => Math.min(15 * 60_000 * 2 
 
 export const nodeHttp = (c: UnifiConn): Http => req => new Promise((resolve, reject) => {
   const [hostname, port] = c.host.split(':')
-  const r = https.request({ hostname, port: port || 443, path: req.path, method: req.method, headers: req.headers, rejectUnauthorized: c.verifyTls, timeout: 15_000 }, res => {
+  const r = https.request({ hostname, port: port || 443, path: req.path, method: req.method, headers: req.headers, rejectUnauthorized: c.verifyTls, ca: c.caPem || undefined, timeout: 15_000 }, res => {
     const chunks: Buffer[] = []
     res.on('data', (d: Buffer) => chunks.push(d))
     res.on('end', () => resolve({ status: res.statusCode ?? 500, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }))
@@ -39,7 +39,7 @@ export const nodeHttp = (c: UnifiConn): Http => req => new Promise((resolve, rej
 
 export async function fetchUnifi(c: UnifiCreds, http: Http = nodeHttp(c)): Promise<UnifiData> {
   const check = (status: number, what: string) => {
-    if (status === 429 || status === 403) throw new UnifiBackoffError(status)
+    if (status === 429 || status === 403 || status === 401) throw new UnifiBackoffError(status)
     if (status !== 200) throw new Error(`UniFi ${what} responded ${status}`)
   }
   const login = await http({ method: 'POST', path: '/api/auth/login', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: c.username, password: c.password }) })

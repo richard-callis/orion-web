@@ -9,6 +9,7 @@
  */
 import { prisma } from '@/lib/db'
 import type { UnifiData } from './dco-unifi'
+import { getConfigJson, setConfigJson } from './dco-config'
 
 export interface Vlan { name: string; cidr: string; trust: 'trusted' | 'iot' | 'guest'; allow?: string[] }
 export interface Seen { mac: string; ip: string | null; name: string | null; vendor: string | null; kind: string; static: boolean; extraMacs: string[] }
@@ -44,10 +45,16 @@ async function live(id: string) {
   for (let hops = 0; a?.mergedIntoId && hops < 5; hops++) a = await prisma.asset.findUnique({ where: { id: a.mergedIntoId } })
   return a && !a.mergedIntoId ? a : null
 }
-const byAddress = async (kind: string, value: string, assetWhere: object = {}) => {
-  const a = await prisma.assetAddress.findFirst({ where: { kind, value, validTo: null, asset: { mergedIntoId: null, ...assetWhere } }, select: { assetId: true } })
+const byAddress = async (kind: string, value: string, assetWhere: object = {}, bindingWhere: object = {}) => {
+  const a = await prisma.assetAddress.findFirst({ where: { kind, value, validTo: null, ...bindingWhere, asset: { mergedIntoId: null, ...assetWhere } }, select: { assetId: true } })
   return a ? live(a.assetId) : null
 }
+const byMacKey = async (mac: string) => {
+  const a = await prisma.asset.findUnique({ where: { key: `mac:${mac}` }, select: { id: true } })
+  return a ? live(a.id) : null
+}
+/** A k8s node's IP binding only joins a client while the k8s sync keeps it fresh. */
+const NODE_BINDING_FRESH_MS = 5 * 60_000
 
 function newEventSeverity(a: { macRandomised: boolean }, trust: string) { return a.macRandomised && trust !== 'trusted' ? 20 : 50 }
 
@@ -66,41 +73,76 @@ export function unifiSeen(d: UnifiData): Seen[] {
 }
 
 export async function syncUnifi(d: UnifiData, vlans: Vlan[], vips: ReadonlySet<string>, now = new Date()) {
-  const baselined = (await prisma.assetAddress.count({ where: { source: { startsWith: 'unifi' } } })) > 0
-  const nets = d.networks.flatMap(n => (n.ip_subnet ? [{ name: n.name, cidr: n.ip_subnet }] : []))
+  const baselined = (await getConfigJson<boolean>('dco.unifi.baselined')) === true
+  const nets = d.networks.flatMap(n => (n.ip_subnet ? [{ name: n.name, cidr: n.ip_subnet, guest: n.purpose === 'guest' }] : []))
+  const deviceByIp = new Map<string, string>() // management IPs of the devices in this payload
+  const boundIps = new Set<string>()
   for (const s of unifiSeen(d)) {
-    const vlan = (s.ip && (vlans.find(v => inCidr(s.ip!, v.cidr)) ?? nets.find(n => inCidr(s.ip!, n.cidr)))?.name) || null
-    const trust = (s.ip && vlans.find(v => inCidr(s.ip!, v.cidr))?.trust) || 'trusted'
+    const cfgVlan = s.ip ? vlans.find(v => inCidr(s.ip!, v.cidr)) : undefined
+    const net = s.ip ? nets.find(n => inCidr(s.ip!, n.cidr)) : undefined
+    const vlan = (cfgVlan ?? net)?.name || null
+    const trust = cfgVlan?.trust ?? (net?.guest ? 'guest' : 'trusted')
     // A VIP address is never an asset of its own client: it is recorded on the vip asset, never alerted.
     if (s.ip && vips.has(s.ip)) {
-      const vip = (await byAddress('ipv4', s.ip)) ?? await prisma.asset.create({ data: { key: `vip:${s.ip}`, kind: 'vip', name: `vip ${s.ip}`, primaryIp: s.ip, expectedPower: 'always_on', firstSeen: now, lastSeen: now } })
+      const vipKey = `vip:${s.ip}`
+      const vip = (await prisma.asset.findUnique({ where: { key: vipKey } }))
+        ?? await prisma.asset.create({ data: { key: vipKey, kind: 'vip', name: `vip ${s.ip}`, primaryIp: s.ip, expectedPower: 'always_on', firstSeen: now, lastSeen: now } })
       await touch(vip.id, 'ipv4', s.ip, 'unifi', now)
+      // The holding MAC is recorded as a time-bounded row on the vip asset; the holder's own asset is still refreshed.
+      const held = `${s.ip}@${s.mac}`
+      await prisma.assetAddress.updateMany({ where: { assetId: vip.id, kind: 'vip_holder', validTo: null, value: { not: held } }, data: { validTo: now } })
+      await touch(vip.id, 'vip_holder', held, 'unifi', now)
+      await prisma.asset.update({ where: { id: vip.id }, data: { lastSeen: now } })
+      const holder = (await byAddress('mac', s.mac)) ?? (await byMacKey(s.mac))
+      if (holder) {
+        await touch(holder.id, 'mac', s.mac, 'unifi', now)
+        await prisma.asset.update({ where: { id: holder.id }, data: { lastSeen: now } })
+      }
       continue
     }
+    // IPs are not identity: a client joins a device only on an IP that device holds in this same payload,
+    // and a k8s node only while the k8s sync keeps its binding fresh.
+    const deviceId = s.kind !== 'network' && s.ip ? deviceByIp.get(s.ip) : undefined
     let asset = (await byAddress('mac', s.mac))
-      ?? (s.ip ? await byAddress('ipv4', s.ip, { kind: { in: ['k8s_node', 'network'] } }) : null)
-      ?? await prisma.asset.findUnique({ where: { key: `mac:${s.mac}` } })
+      ?? (deviceId ? await live(deviceId) : null)
+      ?? (s.ip ? await byAddress('ipv4', s.ip, { kind: 'k8s_node' }, { source: { startsWith: 'k8s' }, lastSeen: { gte: new Date(now.getTime() - NODE_BINDING_FRESH_MS) } }) : null)
+      ?? await byMacKey(s.mac)
     const created = !asset
+    // One IP is bound once per run: a second client reporting it (a stale lease) is not allowed to take it over.
+    const ip = s.ip && !boundIps.has(s.ip) ? s.ip : null
+    if (ip) boundIps.add(ip)
     if (!asset) {
-      asset = await prisma.asset.create({ data: { key: `mac:${s.mac}`, kind: s.kind, name: s.name ?? s.mac, primaryMac: s.mac, macRandomised: randomised(s.mac), primaryIp: s.ip, vendor: s.vendor, vlan, tags: s.static ? ['static'] : [], firstSeen: now, lastSeen: now } })
-      if (baselined) await emit('dco.asset.new', 'unifi', newEventSeverity(asset, trust), `New device on the network: ${asset.name}`, `dco.asset.new:${asset.key}`, { assetId: asset.id, assetKey: asset.key, mac: s.mac, src_ip: s.ip, vlan, macRandomised: asset.macRandomised }, now)
+      asset = await prisma.asset.create({ data: { key: `mac:${s.mac}`, kind: s.kind, name: s.name ?? s.mac, primaryMac: s.mac, macRandomised: randomised(s.mac), primaryIp: ip, vendor: s.vendor, vlan, tags: s.static ? ['static'] : [], firstSeen: now, lastSeen: now } })
+      // Titles never carry the device-chosen hostname: correlation rules regex-match titles.
+      if (baselined) await emit('dco.asset.new', 'unifi', newEventSeverity(asset, trust), `New device on the network: ${s.mac}${s.vendor ? ` (${s.vendor})` : ''}`, `dco.asset.new:${asset.key}`, { assetId: asset.id, assetKey: asset.key, mac: s.mac, name: s.name, src_ip: s.ip, vlan, macRandomised: asset.macRandomised }, now)
     }
-    for (const mac of [s.mac, ...s.extraMacs]) await touch(asset.id, 'mac', mac, 'unifi', now)
+    if (s.kind === 'network' && s.ip) deviceByIp.set(s.ip, asset.id)
+    for (const mac of [s.mac, ...s.extraMacs]) {
+      if (mac !== s.mac) {
+        // A NIC the device lists as its own: an asset already created for that MAC is merged into the device.
+        const open = await prisma.assetAddress.findFirst({ where: { kind: 'mac', value: mac, validTo: null }, select: { assetId: true } })
+        const other = open && open.assetId !== asset.id ? await live(open.assetId) : null
+        if (other && other.id !== asset.id) await prisma.asset.update({ where: { id: other.id }, data: { mergedIntoId: asset.id } })
+      }
+      await touch(asset.id, 'mac', mac, 'unifi', now)
+    }
     if (s.name && !created && asset.name === asset.primaryMac) await prisma.asset.update({ where: { id: asset.id }, data: { name: s.name } })
-    const isStatic = s.static || asset.tags.includes('static')
     let primaryIp = asset.primaryIp
-    if (s.ip) {
+    if (ip) {
       const src = `unifi:${s.mac}`
-      const isNew = await touch(asset.id, 'ipv4', s.ip, src, now)
+      const isNew = await touch(asset.id, 'ipv4', ip, src, now)
       // A static asset must show a different IP on two polls in a row (the binding is already live) before it counts as changed.
-      if (!(isStatic && primaryIp && primaryIp !== s.ip && isNew)) {
-        await prisma.assetAddress.updateMany({ where: { assetId: asset.id, kind: 'ipv4', source: src, validTo: null, value: { not: s.ip } }, data: { validTo: now } })
-        if (primaryIp !== s.ip) {
-          if (isStatic && primaryIp) await emit('dco.asset.ip_changed', 'unifi', 30, `${asset.name}: static IP changed ${primaryIp} → ${s.ip}`, `dco.asset.ip_changed:${asset.id}:${s.ip}`, { assetId: asset.id, assetKey: asset.key, src_ip: s.ip, previousIp: primaryIp }, now)
-          primaryIp = s.ip
+      if (!(s.static && primaryIp && primaryIp !== ip && isNew)) {
+        await prisma.assetAddress.updateMany({ where: { assetId: asset.id, kind: 'ipv4', source: src, validTo: null, value: { not: ip } }, data: { validTo: now } })
+        if (primaryIp !== ip) {
+          if (s.static && primaryIp) await emit('dco.asset.ip_changed', 'unifi', 30, `Static IP changed on ${asset.primaryMac ?? asset.key}: ${primaryIp} → ${ip}`, `dco.asset.ip_changed:${asset.id}:${ip}`, { assetId: asset.id, assetKey: asset.key, name: asset.name, src_ip: ip, previousIp: primaryIp }, now)
+          primaryIp = ip
         }
       }
     }
-    await prisma.asset.update({ where: { id: asset.id }, data: { lastSeen: now, primaryIp, vlan, ...(s.static && !asset.tags.includes('static') ? { tags: [...asset.tags, 'static'] } : {}) } })
+    // The static tag follows the DHCP reservation in UniFi; vlan is only recomputed when the client has an IP.
+    const tags = s.static ? [...new Set([...asset.tags, 'static'])] : asset.tags.filter(t => t !== 'static')
+    await prisma.asset.update({ where: { id: asset.id }, data: { lastSeen: now, primaryIp, tags, ...(s.ip ? { vlan } : {}) } })
   }
+  if (!baselined) await setConfigJson('dco.unifi.baselined', true)
 }

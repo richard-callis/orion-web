@@ -3,12 +3,13 @@ type Row = Record<string, any>
 let seq = 0
 
 export function fakeDb() {
-  const t: Record<string, Row[]> = { asset: [], assetAddress: [], securityEvent: [] }
+  const t: Record<string, Row[]> = { asset: [], assetAddress: [], securityEvent: [], securityConfig: [] }
   const match = (name: string, row: Row, where: Row = {}): boolean => Object.entries(where).every(([k, c]) => {
     if (k === 'asset') return match('asset', t.asset.find(a => a.id === row.assetId) ?? {}, c)
     const v = row[k] ?? null
     if (c && typeof c === 'object' && !(c instanceof Date)) {
-      if ('not' in c) return v !== c.not
+      if ('not' in c) return v !== null && v !== c.not
+      if ('gte' in c) return v !== null && v >= c.gte
       if ('in' in c) return c.in.includes(v)
       if ('notIn' in c) return !c.notIn.includes(v)
       if ('startsWith' in c) return typeof v === 'string' && v.startsWith(c.startsWith)
@@ -20,12 +21,16 @@ export function fakeDb() {
     findFirst: async ({ where }: Row) => t[name].find(r => match(name, r, where)) ?? null,
     findMany: async ({ where }: Row = {}) => t[name].filter(r => match(name, r, where)),
     count: async ({ where }: Row = {}) => t[name].filter(r => match(name, r, where)).length,
-    create: async ({ data }: Row) => { const r = { id: `${name}-${++seq}`, tags: [], macRandomised: false, mergedIntoId: null, validTo: null, ...defaults(), ...data }; t[name].push(r); return r },
+    create: async ({ data }: Row) => {
+      // Mirror the unique key and the partial unique index on open (kind, value) bindings.
+      if (name === 'asset' && t.asset.some(r => r.key === data.key)) throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002' })
+      if (name === 'assetAddress' && (data.validTo ?? null) === null && t.assetAddress.some(r => r.kind === data.kind && r.value === data.value && r.validTo === null)) throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002' })
+      const r = { id: `${name}-${++seq}`, tags: [], macRandomised: false, mergedIntoId: null, validTo: null, ...defaults(), ...data }; t[name].push(r); return r },
     update: async ({ where, data }: Row) => { const r = t[name].find(x => match(name, x, where))!; Object.assign(r, data); return r },
     updateMany: async ({ where, data }: Row) => { const rs = t[name].filter(r => match(name, r, where)); rs.forEach(r => Object.assign(r, data)); return { count: rs.length } },
   })
   const prisma = {
-    asset: model('asset'), assetAddress: model('assetAddress'), securityEvent: model('securityEvent'),
+    asset: model('asset', () => ({ known: false, expectedPower: 'unknown' })), assetAddress: model('assetAddress'), securityEvent: model('securityEvent'), securityConfig: model('securityConfig'),
   }
   return { prisma, t }
 }

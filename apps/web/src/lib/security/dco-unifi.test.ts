@@ -29,7 +29,7 @@ describe('fetchUnifi', () => {
     expect(seen[1]).toMatchObject({ Cookie: 'TOKEN=abc', 'X-Csrf-Token': 'csrf1' })
   })
 
-  it.each([429, 403])('login answered %i: back-off error, no data request, no retry', async status => {
+  it.each([429, 403, 401])('login answered %i: back-off error, no data request, no retry', async status => {
     const { http, calls } = script({ '/api/auth/login': { status } })
     await expect(fetchUnifi(creds, http)).rejects.toBeInstanceOf(UnifiBackoffError)
     expect(calls).toEqual(['POST /api/auth/login'])

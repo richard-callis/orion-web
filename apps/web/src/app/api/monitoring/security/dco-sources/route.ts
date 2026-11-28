@@ -9,47 +9,84 @@ import { requireAdmin } from '@/lib/auth'
 import { prisma } from '@/lib/db'
 import { readVaultSecret, updateVaultSecret } from '@/lib/vault'
 import { DCO_GLOBAL_SOURCES } from '@/lib/security/dco-sources'
-import { getConfigJson, getVlans, setConfigJson, UNIFI_VAULT_PATH, type UnifiSettings } from '@/lib/security/dco-config'
+import { getConfigJson, getVips, getVlans, setConfigJson, UNIFI_VAULT_PATH, type Backoff, type UnifiSettings, type UnifiStatus } from '@/lib/security/dco-config'
 import type { Vlan } from '@/lib/security/dco-inventory'
 
 export const dynamic = 'force-dynamic'
 
 const HOST = /^[A-Za-z0-9.-]+(:\d{1,5})?$/
 const SITE = /^[A-Za-z0-9_-]{1,64}$/
+const ALLOW = /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}:\d{1,5}$/
 const validCidr = (c: unknown) => typeof c === 'string' && /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(c) && c.split(/[./]/).every((n, i) => Number(n) <= (i < 4 ? 255 : 32))
+const validIp = (v: unknown) => typeof v === 'string' && /^\d{1,3}(\.\d{1,3}){3}$/.test(v) && v.split('.').every(n => Number(n) <= 255)
+const validHost = (h: string) => HOST.test(h) && Number(h.split(':')[1] ?? 0) <= 65535
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
 export async function GET() {
   try { await requireAdmin() } catch { return NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   const unifi = (await getConfigJson<UnifiSettings>('dco.unifi')) ?? { enabled: false, host: '', site: 'default', verifyTls: true }
-  const creds = await readVaultSecret(UNIFI_VAULT_PATH).catch(() => null)
-  return NextResponse.json({ unifi: { ...unifi, hasCredentials: !!(creds?.username && creds.password) }, vlans: await getVlans() })
+  let hasCredentials: boolean | null = null
+  let vaultError = false
+  try { const creds = await readVaultSecret(UNIFI_VAULT_PATH); hasCredentials = !!(creds?.username && creds.password) } catch { vaultError = true }
+  return NextResponse.json({
+    unifi: { ...unifi, hasCredentials, ...(vaultError ? { vaultError } : {}) },
+    vlans: await getVlans(), vips: [...await getVips()],
+    backoff: await getConfigJson<Backoff>('dco.unifi.backoff'), status: await getConfigJson<UnifiStatus>('dco.unifi.status'),
+  })
 }
 
 export async function PUT(request: Request) {
   try { await requireAdmin() } catch { return NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
-  const body = await request.json().catch(() => null) as { unifi?: Partial<UnifiSettings> & { username?: string; password?: string }; vlans?: Vlan[] } | null
+  const body = await request.json().catch(() => null) as { unifi?: unknown; vlans?: unknown; vips?: unknown } | null
   const bad = (error: string) => NextResponse.json({ error }, { status: 400 })
-  if (!body) return bad('Invalid JSON')
+  if (!isObj(body)) return bad('Invalid JSON')
 
-  if (body.vlans) {
-    if (!body.vlans.every(v => v.name && validCidr(v.cidr) && ['trusted', 'iot', 'guest'].includes(v.trust))) return bad('Each VLAN needs a name, an IPv4 CIDR and trust trusted|iot|guest')
-    await setConfigJson('dco.vlans', body.vlans.map(v => ({ name: v.name, cidr: v.cidr, trust: v.trust, allow: v.allow ?? [] })))
+  // Validate everything first: a request rejected with 400 changes nothing.
+  let vlans: Vlan[] | undefined
+  if (body.vlans !== undefined) {
+    const ok = Array.isArray(body.vlans) && body.vlans.every(v => isObj(v) && typeof v.name === 'string' && v.name.length > 0 && v.name.length <= 64 && validCidr(v.cidr) &&
+      ['trusted', 'iot', 'guest'].includes(v.trust as string) && (v.allow === undefined || (Array.isArray(v.allow) && v.allow.every(a => typeof a === 'string' && ALLOW.test(a)))))
+    if (!ok) return bad('Each VLAN needs a name, an IPv4 CIDR, trust trusted|iot|guest and allow entries like 10.0.0.0/24:443')
+    vlans = (body.vlans as Vlan[]).map(v => ({ name: v.name, cidr: v.cidr, trust: v.trust, allow: v.allow ?? [] }))
   }
-  if (body.unifi) {
-    const { username, password, ...s } = body.unifi
-    const prev = (await getConfigJson<UnifiSettings>('dco.unifi')) ?? { enabled: false, host: '', site: 'default', verifyTls: true }
-    const next: UnifiSettings = { enabled: s.enabled ?? prev.enabled, host: s.host ?? prev.host, site: s.site ?? prev.site, verifyTls: s.verifyTls ?? prev.verifyTls }
-    if (next.host && !HOST.test(next.host)) return bad('Invalid host')
+  if (body.vips !== undefined && !(Array.isArray(body.vips) && body.vips.every(validIp))) return bad('vips must be a list of IPv4 addresses')
+
+  let next: UnifiSettings | undefined
+  let prev: UnifiSettings | undefined
+  let creds: { username: string; password: string } | undefined
+  if (body.unifi !== undefined) {
+    if (!isObj(body.unifi)) return bad('unifi must be an object')
+    const { username, password, enabled, host, site, verifyTls, caPem } = body.unifi
+    if (enabled !== undefined && typeof enabled !== 'boolean') return bad('enabled must be true or false')
+    if (verifyTls !== undefined && typeof verifyTls !== 'boolean') return bad('verifyTls must be true or false')
+    if ((host !== undefined && typeof host !== 'string') || (site !== undefined && typeof site !== 'string')) return bad('host and site must be strings')
+    if ((username !== undefined && typeof username !== 'string') || (password !== undefined && typeof password !== 'string')) return bad('username and password must be strings')
+    if (caPem !== undefined && (typeof caPem !== 'string' || caPem.length > 16384 || (caPem !== '' && !caPem.includes('-----BEGIN CERTIFICATE-----')))) return bad('caPem must be a PEM certificate')
+    prev = (await getConfigJson<UnifiSettings>('dco.unifi')) ?? { enabled: false, host: '', site: 'default', verifyTls: true }
+    next = { enabled: enabled ?? prev.enabled, host: (host as string | undefined) ?? prev.host, site: (site as string | undefined) ?? prev.site, verifyTls: verifyTls ?? prev.verifyTls, caPem: (caPem as string | undefined) ?? prev.caPem }
+    if (next.host && !validHost(next.host)) return bad('Invalid host')
     if (!SITE.test(next.site)) return bad('Invalid site')
     if ((username === undefined) !== (password === undefined)) return bad('Send username and password together')
-    try {
-      if (username !== undefined && password !== undefined) { await updateVaultSecret(UNIFI_VAULT_PATH, { username, password }); await setConfigJson('dco.unifi.backoff', { until: new Date(0).toISOString(), failures: 0 }) }
-      const creds = await readVaultSecret(UNIFI_VAULT_PATH).catch(() => null)
-      if (next.enabled && !(next.host && creds?.username && creds.password)) return bad('Enabling UniFi needs a host and credentials')
-    } catch { return NextResponse.json({ error: 'Could not write credentials to Vault' }, { status: 502 }) }
+    if (username !== undefined && password !== undefined) creds = { username: username as string, password: password as string }
+  }
+
+  try {
+    if (next && next.enabled) {
+      const have = creds ?? await readVaultSecret(UNIFI_VAULT_PATH)
+      if (!(next.host && have?.username && have.password)) return bad('Enabling UniFi needs a host and credentials')
+    }
+    if (creds) await updateVaultSecret(UNIFI_VAULT_PATH, creds)
+  } catch { return NextResponse.json({ error: 'Could not reach Vault' }, { status: 502 }) }
+
+  if (vlans) await setConfigJson('dco.vlans', vlans)
+  if (body.vips !== undefined) await setConfigJson('dco.vips', body.vips)
+  if (next && prev) {
+    // New credentials, or a corrected host/site, end any back-off.
+    if (creds || next.host !== prev.host || next.site !== prev.site) await setConfigJson('dco.unifi.backoff', { until: new Date(0).toISOString(), failures: 0 })
     await setConfigJson('dco.unifi', next)
     if (next.enabled) {
-      await prisma.sourceHealth.upsert({ where: { source: 'unifi' }, update: { lastSeenAt: new Date() }, create: { source: 'unifi', lastSeenAt: new Date(), staleAfterMs: DCO_GLOBAL_SOURCES.unifi } })
+      // update: {} - only creation sets lastSeenAt; re-saving must not make a stale source look healthy
+      await prisma.sourceHealth.upsert({ where: { source: 'unifi' }, update: {}, create: { source: 'unifi', lastSeenAt: new Date(), staleAfterMs: DCO_GLOBAL_SOURCES.unifi } })
     } else await prisma.sourceHealth.deleteMany({ where: { source: 'unifi' } })
   }
   return GET()
