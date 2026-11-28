@@ -244,6 +244,24 @@ describe('UniFi identity: review findings', () => {
     expect(events('dco.asset.new')).toHaveLength(1)
   })
 
+  it('an empty first payload is not the baseline: the next real sync raises no events', async () => {
+    await syncUnifi(data([]), [], none, at(0))
+    await syncUnifi(data([{ mac: A, ip: '10.0.0.5' }, { mac: B, ip: '10.0.0.6' }]), [], none, at(1))
+    expect(assets()).toHaveLength(2)
+    expect(events()).toEqual([])
+  })
+
+  it('two clients on one listed VIP do not add address rows after the first run', async () => {
+    const vips = new Set(['10.0.0.50'])
+    const two = data([{ mac: A, ip: '10.0.0.50' }, { mac: B, ip: '10.0.0.50' }])
+    await baseline()
+    await syncUnifi(two, [], vips, at(1))
+    const rows = h.db.t.assetAddress.length
+    await syncUnifi(two, [], vips, at(2))
+    await syncUnifi(two, [], vips, at(3))
+    expect(h.db.t.assetAddress).toHaveLength(rows)
+  })
+
   it('a repeated ip_changed (same dedupKey) updates its row instead of adding one', async () => {
     const users = [{ mac: A, use_fixedip: true }]
     await baseline()

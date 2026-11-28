@@ -77,7 +77,8 @@ export async function syncUnifi(d: UnifiData, vlans: Vlan[], vips: ReadonlySet<s
   const nets = d.networks.flatMap(n => (n.ip_subnet ? [{ name: n.name, cidr: n.ip_subnet, guest: n.purpose === 'guest' }] : []))
   const deviceByIp = new Map<string, string>() // management IPs of the devices in this payload
   const boundIps = new Set<string>()
-  for (const s of unifiSeen(d)) {
+  const seen = unifiSeen(d)
+  for (const s of seen) {
     const cfgVlan = s.ip ? vlans.find(v => inCidr(s.ip!, v.cidr)) : undefined
     const net = s.ip ? nets.find(n => inCidr(s.ip!, n.cidr)) : undefined
     const vlan = (cfgVlan ?? net)?.name || null
@@ -87,12 +88,16 @@ export async function syncUnifi(d: UnifiData, vlans: Vlan[], vips: ReadonlySet<s
       const vipKey = `vip:${s.ip}`
       const vip = (await prisma.asset.findUnique({ where: { key: vipKey } }))
         ?? await prisma.asset.create({ data: { key: vipKey, kind: 'vip', name: `vip ${s.ip}`, primaryIp: s.ip, expectedPower: 'always_on', firstSeen: now, lastSeen: now } })
-      await touch(vip.id, 'ipv4', s.ip, 'unifi', now)
-      // The holding MAC is recorded as a time-bounded row on the vip asset; the holder's own asset is still refreshed.
-      const held = `${s.ip}@${s.mac}`
-      await prisma.assetAddress.updateMany({ where: { assetId: vip.id, kind: 'vip_holder', validTo: null, value: { not: held } }, data: { validTo: now } })
-      await touch(vip.id, 'vip_holder', held, 'unifi', now)
-      await prisma.asset.update({ where: { id: vip.id }, data: { lastSeen: now } })
+      // Only the first holder reported in a payload is recorded: two clients on one VIP (failover, stale lease) must not churn rows.
+      if (!boundIps.has(s.ip)) {
+        boundIps.add(s.ip)
+        await touch(vip.id, 'ipv4', s.ip, 'unifi', now)
+        // The holding MAC is recorded as a time-bounded row on the vip asset; the holder's own asset is still refreshed.
+        const held = `${s.ip}@${s.mac}`
+        await prisma.assetAddress.updateMany({ where: { assetId: vip.id, kind: 'vip_holder', validTo: null, value: { not: held } }, data: { validTo: now } })
+        await touch(vip.id, 'vip_holder', held, 'unifi', now)
+        await prisma.asset.update({ where: { id: vip.id }, data: { lastSeen: now } })
+      }
       const holder = (await byAddress('mac', s.mac)) ?? (await byMacKey(s.mac))
       if (holder) {
         await touch(holder.id, 'mac', s.mac, 'unifi', now)
@@ -144,5 +149,6 @@ export async function syncUnifi(d: UnifiData, vlans: Vlan[], vips: ReadonlySet<s
     const tags = s.static ? [...new Set([...asset.tags, 'static'])] : asset.tags.filter(t => t !== 'static')
     await prisma.asset.update({ where: { id: asset.id }, data: { lastSeen: now, primaryIp, tags, ...(s.ip ? { vlan } : {}) } })
   }
-  if (!baselined) await setConfigJson('dco.unifi.baselined', true)
+  // An empty payload (a controller still booting) is not a baseline: the next real sync would alert on every device.
+  if (!baselined && seen.length > 0) await setConfigJson('dco.unifi.baselined', true)
 }

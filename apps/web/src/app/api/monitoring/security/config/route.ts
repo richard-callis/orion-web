@@ -4,6 +4,9 @@ import { prisma } from '@/lib/db'
 
 export const dynamic = 'force-dynamic'
 
+/** dco.* keys are owned by the dco-sources route and the sync job; this generic page must neither read nor write them. */
+const notDco = { key: { not: { startsWith: 'dco.' } } }
+
 /** GET — Load security source configuration from SecurityConfig table */
 export async function GET() {
   try { await requireAdmin() } catch { return NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
@@ -11,7 +14,7 @@ export async function GET() {
   const envId = process.env.ENVIRONMENT_ID || ''
 
   const configs = await prisma.securityConfig.findMany({
-    where: envId ? { environmentId: envId } : {},
+    where: envId ? { environmentId: envId, ...notDco } : notDco,
     select: { key: true, value: true },
     take: 200,
   })
@@ -31,7 +34,7 @@ export async function PUT(request: Request) {
   const envId = process.env.ENVIRONMENT_ID || ''
   const config = await request.json() as Record<string, string>
 
-  const updates = Object.entries(config).map(([key, value]) =>
+  const updates = Object.entries(config).filter(([key]) => !key.startsWith('dco.')).map(([key, value]) =>
     prisma.securityConfig.upsert({
       where: {
         environmentId_key: { environmentId: envId, key },
@@ -53,7 +56,7 @@ export async function PUT(request: Request) {
 
   // Reload to return saved config
   const saved = await prisma.securityConfig.findMany({
-    where: envId ? { environmentId: envId } : {},
+    where: envId ? { environmentId: envId, ...notDco } : notDco,
     select: { key: true, value: true },
     take: 200,
   })
