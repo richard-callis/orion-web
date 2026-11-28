@@ -25,14 +25,14 @@ export function inCidr(ip: string, cidr: string): boolean {
   return Math.floor(toInt(ip) / size) === Math.floor(toInt(net) / size)
 }
 
-async function emit(type: string, source: string, severity: number, title: string, dedupKey: string, rawEvent: object, now: Date, environmentId: string | null = null) {
+export async function emit(type: string, source: string, severity: number, title: string, dedupKey: string, rawEvent: object, now: Date, environmentId: string | null = null) {
   const ex = await prisma.securityEvent.findFirst({ where: { dedupKey, source }, select: { id: true } })
   if (ex) await prisma.securityEvent.update({ where: { id: ex.id }, data: { lastSeen: now, rawEvent } })
   else await prisma.securityEvent.create({ data: { type, source, severity, title, rawEvent, dedupKey, environmentId, firstSeen: now, lastSeen: now } })
 }
 
 /** Refresh the live binding for (kind, value) on this asset; a binding held by another asset is closed (the value moved). True if a new binding was created. */
-async function touch(assetId: string, kind: string, value: string, source: string, now: Date): Promise<boolean> {
+export async function touch(assetId: string, kind: string, value: string, source: string, now: Date): Promise<boolean> {
   const open = await prisma.assetAddress.findFirst({ where: { kind, value, validTo: null }, select: { id: true, assetId: true } })
   if (open?.assetId === assetId) { await prisma.assetAddress.update({ where: { id: open.id }, data: { lastSeen: now } }); return false }
   if (open) await prisma.assetAddress.update({ where: { id: open.id }, data: { validTo: now } })
@@ -40,12 +40,12 @@ async function touch(assetId: string, kind: string, value: string, source: strin
   return true
 }
 
-async function live(id: string) {
+export async function live(id: string) {
   let a = await prisma.asset.findUnique({ where: { id } })
   for (let hops = 0; a?.mergedIntoId && hops < 5; hops++) a = await prisma.asset.findUnique({ where: { id: a.mergedIntoId } })
   return a && !a.mergedIntoId ? a : null
 }
-const byAddress = async (kind: string, value: string, assetWhere: object = {}, bindingWhere: object = {}) => {
+export const byAddress = async (kind: string, value: string, assetWhere: object = {}, bindingWhere: object = {}) => {
   const a = await prisma.assetAddress.findFirst({ where: { kind, value, validTo: null, ...bindingWhere, asset: { mergedIntoId: null, ...assetWhere } }, select: { assetId: true } })
   return a ? live(a.assetId) : null
 }
@@ -78,6 +78,15 @@ export async function syncUnifi(d: UnifiData, vlans: Vlan[], vips: ReadonlySet<s
   const deviceByIp = new Map<string, string>() // management IPs of the devices in this payload
   const boundIps = new Set<string>()
   const seen = unifiSeen(d)
+  // A locally-administered MAC is only suspicious when nothing explains it: UniFi-adopted devices (and their NICs), and
+  // anything the k8s sync knows by IP (pod IPs, k8s node IPs) are exempt. Phones with a private Wi-Fi address, and VMs or
+  // containers on hosts outside the snapshot (Docker, hypervisors), still count as random; that noise stays at sev 20.
+  const adoptedMacs = new Set(seen.filter(s => s.kind === 'network').flatMap(s => [s.mac, ...s.extraMacs]))
+  const k8sIps = new Set([
+    ...(await prisma.workloadAddress.findMany({ where: { validTo: null }, select: { ip: true } })).map(w => w.ip),
+    ...(await prisma.assetAddress.findMany({ where: { kind: 'ipv4', validTo: null, asset: { kind: 'k8s_node' } }, select: { value: true } })).map(a => a.value),
+  ])
+  const explained = (s: Seen) => adoptedMacs.has(s.mac) || (!!s.ip && k8sIps.has(s.ip))
   for (const s of seen) {
     const cfgVlan = s.ip ? vlans.find(v => inCidr(s.ip!, v.cidr)) : undefined
     const net = s.ip ? nets.find(n => inCidr(s.ip!, n.cidr)) : undefined
@@ -117,9 +126,9 @@ export async function syncUnifi(d: UnifiData, vlans: Vlan[], vips: ReadonlySet<s
     const ip = s.ip && !boundIps.has(s.ip) ? s.ip : null
     if (ip) boundIps.add(ip)
     if (!asset) {
-      asset = await prisma.asset.create({ data: { key: `mac:${s.mac}`, kind: s.kind, name: s.name ?? s.mac, primaryMac: s.mac, macRandomised: randomised(s.mac), primaryIp: ip, vendor: s.vendor, vlan, tags: s.static ? ['static'] : [], firstSeen: now, lastSeen: now } })
-      // Titles never carry the device-chosen hostname: correlation rules regex-match titles.
-      if (baselined) await emit('dco.asset.new', 'unifi', newEventSeverity(asset, trust), `New device on the network: ${s.mac}${s.vendor ? ` (${s.vendor})` : ''}`, `dco.asset.new:${asset.key}`, { assetId: asset.id, assetKey: asset.key, mac: s.mac, name: s.name, src_ip: s.ip, vlan, macRandomised: asset.macRandomised }, now)
+      asset = await prisma.asset.create({ data: { key: `mac:${s.mac}`, kind: s.kind, name: s.name ?? s.mac, primaryMac: s.mac, macRandomised: randomised(s.mac) && !explained(s), primaryIp: ip, vendor: s.vendor, vlan, tags: s.static ? ['static'] : [], firstSeen: now, lastSeen: now } })
+      // Titles carry nothing a device chooses (hostname, OUI vendor: a spoofed MAC prefix picks the vendor), because correlation rules regex-match titles.
+      if (baselined) await emit('dco.asset.new', 'unifi', newEventSeverity(asset, trust), `New device on the network: ${s.mac}`, `dco.asset.new:${asset.key}`, { assetId: asset.id, assetKey: asset.key, mac: s.mac, vendor: s.vendor, name: s.name, src_ip: s.ip, vlan, macRandomised: asset.macRandomised }, now)
     }
     if (s.kind === 'network' && s.ip) deviceByIp.set(s.ip, asset.id)
     for (const mac of [s.mac, ...s.extraMacs]) {
@@ -146,8 +155,9 @@ export async function syncUnifi(d: UnifiData, vlans: Vlan[], vips: ReadonlySet<s
       }
     }
     // The static tag follows the DHCP reservation in UniFi; vlan is only recomputed when the client has an IP.
+    const stillRandom = asset.macRandomised && !explained(s)
     const tags = s.static ? [...new Set([...asset.tags, 'static'])] : asset.tags.filter(t => t !== 'static')
-    await prisma.asset.update({ where: { id: asset.id }, data: { lastSeen: now, primaryIp, tags, ...(s.ip ? { vlan } : {}) } })
+    await prisma.asset.update({ where: { id: asset.id }, data: { lastSeen: now, primaryIp, tags, macRandomised: stillRandom, ...(s.ip ? { vlan } : {}) } })
   }
   // An empty payload (a controller still booting) is not a baseline: the next real sync would alert on every device.
   if (!baselined && seen.length > 0) await setConfigJson('dco.unifi.baselined', true)

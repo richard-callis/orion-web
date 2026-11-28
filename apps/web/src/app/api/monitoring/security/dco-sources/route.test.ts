@@ -1,7 +1,7 @@
 /** Sources form API: credentials go to Vault only, saving creates the health row, disabling deletes it. */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-const h = vi.hoisted(() => ({ cfg: new Map<string, string>(), vault: null as Record<string, string> | null, vaultWrites: [] as any[], health: [] as any[], fail: false, readFails: false }))
+const h = vi.hoisted(() => ({ cfg: new Map<string, string>(), vault: null as Record<string, string> | null, vaultWrites: [] as any[], health: [] as any[], fail: false, readFails: false, envHealth: [] as any[], envs: [{ id: 'e1', name: 'prod', type: 'cluster' }, { id: 'e2', name: 'lab', type: 'localhost' }] }))
 
 vi.mock('@/lib/auth', () => ({ requireAdmin: vi.fn(async () => ({})) }))
 vi.mock('@/lib/db', () => ({
@@ -10,6 +10,14 @@ vi.mock('@/lib/db', () => ({
       findFirst: vi.fn(async ({ where }: any) => (h.cfg.has(where.key) ? { id: where.key, value: h.cfg.get(where.key) } : null)),
       updateMany: vi.fn(async ({ where, data }: any) => { if (!h.cfg.has(where.key)) return { count: 0 }; h.cfg.set(where.key, data.value); return { count: 1 } }),
       create: vi.fn(async ({ data }: any) => { h.cfg.set(data.key, data.value) }),
+    },
+    environment: {
+      findMany: vi.fn(async () => h.envs.map(({ id, name }) => ({ id, name }))),
+      count: vi.fn(async ({ where }: any) => h.envs.filter(e => where.id.in.includes(e.id) && where.type.in.includes(e.type)).length),
+    },
+    environmentSourceHealth: {
+      upsert: vi.fn(async ({ where, create }: any) => { const k = where.environmentId_source; if (!h.envHealth.some(r => r.environmentId === k.environmentId)) h.envHealth.push({ ...create }) }),
+      deleteMany: vi.fn(async ({ where }: any) => { h.envHealth = h.envHealth.filter(r => where.environmentId.notIn.includes(r.environmentId)) }),
     },
     sourceHealth: {
       upsert: vi.fn(async ({ create, update }: any) => { h.health = h.health.length ? [{ ...h.health[0], ...update }] : [{ ...create }] }),
@@ -30,7 +38,7 @@ import { GET, PUT } from './route'
 const put = (body: unknown) => PUT(new Request('http://x', { method: 'PUT', body: JSON.stringify(body) }))
 const unifi = { enabled: true, host: '10.0.0.1', site: 'default', verifyTls: false, username: 'viewer', password: 's3cret-pw' }
 
-beforeEach(() => { h.cfg = new Map(); h.vault = null; h.vaultWrites = []; h.health = []; h.fail = false; h.readFails = false })
+beforeEach(() => { h.cfg = new Map(); h.vault = null; h.vaultWrites = []; h.health = []; h.fail = false; h.readFails = false; h.envHealth = [] })
 
 describe('PUT /dco-sources', () => {
   it('writes credentials to Vault, keeps them out of the DB, and creates the health row with lastSeenAt = now', async () => {
@@ -142,5 +150,39 @@ describe('GET /dco-sources', () => {
     const { unifi: u } = await (await GET()).json()
     expect(u.hasCredentials).toBeNull()
     expect(u.vaultError).toBe(true)
+  })
+})
+
+describe('k8s inventory toggle', () => {
+  it('not configured by default: no environment enabled, no status, GET lists the cluster environments', async () => {
+    const body = await (await GET()).json()
+    expect(body.k8s).toMatchObject({ environmentIds: [], environments: [{ id: 'e1', name: 'prod' }, { id: 'e2', name: 'lab' }], status: { e1: null, e2: null }, backoff: { e1: null, e2: null } })
+    expect(body.unifi).toMatchObject({ enabled: false, hasCredentials: false })
+    expect(h.envHealth).toEqual([])
+  })
+
+  it('enabling an environment creates its k8s_inventory health row (lastSeenAt = now) and resets its back-off; disabling deletes it', async () => {
+    h.cfg.set('dco.k8s.backoff.e1', JSON.stringify({ until: new Date(Date.now() + 3_600_000).toISOString(), failures: 4 }))
+    const res = await put({ k8s: { environmentIds: ['e1'] } })
+    expect(res.status).toBe(200)
+    expect((await res.json()).k8s.environmentIds).toEqual(['e1'])
+    expect(h.envHealth).toHaveLength(1)
+    expect(h.envHealth[0]).toMatchObject({ environmentId: 'e1', source: 'k8s_inventory', staleAfterMs: 180_000 })
+    expect(Date.now() - h.envHealth[0].lastSeenAt.getTime()).toBeLessThan(5000)
+    expect(JSON.parse(h.cfg.get('dco.k8s.backoff.e1')!).failures).toBe(0)
+    await put({ k8s: { environmentIds: [] } })
+    expect(h.envHealth).toEqual([])
+    expect(JSON.parse(h.cfg.get('dco.k8s')!)).toEqual({ environmentIds: [] })
+  })
+
+  it('rejects a malformed list or an unknown environment and changes nothing', async () => {
+    for (const k8s of [{ environmentIds: 'e1' }, { environmentIds: [1] }, { environmentIds: ['nope'] }, 'x']) expect((await put({ k8s })).status).toBe(400)
+    expect(h.cfg.size).toBe(0)
+    expect(h.envHealth).toEqual([])
+  })
+
+  it('shows the last k8s status and back-off per environment', async () => {
+    h.cfg.set('dco.k8s.status.e1', JSON.stringify({ lastOkAt: null, lastError: 'Unknown tool: dco_k8s_snapshot', lastErrorAt: 'y' }))
+    expect((await (await GET()).json()).k8s.status.e1.lastError).toMatch(/Unknown tool/)
   })
 })

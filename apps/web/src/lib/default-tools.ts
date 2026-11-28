@@ -93,6 +93,14 @@ export const KUBERNETES_DEFAULT_TOOLS: DefaultTool[] = [
     builtIn: true,
   },
   {
+    name: 'dco_k8s_snapshot',
+    description: 'Read-only inventory snapshot for the DCO poller: nodes, pods and Longhorn state. Takes no arguments; large output, not for interactive use',
+    inputSchema: { type: 'object', properties: {} },
+    execType: 'builtin',
+    execConfig: { fn: 'dco_k8s_snapshot' },
+    builtIn: true,
+  },
+  {
     name: 'kubectl_top_pods',
     description: 'Show CPU and memory usage for pods',
     inputSchema: {

@@ -57,6 +57,9 @@ const SOURCE_LABELS: Record<string, string> = {
   hubble: 'Hubble',
 }
 
+/** Sources that have a settings form (DcoSourcesForm). */
+const CONFIGURABLE = new Set(['unifi', 'k8s_inventory'])
+
 // Global sources first, then per-environment sources grouped under the environment name.
 function groupSources(sources: SourceHealth[]) {
   const groups = new Map<string, { key: string; title: string | null; items: SourceHealth[] }>()
@@ -173,6 +176,7 @@ export default function SourceHealthPanel() {
                     {notConfigured ? 'not configured' : source.status}
                   </span>
                 </div>
+                {notConfigured && CONFIGURABLE.has(source.source) && <a href="#dco-sources" className="text-xs underline text-text-muted">Configure</a>}
                 {!notConfigured && (
                   <div className="text-xs text-text-muted space-y-0.5">
                     <div>Last seen: {lastSeen}</div>

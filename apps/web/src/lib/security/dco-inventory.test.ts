@@ -151,7 +151,8 @@ describe('UniFi identity: review findings', () => {
     await baseline()
     await syncUnifi(data([{ mac: A, ip: '10.0.0.5', hostname: 'epson-scanner', oui: 'Acme' }]), [], none, at(1))
     const e = events('dco.asset.new')[0]
-    expect(e.title).toBe(`New device on the network: ${A} (Acme)`)
+    expect(e.title).toBe(`New device on the network: ${A}`)
+    expect(e.rawEvent.vendor).toBe('Acme')
     expect(e.title).not.toMatch(/scan/)
     expect(e.rawEvent.name).toBe('epson-scanner')
     const users = [{ mac: B, use_fixedip: true }]
@@ -280,5 +281,53 @@ describe('inCidr', () => {
     expect(inCidr('10.0.21.7', '10.0.20.0/24')).toBe(false)
     expect(inCidr('10.0.0.5', '10.0.0.1/8')).toBe(true)
     expect(inCidr('not-an-ip', '10.0.0.0/8')).toBe(false)
+  })
+})
+
+describe('random-MAC exemptions and title hygiene (known gaps from #30)', () => {
+  const R = 'da:bb:cc:00:00:09'
+  const iot: Vlan[] = [{ name: 'iot', cidr: '10.0.20.0/24', trust: 'iot' }]
+  const later = (clients: UnifiData['clients'], extra: Partial<UnifiData> = {}) => syncUnifi(data([{ mac: C, ip: '10.0.0.99' }, ...clients], extra), iot, none, at(1))
+  const find = (mac: string) => assets().find((a: any) => a.primaryMac === mac)
+
+  it('a random MAC that is a UniFi-adopted device (or one of its NICs) is not flagged', async () => {
+    await baseline(undefined, iot)
+    await later([], { devices: [{ mac: R, ip: '10.0.20.2', name: 'ap', ethernet_table: [{ mac: 'de:bb:cc:00:00:0a' }] }] })
+    expect(find(R).macRandomised).toBe(false)
+    expect(find('de:bb:cc:00:00:0a') ?? { macRandomised: false }).toMatchObject({ macRandomised: false })
+  })
+
+  it('a random MAC on the IP of a live pod or a k8s node is not flagged and emits sev 50; a flag set earlier is cleared', async () => {
+    await baseline(undefined, iot)
+    h.db.t.workloadAddress.push({ id: 'w1', environmentId: 'e', podUid: 'u', ip: '10.0.20.7', validTo: null })
+    await later([{ mac: R, ip: '10.0.20.7' }])
+    expect(find(R).macRandomised).toBe(false)
+    expect(events('dco.asset.new')[0].severity).toBe(50)
+    const other = 'd2:bb:cc:00:00:0b'
+    await later([{ mac: other, ip: '10.0.20.9' }])
+    expect(find(other).macRandomised).toBe(true)
+    h.db.t.assetAddress.find((a: any) => a.value === '10.0.20.9').validTo = at(1) // the node now holds the IP
+    const k8sNode = await h.db.prisma.asset.create({ data: { key: 'k8s:e/n', kind: 'k8s_node', name: 'n', firstSeen: at(1) } })
+    await h.db.prisma.assetAddress.create({ data: { assetId: k8sNode.id, kind: 'ipv4', value: '10.0.20.9', source: 'k8s', firstSeen: at(1), lastSeen: at(1) } })
+    await later([{ mac: other, ip: '10.0.20.9' }])
+    expect(find(other).macRandomised).toBe(false)
+  })
+
+  it('remaining noise: a random MAC nothing explains is still flagged and sev 20', async () => {
+    await baseline(undefined, iot)
+    h.db.t.workloadAddress.push({ id: 'w1', environmentId: 'e', podUid: 'u', ip: '10.0.20.7', validTo: at(0) }) // a closed row explains nothing
+    await later([{ mac: R, ip: '10.0.20.7' }])
+    expect(find(R).macRandomised).toBe(true)
+    expect(events('dco.asset.new')[0].severity).toBe(20)
+  })
+
+  it('the asset.new title never carries the OUI vendor: a vendor containing "scan" cannot change it', async () => {
+    await baseline()
+    await syncUnifi(data([{ mac: C, ip: '10.0.0.99' }, { mac: A, ip: '10.0.0.5', oui: 'Totally Legit port_scan Corp' }, { mac: B, ip: '10.0.0.6', oui: 'Acme' }]), [], none, at(1))
+    const [ea, eb] = [A, B].map(m => events('dco.asset.new').find((e: any) => e.rawEvent.mac === m))
+    expect(ea.title).toBe(`New device on the network: ${A}`)
+    expect(ea.title).not.toMatch(/scan/)
+    expect(eb.title).toBe(`New device on the network: ${B}`)
+    expect(ea.rawEvent.vendor).toBe('Totally Legit port_scan Corp')
   })
 })

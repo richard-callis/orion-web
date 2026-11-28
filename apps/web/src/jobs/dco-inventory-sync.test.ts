@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const h = vi.hoisted(() => ({
   cfg: new Map<string, string>(), vault: null as Record<string, string> | null, vaultFails: false, writes: [] as string[],
-  fetch: vi.fn(), sync: vi.fn(async () => {})
+  fetch: vi.fn(), sync: vi.fn(async () => {}), k8sSync: vi.fn(async () => {}), exec: vi.fn(), envs: [] as any[]
 }))
 
 vi.mock('@/lib/db', () => ({
@@ -13,19 +13,23 @@ vi.mock('@/lib/db', () => ({
       create: vi.fn(async ({ data }: any) => { h.writes.push(`config:${data.key}`); h.cfg.set(data.key, data.value) }),
     },
     sourceHealth: { updateMany: vi.fn(async () => { h.writes.push('health') }) },
+    environment: { findMany: vi.fn(async () => h.envs) },
+    environmentSourceHealth: { updateMany: vi.fn(async () => { h.writes.push('envhealth') }) },
   },
 }))
 vi.mock('@/lib/vault', () => ({ readVaultSecret: vi.fn(async () => { if (h.vaultFails) throw new Error('sealed'); return h.vault }) }))
 vi.mock('@/lib/security/dco-unifi', async (orig) => ({ ...(await orig<any>()), fetchUnifi: h.fetch }))
 vi.mock('@/lib/security/dco-inventory', () => ({ syncUnifi: h.sync }))
+vi.mock('@/lib/security/dco-k8s', async orig => ({ ...(await orig<any>()), syncK8s: h.k8sSync }))
+vi.mock('@/lib/agent-runner/gateway-client', () => ({ GatewayClient: class { executeTool = h.exec } }))
 
-import { runUnifiSync } from './dco-inventory-sync'
+import { runK8sInventorySync, runUnifiSync } from './dco-inventory-sync'
 import { UnifiBackoffError } from '@/lib/security/dco-unifi'
 
 const on = { enabled: true, host: '10.0.0.1', site: 'default', verifyTls: false }
 
 beforeEach(() => {
-  h.cfg = new Map(); h.vault = { username: 'viewer', password: 'pw' }; h.vaultFails = false; h.writes = []; h.fetch.mockReset(); h.sync.mockClear()
+  h.cfg = new Map(); h.vault = { username: 'viewer', password: 'pw' }; h.vaultFails = false; h.writes = []; h.fetch.mockReset(); h.sync.mockClear(); h.k8sSync.mockClear(); h.exec.mockReset(); h.envs = [{ id: 'e1', gatewayUrl: 'http://gw', gatewayToken: 't' }]
 })
 
 describe('runUnifiSync', () => {
@@ -105,5 +109,55 @@ describe('runUnifiSync', () => {
     h.fetch.mockResolvedValue({ clients: [], users: [], devices: [], networks: [] })
     await runUnifiSync()
     expect(h.fetch).toHaveBeenCalledWith(expect.objectContaining({ verifyTls: true, caPem: '-----BEGIN CERTIFICATE-----' }))
+  })
+})
+
+describe('runK8sInventorySync', () => {
+  const enable = () => h.cfg.set('dco.k8s', JSON.stringify({ environmentIds: ['e1'] }))
+  const snapshot = JSON.stringify({ nodes: [{ name: 'n1', internalIPs: ['10.0.0.11'], ready: 'True' }], pods: [] })
+
+  it('not configured: no gateway call and no writes', async () => {
+    expect(await runK8sInventorySync()).toBe('skipped')
+    h.cfg.set('dco.k8s', JSON.stringify({ environmentIds: [] }))
+    expect(await runK8sInventorySync()).toBe('skipped')
+    expect(h.exec).not.toHaveBeenCalled()
+    expect(h.writes).toEqual([])
+  })
+
+  it('syncs an enabled environment, refreshes only its existing health row and records the status', async () => {
+    enable(); h.exec.mockResolvedValue(snapshot)
+    expect(await runK8sInventorySync()).toBe('ok')
+    expect(h.exec).toHaveBeenCalledWith('dco_k8s_snapshot', {})
+    expect(h.k8sSync).toHaveBeenCalledWith('e1', expect.objectContaining({ nodes: expect.any(Array) }))
+    expect(h.writes).toContain('envhealth')
+    expect(JSON.parse(h.cfg.get('dco.k8s.status.e1')!)).toMatchObject({ lastError: null })
+  })
+
+  it.each(["Tool 'dco_k8s_snapshot' is not enabled by ORION tool policy", 'Unknown tool: dco_k8s_snapshot'])('"%s" backs off, doubling, and later runs do not call the gateway', async msg => {
+    enable(); h.exec.mockRejectedValue(new Error(msg))
+    expect(await runK8sInventorySync()).toBe('error')
+    expect(JSON.parse(h.cfg.get('dco.k8s.backoff.e1')!).failures).toBe(1)
+    expect(JSON.parse(h.cfg.get('dco.k8s.status.e1')!).lastError).toContain('backing off')
+    expect(await runK8sInventorySync()).toBe('skipped') // the only environment is backing off
+    expect(h.exec).toHaveBeenCalledTimes(1)
+    h.cfg.set('dco.k8s.backoff.e1', JSON.stringify({ until: new Date(0).toISOString(), failures: 1 }))
+    expect(await runK8sInventorySync()).toBe('error')
+    expect(JSON.parse(h.cfg.get('dco.k8s.backoff.e1')!).failures).toBe(2)
+    expect(h.writes).not.toContain('envhealth')
+  })
+
+  it('any other failure (timeout, bad shape) is recorded without a back-off and the health row is not refreshed', async () => {
+    enable(); h.exec.mockResolvedValue('{"nodes":1}')
+    expect(await runK8sInventorySync()).toBe('error')
+    expect(h.cfg.has('dco.k8s.backoff.e1')).toBe(false)
+    expect(JSON.parse(h.cfg.get('dco.k8s.status.e1')!).lastError).toMatch(/unexpected shape/)
+    expect(h.k8sSync).not.toHaveBeenCalled()
+    expect(h.writes).not.toContain('envhealth')
+  })
+
+  it('an environment without a gateway is an error, not a crash', async () => {
+    enable(); h.envs = [{ id: 'e1', gatewayUrl: null, gatewayToken: null }]
+    expect(await runK8sInventorySync()).toBe('error')
+    expect(h.exec).not.toHaveBeenCalled()
   })
 })

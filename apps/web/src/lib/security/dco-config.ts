@@ -7,6 +7,8 @@ import type { Vlan } from './dco-inventory'
 
 export const UNIFI_VAULT_PATH = 'secret/data/orion/dco/unifi'
 export interface UnifiSettings { enabled: boolean; host: string; site: string; verifyTls: boolean; caPem?: string }
+/** Cluster environments whose inventory is synced (the k8s toggle). Empty or absent = not configured. */
+export interface K8sSettings { environmentIds: string[] }
 export interface Backoff { until: string; failures: number }
 export interface UnifiStatus { lastOkAt: string | null; lastError: string | null; lastErrorAt: string | null }
 

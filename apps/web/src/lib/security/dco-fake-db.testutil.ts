@@ -3,7 +3,7 @@ type Row = Record<string, any>
 let seq = 0
 
 export function fakeDb() {
-  const t: Record<string, Row[]> = { asset: [], assetAddress: [], securityEvent: [], securityConfig: [] }
+  const t: Record<string, Row[]> = { asset: [], assetAddress: [], securityEvent: [], securityConfig: [], workloadAddress: [] }
   const match = (name: string, row: Row, where: Row = {}): boolean => Object.entries(where).every(([k, c]) => {
     if (k === 'asset') return match('asset', t.asset.find(a => a.id === row.assetId) ?? {}, c)
     const v = row[k] ?? null
@@ -26,11 +26,17 @@ export function fakeDb() {
       if (name === 'asset' && t.asset.some(r => r.key === data.key)) throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002' })
       if (name === 'assetAddress' && (data.validTo ?? null) === null && t.assetAddress.some(r => r.kind === data.kind && r.value === data.value && r.validTo === null)) throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002' })
       const r = { id: `${name}-${++seq}`, tags: [], macRandomised: false, mergedIntoId: null, validTo: null, ...defaults(), ...data }; t[name].push(r); return r },
+    upsert: async ({ where, create, update }: Row) => {
+      const w = Object.values(where)[0] as Row // the composite unique (environmentId_podUid_ip)
+      const r = t[name].find(x => match(name, x, w))
+      if (r) { Object.assign(r, update); return r }
+      const n = { id: `${name}-${++seq}`, validTo: null, ...create }; t[name].push(n); return n
+    },
     update: async ({ where, data }: Row) => { const r = t[name].find(x => match(name, x, where))!; Object.assign(r, data); return r },
     updateMany: async ({ where, data }: Row) => { const rs = t[name].filter(r => match(name, r, where)); rs.forEach(r => Object.assign(r, data)); return { count: rs.length } },
   })
   const prisma = {
-    asset: model('asset', () => ({ known: false, expectedPower: 'unknown' })), assetAddress: model('assetAddress'), securityEvent: model('securityEvent'), securityConfig: model('securityConfig'),
+    asset: model('asset', () => ({ known: false, expectedPower: 'unknown' })), assetAddress: model('assetAddress'), securityEvent: model('securityEvent'), securityConfig: model('securityConfig'), workloadAddress: model('workloadAddress'),
   }
   return { prisma, t }
 }

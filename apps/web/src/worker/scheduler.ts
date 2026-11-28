@@ -11,7 +11,7 @@ import { runK8sPollerAll } from '@/jobs/security-poll-k8s'
 import { runFalcoHealthPollAll } from '@/jobs/falco-health-poll'
 import { runElkPollerAll } from '@/jobs/security-poll-elk'
 import { runNtopngPollerAll } from '@/jobs/security-poll-ntopng'
-import { runUnifiSync } from '@/jobs/dco-inventory-sync'
+import { runK8sInventorySync, runUnifiSync } from '@/jobs/dco-inventory-sync'
 import { runEventTriggeredScan } from '@/jobs/security-scan-vulns'
 import { runGoalHeartbeat } from '@/jobs/goal-heartbeat'
 import { detectGitOpsDrift } from '@/jobs/gitops-drift'
@@ -70,6 +70,7 @@ export function workerJobs(): ScheduledJob[] {
     { name: 'ntopng poller',                intervalMs: 30_000, fn: runNtopngPollerAll },
     // DCO inventory (design §5.1). Returns before any write when UniFi is not configured.
     { name: 'DCO UniFi sync',               intervalMs: 2 * MINUTE, fn: runUnifiSync },
+    { name: 'DCO k8s inventory sync',       intervalMs: MINUTE, fn: runK8sInventorySync },
     // Application-layer CrowdSec blocklist. Independent of the pollers so a slow
     // LAPI doesn't block event ingestion; has its own internal debounce.
     { name: 'CrowdSec sync',                intervalMs: 30_000, fn: syncCrowdSecDecisions },

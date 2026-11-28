@@ -10,6 +10,7 @@ import Link from 'next/link'
 import AlertFeed from './AlertFeed'
 import FlowTable from './FlowTable'
 import SourceHealthPanel from './SourceHealthPanel'
+import DcoSourcesForm from './DcoSourcesForm'
 import SecuritySettings from './SecuritySettings'
 import LogExplorer from './LogExplorer'
 
@@ -317,7 +318,15 @@ export default function SecurityDashboard() {
         </div>
       )}
 
-      {tab === 'sources' && <SourceHealthPanel />}
+      {tab === 'sources' && (
+        <div className="space-y-6">
+          <SourceHealthPanel />
+          <div id="dco-sources" className="space-y-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-text-muted">Configure DCO sources</h3>
+            <DcoSourcesForm />
+          </div>
+        </div>
+      )}
 
       {tab === 'logs' && <LogExplorer />}
 

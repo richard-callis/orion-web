@@ -113,7 +113,7 @@ NIC's MAC is an `AssetAddress` (source `bmc`) of the host asset.
 
 | Case | Handling |
 |---|---|
-| MAC randomisation (locally-administered bit set) | Keyed by MAC but flagged `macRandomised`. Phones keep one private MAC per SSID, so most stay stable. A new random MAC whose DHCP hostname/client-id matches a known asset becomes a **merge suggestion**, never an auto-merge. `dco.asset.new` drops to sev 20 for random MACs on guest/IoT VLANs |
+| MAC randomisation (locally-administered bit set) | Keyed by MAC but flagged `macRandomised`. Phones keep one private MAC per SSID, so most stay stable. A new random MAC whose DHCP hostname/client-id matches a known asset becomes a **merge suggestion**, never an auto-merge. `dco.asset.new` drops to sev 20 for random MACs on guest/IoT VLANs. MACs of UniFi-adopted devices and clients on a live pod IP or k8s node IP (bridged KubeVirt VMs, macvlan pods) are not flagged. Remaining noise: private Wi-Fi addresses, and VMs or containers on hosts outside the snapshot. The event title never carries the OUI vendor (a spoofed prefix chooses it); it is in `rawEvent` only |
 | DHCP churn | When an IP moves to another MAC, the old binding gets `validTo`. Flows are attributed to the binding valid at flow time, so no `ip_changed` fires for dynamic assets |
 | Multi-NIC hosts | One asset, several MAC rows. Auto-merged when the k8s node addresses or Talos `LinkStatus` (later) list both NICs; otherwise a manual merge in the UI. A merged asset keeps a `mergedIntoId` redirect |
 | VIPs (kube-vip, MetalLB, keepalived) | `vip:<ip>` asset. The holding MAC changes are recorded ("held by node-0N"), never alerted as `new`/`ip_changed` |
