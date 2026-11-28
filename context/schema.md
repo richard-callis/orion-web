@@ -1883,7 +1883,7 @@
 | id | String | `@id @default(uuid())` |  |
 | assetId | String |  |  |
 | asset | → Asset | `@relation(fields: [assetId], references: [id], onDelete: Cascade)` |  |
-| kind | String |  | mac \| ipv4 \| ipv6 \| hostname \| k8s_node \| bmc_serial |
+| kind | String |  | mac \| ipv4 \| ipv6 \| hostname \| k8s_node \| bmc_serial \| vip_holder (<ip>@<mac>, on vip assets) |
 | value | String |  |  |
 | source | String |  | unifi \| k8s \| bmc \| arp ... |
 | firstSeen | DateTime |  |  |

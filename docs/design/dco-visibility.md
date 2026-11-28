@@ -215,7 +215,7 @@ model Asset {             // one per physical/virtual device
   @@index([primaryIp])
 }
 model AssetAddress {      // MAC/IP/hostname bindings, time-bounded
-  id String @id @default(uuid()); assetId String; kind String // mac|ipv4|ipv6|hostname|k8s_node|bmc_serial
+  id String @id @default(uuid()); assetId String; kind String // mac|ipv4|ipv6|hostname|k8s_node|bmc_serial|vip_holder (<ip>@<mac>, on vip assets)
   value String; source String; firstSeen DateTime; lastSeen DateTime; validTo DateTime?
   @@index([kind, value, validTo]) // + partial unique (kind,value) WHERE validTo IS NULL, raw SQL in the migration
 }

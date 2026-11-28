@@ -27,3 +27,6 @@ apps/web/worker.js
 
 # Worktrees created by orion-worktree.sh
 .worktrees/
+
+# Vitest JSON reporter output
+apps/web/.vitest/
