@@ -14,9 +14,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
-import { prisma } from '@/lib/db'
+import { requireRoomMember } from '@/lib/room-access'
 import { subscribeToChatRoom } from '@/lib/chat-redis'
 
 export const runtime = 'nodejs' // SSE requires Node.js runtime
@@ -28,31 +26,10 @@ export async function GET(
 ) {
   const { id: roomId } = await params
 
-  // Verify user has access to this room
-  const session = await getServerSession(authOptions)
-  if (!session?.user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-
-  const room = await prisma.chatRoom.findUnique({
-    where: { id: roomId },
-    select: { id: true },
-  })
-
-  if (!room) {
-    return NextResponse.json({ error: 'Room not found' }, { status: 404 })
-  }
-
-  // B2 fix: SSE stream only checked that a session exists, not that the user
-  // is a member of this room. Any logged-in user could subscribe to the security
-  // room and receive incident details live. Verify membership.
-  const membership = await prisma.chatRoomMember.findFirst({
-    where: { roomId, userId: session.user.id },
-    select: { userId: true },
-  })
-  if (!membership) {
-    return NextResponse.json({ error: 'Not a member of this room' }, { status: 403 })
-  }
+  // B2 fix: membership required (was: any session could subscribe to any room,
+  // including the security room's incident feed). No admin bypass.
+  const access = await requireRoomMember(roomId)
+  if (access instanceof NextResponse) return access
 
   // Create SSE stream
   const encoder = new TextEncoder()

@@ -4,17 +4,18 @@
  * POST — Invite a user or agent to a chat room (lead-only)
  */
 import { NextRequest, NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/db'
+import { requireRoomMember } from '@/lib/room-access'
 
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  // Any room member can invite. Checked first so non-members can't probe
+  // membership through the 404/409 answers below.
+  const access = await requireRoomMember(id)
+  if (access instanceof NextResponse) return access
 
   const body = await req.json().catch(() => ({})) as Record<string, unknown>
   const userId = body.userId ? String(body.userId) : null
@@ -41,12 +42,6 @@ export async function POST(
     (userId && m.userId === userId) || (agentId && m.agentId === agentId)
   )
   if (already) return NextResponse.json({ error: 'Already a member' }, { status: 409 })
-
-  // Any room member can invite
-  const isMember = room.members.some((m: any) => m.userId === session.user.id)
-  if (!isMember) {
-    return NextResponse.json({ error: 'You must be a member of this room to invite others' }, { status: 403 })
-  }
 
   // If an explicit role is provided, use it. Otherwise, make the first agent
   // added to a room the ring leader ('lead') — subsequent agents are 'member'.

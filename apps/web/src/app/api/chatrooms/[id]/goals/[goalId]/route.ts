@@ -4,16 +4,17 @@
  * PATCH — Complete or abandon a specific goal
  */
 import { NextRequest, NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/db'
+import { requireRoomMember } from '@/lib/room-access'
 
 export async function PATCH(
   req: NextRequest,
   { params }: { params: Promise<{ id: string; goalId: string }> }
 ) {
   const { id, goalId } = await params
-  await getServerSession(authOptions)
+  // Members only (was: no auth at all)
+  const access = await requireRoomMember(id)
+  if (access instanceof NextResponse) return access
 
   const body = await req.json().catch(() => ({})) as Record<string, unknown>
   const status = typeof body.status === 'string' ? body.status : ''

@@ -5,11 +5,10 @@
  * POST   — Send a message to a room
  */
 import { NextRequest, NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions, requireServiceAuth, isExecutorServiceCall, type AppUser } from '@/lib/auth'
+import { requireServiceAuth, isExecutorServiceCall, type AppUser } from '@/lib/auth'
 import { prisma } from '@/lib/db'
 import { triggerRoomAgentReplies } from '@/lib/room-agents'
-import { getRoomMember } from '@/lib/room-access'
+import { getRoomMember, requireRoomMember } from '@/lib/room-access'
 
 // GET /api/chatrooms/[id]/messages
 export async function GET(
@@ -18,16 +17,9 @@ export async function GET(
 ) {
   // B1 fix: GET had no auth or membership check — any user could read any room,
   // including system.room.security where Warden posts incident details.
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.id) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
   const { id } = await params
-  // The previous helper returned `member?.userId ?? userId`, which is always truthy
-  // for a logged-in caller — so this check never denied anyone. Require a real row.
-  if (!(await getRoomMember(id, session.user.id))) {
-    return NextResponse.json({ error: 'Not a member of this room' }, { status: 403 })
-  }
+  const access = await requireRoomMember(id)
+  if (access instanceof NextResponse) return access
 
   const { searchParams } = new URL(_req.url)
   const limit = Math.min(parseInt(searchParams.get('limit') ?? '50') || 50, 200)

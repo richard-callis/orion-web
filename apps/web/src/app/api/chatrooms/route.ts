@@ -15,9 +15,9 @@ import { prisma } from '@/lib/db'
 import { getPlannerAgentId, getEnvironmentSMEAgentId } from '@/lib/seed-system-agents'
 import { triggerRoomAgentReplies } from '@/lib/room-agents'
 
-// GET /api/chatrooms — list rooms the caller is a member of.
-// `?all=true` (every room, e.g. the hierarchy view) is admin-only; for anyone
-// else it is ignored and the list stays membership-scoped.
+// GET /api/chatrooms — list rooms the caller is a member of. Always
+// membership-scoped, admins included: the old admin-only `?all=true` listed
+// every user's rooms and is gone (the parameter is ignored).
 export async function GET(req: NextRequest) {
   const user = await getCurrentUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -26,7 +26,6 @@ export async function GET(req: NextRequest) {
   const type = searchParams.get('type') ?? undefined
   const featureId = searchParams.get('featureId') ?? undefined
   const epicId = searchParams.get('epicId') ?? undefined
-  const all = searchParams.get('all') === 'true' && user.role === 'admin'
   const limit = Math.min(parseInt(searchParams.get('limit') ?? '100') || 100, 200)
   const cursor = searchParams.get('cursor')
 
@@ -35,7 +34,7 @@ export async function GET(req: NextRequest) {
   if (featureId) where.featureId = featureId
   if (epicId) where.epicId = epicId
   // Filter in the database (was an N+1 membership lookup after an unscoped fetch)
-  if (!all) where.members = { some: { userId: user.id } }
+  where.members = { some: { userId: user.id } }
 
   const rooms = await prisma.chatRoom.findMany({
     where,

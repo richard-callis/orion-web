@@ -6,20 +6,19 @@
  * DELETE — Delete a chat room
  */
 import { NextRequest, NextResponse } from 'next/server'
-import { getCurrentUser } from '@/lib/auth'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/db'
+import { requireRoomMember } from '@/lib/room-access'
 
-// GET /api/chatrooms/[id]
+// GET /api/chatrooms/[id] — members only (was: any logged-in user could read any room)
 export async function GET(
   _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const user = await getCurrentUser()
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-
   const { id } = await params
+  const access = await requireRoomMember(id)
+  if (access instanceof NextResponse) return access
   const { searchParams } = new URL(_req.url)
   const messageLimit = Math.min(parseInt(searchParams.get('messages') ?? '50') || 50, 200)
 

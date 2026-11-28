@@ -60,7 +60,7 @@ function MessagesContent() {
 
   // Sidebar data via SWR; local edits update the cache directly.
   const { data: convos = NO_CONVOS, mutate: mutateConvos } = useSWR<Conversation[]>('/api/chat/conversations')
-  const { data: roomsData, mutate: mutateRooms } = useSWR<{ rooms?: Room[] }>('/api/chatrooms?all=true')
+  const { data: roomsData, mutate: mutateRooms } = useSWR<{ rooms?: Room[] }>('/api/chatrooms')
   const { data: epics = NO_EPICS } = useSWR<EpicsFeature[]>('/api/epics', { revalidateOnFocus: false })
   const { agents } = useAgents()
   const rooms = roomsData?.rooms ?? NO_ROOMS

@@ -5,18 +5,17 @@
  * POST — Create a new active goal (abandons any existing active goal first)
  */
 import { NextRequest, NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/db'
+import { requireRoomMember } from '@/lib/room-access'
 
 export async function GET(
   _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params
-
-  const room = await prisma.chatRoom.findUnique({ where: { id }, select: { id: true } })
-  if (!room) return NextResponse.json({ error: 'Chat room not found' }, { status: 404 })
+  // Members only (was: no auth at all)
+  const access = await requireRoomMember(id)
+  if (access instanceof NextResponse) return access
 
   const goals = await prisma.roomGoal.findMany({
     where: { roomId: id },
@@ -31,23 +30,13 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params
-  const session = await getServerSession(authOptions)
-  const userId = session?.user?.id
+  const access = await requireRoomMember(id)
+  if (access instanceof NextResponse) return access
+  const userId = access.userId
 
   const body = await req.json().catch(() => ({})) as Record<string, unknown>
   const text = typeof body.text === 'string' ? body.text.trim() : ''
   if (!text) return NextResponse.json({ error: 'text is required' }, { status: 400 })
-
-  const room = await prisma.chatRoom.findUnique({
-    where: { id },
-    select: { id: true, members: { select: { userId: true } } },
-  })
-  if (!room) return NextResponse.json({ error: 'Chat room not found' }, { status: 404 })
-
-  if (userId && !room.members.some((m: any) => m.userId === userId)) {
-    return NextResponse.json({ error: 'You are not a member of this room' }, { status: 403 })
-  }
-  if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   // Abandon any existing active goal
   await prisma.roomGoal.updateMany({
@@ -61,7 +50,7 @@ export async function POST(
       roomId: id,
       text,
       status: 'active',
-      setBy: userId ?? null,
+      setBy: userId,
     },
   })
 

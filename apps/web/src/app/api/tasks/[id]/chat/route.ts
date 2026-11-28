@@ -13,7 +13,7 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   // B3 fix: route had no auth — any caller could read any task's chat room contents
-  await requireServiceAuth(req).catch(() => { throw Object.assign(new Error('Unauthorized'), { status: 401 }) })
+  const caller = await requireServiceAuth(req).catch(() => { throw Object.assign(new Error('Unauthorized'), { status: 401 }) })
 
   const task = await prisma.task.findUnique({
     where: { id: (await params).id },
@@ -24,7 +24,10 @@ export async function GET(
   if (!featureId) return NextResponse.json({ rooms: [] })
 
   const rooms = await prisma.chatRoom.findMany({
-    where: { featureId },
+    // A user sees only the feature rooms they are a member of (was: every room's
+    // messages and members, admins and users alike). A gateway-token service call
+    // (caller === null) has no user identity and keeps its existing access.
+    where: caller ? { featureId, members: { some: { userId: caller.id } } } : { featureId },
     orderBy: { createdAt: 'asc' },
     include: {
       messages: {
