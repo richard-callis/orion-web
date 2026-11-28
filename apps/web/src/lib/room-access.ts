@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { getCurrentUser } from '@/lib/auth'
 import { prisma } from '@/lib/db'
 
-export type RoomMember = { userId: string | null; agentId: string | null }
+export type RoomMember = { id: string; userId: string | null; agentId: string | null }
 
 /**
  * Membership row for a human user in a chat room, or null if they are not a member.
@@ -15,22 +15,23 @@ export async function getRoomMember(
 ): Promise<RoomMember | null> {
   return prisma.chatRoomMember.findFirst({
     where: { roomId, userId },
-    select: { userId: true, agentId: true },
+    select: { id: true, userId: true, agentId: true },
   })
 }
 
 /**
- * The one access gate for every /api/chatrooms/[id]/* handler that reads or acts
- * on a room's contents: 401 without a session, 403 unless the caller is a member —
- * admins included (owner decision: admins never read other users' chats).
- * Non-members get 403 whether or not the room exists, so room ids can't be probed.
+ * Access gate for the read/act handlers under /api/chatrooms/[id]/* (room,
+ * messages GET, stream, typing, members, goals, compact, invite, leave): 401
+ * without a session, 403 unless the caller is a member — admins included (owner
+ * decision: admins never read other users' chats). Within this helper a
+ * non-member gets 403 whether or not the room exists.
  */
 export async function requireRoomMember(
   roomId: string,
-): Promise<{ userId: string; member: RoomMember } | NextResponse> {
-  const userId = (await getCurrentUser())?.id
-  if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  const member = await getRoomMember(roomId, userId)
+): Promise<{ userId: string; username: string; member: RoomMember } | NextResponse> {
+  const user = await getCurrentUser()
+  if (!user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const member = await getRoomMember(roomId, user.id)
   if (!member) return NextResponse.json({ error: 'Not a member of this room' }, { status: 403 })
-  return { userId, member }
+  return { userId: user.id, username: user.username, member }
 }

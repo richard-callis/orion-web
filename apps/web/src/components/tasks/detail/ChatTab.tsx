@@ -106,8 +106,14 @@ export function ChatTab({ taskId, rooms, loading, activeRoom, onRoomChange, relo
             <div className="w-12 h-12 rounded-full bg-accent/20 flex items-center justify-center mb-3">
               <MessageSquare size={22} className="text-accent" />
             </div>
-            <p className="text-xs">No messages yet</p>
-            <p className="text-[10px] mt-1 opacity-60">Bot conversations for this task appear here.</p>
+            {rooms.length === 0 ? (
+              <p className="text-xs">No chat rooms for this task that you&apos;re a member of.</p>
+            ) : (
+              <>
+                <p className="text-xs">No messages yet</p>
+                <p className="text-[10px] mt-1 opacity-60">Bot conversations for this task appear here.</p>
+              </>
+            )}
           </div>
         ) : (
           messages.map(msg => (
@@ -135,13 +141,13 @@ export function ChatTab({ taskId, rooms, loading, activeRoom, onRoomChange, relo
           onChange={e => setInput(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send() } }}
           placeholder="Send a message…"
-          disabled={sending}
+          disabled={sending || rooms.length === 0}
           className="flex-1 px-3 py-1.5 text-xs border-border-visible disabled:opacity-100"
         />
         <IconButton
           label="Send message"
           onClick={() => void send()}
-          disabled={!input.trim() || sending}
+          disabled={!input.trim() || sending || rooms.length === 0}
           className="p-1.5 rounded-lg bg-accent text-white hover:bg-accent/80 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
         >
           {sending ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}

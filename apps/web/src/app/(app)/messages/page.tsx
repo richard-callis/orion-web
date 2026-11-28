@@ -5,7 +5,7 @@ import { apiFetch, errorMessage } from '@/lib/api'
 import { useToast } from '@/components/ui/Toast'
 import { useAgents } from '@/hooks/useAgents'
 import { MessageSquare } from 'lucide-react'
-import { useSearchParams } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { MessageList } from '@/components/messages/MessageList'
 import { ChatContainer } from '@/components/messages/ChatContainer'
 
@@ -48,6 +48,7 @@ const NO_EPICS: EpicsFeature[] = []
 
 function MessagesContent() {
   const searchParams = useSearchParams()
+  const router = useRouter()
   const incomingRoomId = searchParams.get('r')
 
   const [view, setView] = useState<'ai' | 'rooms'>('rooms')
@@ -110,6 +111,8 @@ function MessagesContent() {
       const id = prefixedId.slice(2)
       setRooms(prev => prev.filter(r => r.id !== id))
       if (activeId === prefixedId) { setActiveId(null); setMobileShowList(true) }
+      // Drop ?r=<id> so a refresh doesn't reopen the room just left
+      if (id === incomingRoomId) router.replace('/messages')
     }
   }
 

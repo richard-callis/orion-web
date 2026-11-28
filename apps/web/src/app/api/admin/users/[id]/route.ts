@@ -5,6 +5,7 @@ import { requireAdmin } from '@/lib/auth'
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit'
 import { parseBodyOrError, UpdateUserSchema } from '@/lib/validate'
 import { Prisma } from '@prisma/client'
+import { syncSystemRoomMembership } from '@/lib/seed-system-epic'
 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   let admin: Awaited<ReturnType<typeof requireAdmin>>
@@ -55,6 +56,9 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       return NextResponse.json({ error: 'User not found' }, { status: 404 })
     }
     throw e
+  }
+  if (data.role !== undefined || data.active !== undefined) {
+    await syncSystemRoomMembership(user.id, user.role === 'admin' && user.active)
   }
 
   // SOC2: [M-005] Log user update (non-blocking)

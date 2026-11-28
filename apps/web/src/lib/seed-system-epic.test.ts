@@ -1,0 +1,120 @@
+/**
+ * System rooms are members-only like every room, so active admins are seeded as
+ * real members (no admin bypass) — and then see them in their own room list.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { NextRequest } from 'next/server'
+
+type Member = { roomId: string; userId?: string | null; agentId?: string | null; role: string }
+
+const { db, prisma, user } = vi.hoisted(() => {
+  const db = {
+    rooms: [] as Array<{ id: string; featureId: string; name: string }>,
+    features: [] as Array<{ id: string; title: string }>,
+    settings: new Map<string, string>(),
+    members: [] as Member[],
+    users: [] as Array<{ id: string; role: string; active: boolean }>,
+  }
+  let seq = 0
+  const id = (p: string) => `${p}-${++seq}`
+  const prisma = {
+    epic: { findFirst: vi.fn(async () => (db.features.length ? { id: 'epic-1' } : null)), create: vi.fn(async () => ({ id: 'epic-1' })) },
+    feature: {
+      findFirst: vi.fn(async ({ where }: any) => db.features.find(f => f.title === where.title) ?? null),
+      create: vi.fn(async ({ data }: any) => { const f = { id: id('feat'), plan: 'x', ...data }; db.features.push(f); return f }),
+      update: vi.fn(),
+    },
+    chatRoom: {
+      findFirst: vi.fn(async ({ where }: any) => db.rooms.find(r => r.featureId === where.featureId) ?? null),
+      create: vi.fn(async ({ data }: any) => { const r = { id: id('room'), ...data }; db.rooms.push(r); return r }),
+      findMany: vi.fn(async ({ where }: any) =>
+        db.rooms.filter(r => db.members.some(m => m.roomId === r.id && m.userId === where.members.some.userId))),
+    },
+    systemSetting: {
+      upsert: vi.fn(async ({ where, create }: any) => { db.settings.set(where.key, create.value) }),
+      findUnique: vi.fn(async ({ where }: any) => (db.settings.has(where.key) ? { key: where.key, value: db.settings.get(where.key) } : null)),
+      findMany: vi.fn(async ({ where }: any) =>
+        [...db.settings].filter(([k]) => where.key.in.includes(k)).map(([key, value]) => ({ key, value }))),
+      create: vi.fn(),
+    },
+    agent: { findMany: vi.fn(async () => [{ id: 'warden', name: 'Warden' }]) },
+    user: {
+      findMany: vi.fn(async ({ where }: any) =>
+        db.users.filter(u => u.role === where.role && u.active === where.active).map(u => ({ id: u.id }))),
+    },
+    chatRoomMember: {
+      upsert: vi.fn(async ({ where, create }: any) => {
+        const key = where.roomId_userId ?? where.roomId_agentId
+        const exists = db.members.some(m => m.roomId === key.roomId
+          && (key.userId ? m.userId === key.userId : m.agentId === key.agentId))
+        if (!exists) db.members.push(create)
+      }),
+      deleteMany: vi.fn(async ({ where }: any) => {
+        db.members = db.members.filter(m => !(m.userId === where.userId && where.roomId.in.includes(m.roomId)))
+      }),
+    },
+  }
+  return { db, prisma, user: { current: null as null | { id: string; role: string } } }
+})
+
+vi.mock('./db', () => ({ prisma }))
+vi.mock('@/lib/db', () => ({ prisma }))
+vi.mock('next-auth', () => ({ getServerSession: vi.fn() }))
+vi.mock('@/lib/auth', () => ({ authOptions: {}, getCurrentUser: vi.fn(async () => user.current) }))
+vi.mock('@/lib/seed-system-agents', () => ({ getPlannerAgentId: vi.fn(), getEnvironmentSMEAgentId: vi.fn() }))
+vi.mock('@/lib/room-agents', () => ({ triggerRoomAgentReplies: vi.fn() }))
+
+import { ensureSystemEpic, syncSystemRoomMembership } from './seed-system-epic'
+import { GET } from '@/app/api/chatrooms/route'
+
+const executionRoom = () => db.settings.get('system.room.execution')!
+const isMember = (roomId: string, userId: string) => db.members.some(m => m.roomId === roomId && m.userId === userId)
+
+beforeEach(() => {
+  db.rooms = []
+  db.features = []
+  db.settings.clear()
+  db.members = []
+  db.users = [
+    { id: 'admin-1', role: 'admin', active: true },
+    { id: 'admin-off', role: 'admin', active: false },
+    { id: 'user-1', role: 'user', active: true },
+  ]
+  user.current = null
+})
+
+describe('ensureSystemEpic — admin membership of system rooms', () => {
+  it('makes every active admin a member of system.room.execution (and no one else)', async () => {
+    await ensureSystemEpic()
+    expect(isMember(executionRoom(), 'admin-1')).toBe(true)
+    expect(isMember(executionRoom(), 'admin-off')).toBe(false)
+    expect(isMember(executionRoom(), 'user-1')).toBe(false)
+  })
+
+  it('is idempotent across restarts', async () => {
+    await ensureSystemEpic()
+    const count = db.members.length
+    await ensureSystemEpic()
+    expect(db.members.length).toBe(count)
+  })
+
+  it('then lists the execution room for that admin in GET /api/chatrooms', async () => {
+    await ensureSystemEpic()
+    user.current = { id: 'admin-1', role: 'admin' }
+    const { rooms } = await (await GET(new NextRequest('http://x/api/chatrooms'))).json()
+    expect(rooms.map((r: { id: string }) => r.id)).toContain(executionRoom())
+    user.current = { id: 'user-1', role: 'user' }
+    expect((await (await GET(new NextRequest('http://x/api/chatrooms'))).json()).rooms).toEqual([])
+  })
+})
+
+describe('syncSystemRoomMembership', () => {
+  it('adds a newly promoted admin and removes a demoted one', async () => {
+    await ensureSystemEpic()
+    await syncSystemRoomMembership('user-1', true)
+    expect(isMember(executionRoom(), 'user-1')).toBe(true)
+    await syncSystemRoomMembership('user-1', false)
+    expect(db.members.some(m => m.userId === 'user-1')).toBe(false)
+    expect(isMember(executionRoom(), 'admin-1')).toBe(true)
+  })
+})

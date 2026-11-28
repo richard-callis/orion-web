@@ -1,7 +1,7 @@
 /**
  * /api/chatrooms/[id]/invite
  *
- * POST — Invite a user or agent to a chat room (lead-only)
+ * POST — Invite a user or agent to a chat room (any member)
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'

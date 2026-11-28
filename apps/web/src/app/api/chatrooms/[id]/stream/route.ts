@@ -14,11 +14,13 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { requireRoomMember } from '@/lib/room-access'
+import { getRoomMember, requireRoomMember } from '@/lib/room-access'
 import { subscribeToChatRoom } from '@/lib/chat-redis'
 
 export const runtime = 'nodejs' // SSE requires Node.js runtime
 export const maxDuration = 60 // 60 second timeout (clients should reconnect)
+/** How often an open stream re-checks membership (a kicked/left member is cut off). */
+const MEMBERSHIP_RECHECK_MS = 30_000
 
 export async function GET(
   _req: NextRequest,
@@ -34,9 +36,28 @@ export async function GET(
   // Create SSE stream
   const encoder = new TextEncoder()
   let unsubscribe: (() => Promise<void>) | null = null
+  let recheck: ReturnType<typeof setInterval> | null = null
+  const cleanup = () => {
+    if (recheck) clearInterval(recheck)
+    recheck = null
+    if (unsubscribe) {
+      unsubscribe().catch((e) => {
+        console.error('[SSE] Error unsubscribing:', e)
+      })
+      unsubscribe = null
+    }
+  }
 
   const stream = new ReadableStream({
     async start(controller) {
+      // Membership is re-checked while the stream is open, not only when it opens.
+      recheck = setInterval(() => {
+        getRoomMember(roomId, access.userId).then((member) => {
+          if (member || !recheck) return
+          cleanup()
+          try { controller.close() } catch { /* already closed */ }
+        }).catch(() => { /* transient DB error: keep the stream, retry next tick */ })
+      }, MEMBERSHIP_RECHECK_MS)
       try {
         // Send initial connected message
         controller.enqueue(encoder.encode('data: {"type":"connected"}\n\n'))
@@ -52,17 +73,14 @@ export async function GET(
         })
       } catch (error) {
         console.error('[SSE] Stream start error:', error)
+        cleanup()
         controller.error(error)
       }
     },
 
     cancel() {
       // Cleanup when client disconnects
-      if (unsubscribe) {
-        unsubscribe().catch((e) => {
-          console.error('[SSE] Error unsubscribing:', e)
-        })
-      }
+      cleanup()
     },
   })
 

@@ -1,8 +1,8 @@
 /**
  * /api/tasks/[id]/chat
  *
- * GET — Fetch the feature chat room for a task, filtered to messages tagged to this task.
- *       Also returns the roomId so the UI can link directly to the full feature room.
+ * GET — Returns the task's feature rooms the caller is a member of, with all their
+ *       messages and members.
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
@@ -13,7 +13,10 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   // B3 fix: route had no auth — any caller could read any task's chat room contents
-  const caller = await requireServiceAuth(req).catch(() => { throw Object.assign(new Error('Unauthorized'), { status: 401 }) })
+  let caller: Awaited<ReturnType<typeof requireServiceAuth>>
+  try { caller = await requireServiceAuth(req) } catch {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
 
   const task = await prisma.task.findUnique({
     where: { id: (await params).id },
@@ -25,8 +28,8 @@ export async function GET(
 
   const rooms = await prisma.chatRoom.findMany({
     // A user sees only the feature rooms they are a member of (was: every room's
-    // messages and members, admins and users alike). A gateway-token service call
-    // (caller === null) has no user identity and keeps its existing access.
+    // messages and members, admins and users alike). A service call (gateway token;
+    // caller === null) has no user identity and keeps its existing access.
     where: caller ? { featureId, members: { some: { userId: caller.id } } } : { featureId },
     orderBy: { createdAt: 'asc' },
     include: {

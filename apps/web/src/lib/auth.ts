@@ -265,6 +265,12 @@ export const authOptions: NextAuthOptions = {
         // NextAuth hands this same object to the jwt callback; swap the OIDC `sub` for the Orion user.
         Object.assign(user, result.user)
         const id = result.user.id
+        if (result.created || result.previousRole !== result.user.role) {
+          // Admins are members of the system rooms (no admin bypass); never fail the login over it.
+          await import('./seed-system-epic')
+            .then(m => m.syncSystemRoomMembership(id, result.user.role === 'admin'))
+            .catch(err => console.error('[auth] system room membership sync failed:', err))
+        }
         if (result.created) {
           void logAudit({ userId: id, action: 'user_create', target: id, detail: { provider: 'authentik', source: 'auto-provision' } })
         } else if (result.linked || result.previousRole !== result.user.role) {

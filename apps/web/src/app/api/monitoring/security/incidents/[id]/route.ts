@@ -8,6 +8,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { requireAdmin } from '@/lib/auth'
 import { prisma } from '@/lib/db'
+import { getRoomMember } from '@/lib/room-access'
 
 export const dynamic = 'force-dynamic'
 
@@ -15,7 +16,8 @@ export async function GET(
   _req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  try { await requireAdmin() } catch { return NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
+  let admin: Awaited<ReturnType<typeof requireAdmin>>
+  try { admin = await requireAdmin() } catch { return NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
 
   const incidentId = (await params).id
 
@@ -76,12 +78,13 @@ export async function GET(
   // Fetch Warden chat messages for this incident (from security room).
   // Default to [] (not undefined) so the UI never crashes when the security
   // room isn't seeded yet — addresses the B4 chat-tab crash on a fresh DB.
+  // Members only, like every room read: an admin who isn't in the room gets [].
   const securityRoomId = await import('@/lib/seed-system-epic').then(
     m => m.getSystemRoomId('system.room.security')
   )
 
   let chatMessages: Array<{ id: string; content: string; createdAt: string; senderType: string }> = []
-  if (securityRoomId) {
+  if (securityRoomId && (await getRoomMember(securityRoomId, admin.id))) {
     const raw = await prisma.chatMessage.findMany({
       where: {
         roomId: securityRoomId,

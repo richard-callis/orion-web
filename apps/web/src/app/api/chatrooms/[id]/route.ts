@@ -6,8 +6,7 @@
  * DELETE — Delete a chat room
  */
 import { NextRequest, NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
+import { getCurrentUser } from '@/lib/auth'
 import { prisma } from '@/lib/db'
 import { requireRoomMember } from '@/lib/room-access'
 
@@ -98,8 +97,8 @@ export async function PATCH(
 ) {
   const { id } = await params
   const body = await req.json().catch(() => ({})) as Record<string, unknown>
-  const session = await getServerSession(authOptions)
-  const userId = session?.user?.id
+  const userId = (await getCurrentUser())?.id
+  if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const room = await prisma.chatRoom.findUnique({
     where: { id },
@@ -143,8 +142,8 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params
-  const session = await getServerSession(authOptions)
-  const userId = session?.user?.id
+  const userId = (await getCurrentUser())?.id
+  if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const room = await prisma.chatRoom.findUnique({ where: { id } })
   if (!room) return NextResponse.json({ error: 'Chat room not found' }, { status: 404 })

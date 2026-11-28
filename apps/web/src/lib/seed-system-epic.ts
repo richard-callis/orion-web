@@ -145,6 +145,17 @@ export async function ensureSystemEpic(): Promise<void> {
           create: { roomId: room.id, agentId: agent.id, role: 'member' },
         })
       }
+
+      // 5b. Active admins are real members of system rooms (rooms are members-only,
+      //     with no admin bypass), so they see Execution approvals, Security, etc.
+      const admins = await prisma.user.findMany({ where: { role: 'admin', active: true }, select: { id: true } })
+      for (const admin of admins) {
+        await prisma.chatRoomMember.upsert({
+          where:  { roomId_userId: { roomId: room.id, userId: admin.id } },
+          update: {},
+          create: { roomId: room.id, userId: admin.id, role: 'member' },
+        })
+      }
     }
     // 6. Seed default ORION system service URLs (create-only — admin can override via UI)
     //    Uses internal Docker network hostnames so checks work from inside the container.
@@ -162,6 +173,29 @@ export async function ensureSystemEpic(): Promise<void> {
     }
   } catch (err) {
     console.error('[seed] Failed to seed system epic:', err instanceof Error ? err.message : err)
+  }
+}
+
+const SYSTEM_ROOM_KEYS = SYSTEM_FEATURES.map(f => f.settingKey)
+
+/**
+ * Keep a user's system-room membership in line with their role: an active admin
+ * is a member of every system room, anyone else is removed from them. Call it
+ * wherever a user is created, promoted, demoted or deactivated.
+ */
+export async function syncSystemRoomMembership(userId: string, isActiveAdmin: boolean): Promise<void> {
+  const settings = await prisma.systemSetting.findMany({ where: { key: { in: SYSTEM_ROOM_KEYS } } })
+  const roomIds = settings.map(s => s.value).filter((v): v is string => typeof v === 'string')
+  if (!isActiveAdmin) {
+    if (roomIds.length) await prisma.chatRoomMember.deleteMany({ where: { userId, roomId: { in: roomIds } } })
+    return
+  }
+  for (const roomId of roomIds) {
+    await prisma.chatRoomMember.upsert({
+      where:  { roomId_userId: { roomId, userId } },
+      update: {},
+      create: { roomId, userId, role: 'member' },
+    })
   }
 }
 

@@ -26,7 +26,7 @@ beforeEach(() => {
 describe('GET /api/tasks/[id]/chat', () => {
   it('rejects unauthenticated callers', async () => {
     requireServiceAuth.mockRejectedValue(new Error('Unauthorized'))
-    await expect(call()).rejects.toMatchObject({ status: 401 })
+    expect((await call()).status).toBe(401)
     expect(prisma.chatRoom.findMany).not.toHaveBeenCalled()
   })
 
