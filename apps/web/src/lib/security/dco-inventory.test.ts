@@ -1,0 +1,136 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { fakeDb } from './dco-fake-db.testutil'
+
+const h = vi.hoisted(() => ({ db: null as any }))
+vi.mock('@/lib/db', () => ({ get prisma() { return h.db.prisma } }))
+
+import { inCidr, syncUnifi, type Vlan } from './dco-inventory'
+import type { UnifiData } from './dco-unifi'
+
+const T0 = new Date('2026-11-28T10:00:00Z')
+const at = (min: number) => new Date(T0.getTime() + min * 60_000)
+const data = (clients: UnifiData['clients'], extra: Partial<UnifiData> = {}): UnifiData => ({ clients, users: [], devices: [], networks: [], ...extra })
+const A = 'aa:bb:cc:00:00:01', B = 'aa:bb:cc:00:00:02', C = 'aa:bb:cc:00:00:03', D = 'aa:bb:cc:00:00:04'
+const none = new Set<string>()
+const events = (type?: string) => h.db.t.securityEvent.filter((e: any) => !type || e.type === type)
+const assets = () => h.db.t.asset
+const openIps = (assetId: string) => h.db.t.assetAddress.filter((a: any) => a.assetId === assetId && a.kind === 'ipv4' && !a.validTo).map((a: any) => a.value)
+
+/** Run a first sync (baseline, no events) containing `seed`, then return. */
+async function baseline(seed: UnifiData['clients'] = [{ mac: C, ip: '10.0.0.99' }], vlans: Vlan[] = []) {
+  await syncUnifi(data(seed), vlans, none, at(0))
+}
+
+beforeEach(() => { h.db = fakeDb() })
+
+describe('UniFi identity and events', () => {
+  it('first sync creates assets (known=false) and no events', async () => {
+    await syncUnifi(data([{ mac: A, ip: '10.0.0.5' }, { mac: B, ip: '10.0.0.6' }]), [], none, at(0))
+    expect(assets()).toHaveLength(2)
+    expect(assets().every((a: any) => a.known !== true)).toBe(true)
+    expect(events()).toEqual([])
+  })
+
+  it('a later new device emits dco.asset.new once (sev 50), deduplicated on the asset key', async () => {
+    await baseline()
+    await syncUnifi(data([{ mac: C, ip: '10.0.0.99' }, { mac: A, ip: '10.0.0.5', hostname: 'laptop' }]), [], none, at(1))
+    await syncUnifi(data([{ mac: C, ip: '10.0.0.99' }, { mac: A, ip: '10.0.0.5' }]), [], none, at(2))
+    expect(events('dco.asset.new')).toHaveLength(1)
+    expect(events('dco.asset.new')[0]).toMatchObject({ severity: 50, dedupKey: `dco.asset.new:mac:${A}`, source: 'unifi' })
+    expect(assets().filter((a: any) => a.primaryMac === A)).toHaveLength(1)
+  })
+
+  it('a random MAC on an IoT VLAN is sev 20 and flagged macRandomised', async () => {
+    const vlans: Vlan[] = [{ name: 'iot', cidr: '10.0.20.0/24', trust: 'iot' }]
+    await baseline(undefined, vlans)
+    await syncUnifi(data([{ mac: C, ip: '10.0.0.99' }, { mac: 'da:bb:cc:00:00:09', ip: '10.0.20.7' }]), vlans, none, at(1))
+    expect(assets().find((a: any) => a.primaryMac === 'da:bb:cc:00:00:09')).toMatchObject({ macRandomised: true, vlan: 'iot' })
+    expect(events('dco.asset.new')[0].severity).toBe(20)
+  })
+
+  it('DHCP churn: an IP that moves to another MAC closes the old binding and fires no ip_changed', async () => {
+    await baseline()
+    await syncUnifi(data([{ mac: A, ip: '10.0.0.5' }]), [], none, at(1))
+    await syncUnifi(data([{ mac: B, ip: '10.0.0.5' }]), [], none, at(2))
+    const a = assets().find((x: any) => x.primaryMac === A), b = assets().find((x: any) => x.primaryMac === B)
+    expect(a.id).not.toBe(b.id)
+    expect(openIps(a.id)).toEqual([])
+    expect(openIps(b.id)).toEqual(['10.0.0.5'])
+    expect(events('dco.asset.ip_changed')).toEqual([])
+  })
+
+  it('a dynamic asset that gets a new IP keeps one asset and moves its binding', async () => {
+    await baseline()
+    await syncUnifi(data([{ mac: A, ip: '10.0.0.5' }]), [], none, at(1))
+    await syncUnifi(data([{ mac: A, ip: '10.0.0.8' }]), [], none, at(2))
+    expect(assets().filter((x: any) => x.primaryMac === A)).toHaveLength(1)
+    expect(assets().find((x: any) => x.primaryMac === A).primaryIp).toBe('10.0.0.8')
+    expect(events('dco.asset.ip_changed')).toEqual([])
+  })
+
+  it('a static asset fires ip_changed only after the new IP shows on two polls in a row', async () => {
+    const users = [{ mac: A, use_fixedip: true }]
+    await baseline()
+    await syncUnifi(data([{ mac: A, ip: '10.0.0.5' }], { users }), [], none, at(1))
+    await syncUnifi(data([{ mac: A, ip: '10.0.0.7' }], { users }), [], none, at(2))
+    expect(events('dco.asset.ip_changed')).toEqual([])
+    await syncUnifi(data([{ mac: A, ip: '10.0.0.7' }], { users }), [], none, at(3))
+    expect(events('dco.asset.ip_changed')).toHaveLength(1)
+    expect(events('dco.asset.ip_changed')[0]).toMatchObject({ severity: 30, dedupKey: `dco.asset.ip_changed:${assets().find((x: any) => x.primaryMac === A).id}:10.0.0.7` })
+    await syncUnifi(data([{ mac: A, ip: '10.0.0.7' }], { users }), [], none, at(4))
+    expect(events('dco.asset.ip_changed')).toHaveLength(1)
+  })
+
+  it('a one-poll IP blip on a static asset is ignored', async () => {
+    const users = [{ mac: A, use_fixedip: true }]
+    await baseline()
+    for (const [i, ip] of ['10.0.0.5', '10.0.0.7', '10.0.0.5', '10.0.0.7', '10.0.0.5'].entries()) await syncUnifi(data([{ mac: A, ip }], { users }), [], none, at(i + 1))
+    expect(events('dco.asset.ip_changed')).toEqual([])
+  })
+
+  it('truncated DHCP hostnames never merge assets', async () => {
+    await baseline()
+    await syncUnifi(data([{ mac: A, ip: '10.0.0.5', hostname: 'nas' }, { mac: B, ip: '10.0.0.6', hostname: 'nas' }]), [], none, at(1))
+    expect(assets().filter((x: any) => [A, B].includes(x.primaryMac))).toHaveLength(2)
+  })
+
+  it('multi-NIC: a switch chassis MAC on the management IP joins the device; its ethernet_table MACs are aliases', async () => {
+    const devices = [{ mac: A, ip: '10.0.0.2', name: 'sw1', ethernet_table: [{ mac: B }] }]
+    await baseline()
+    await syncUnifi(data([], { devices }), [], none, at(1))
+    await syncUnifi(data([{ mac: D, ip: '10.0.0.2' }], { devices }), [], none, at(2))
+    const sw = assets().filter((x: any) => x.kind === 'network')
+    expect(sw).toHaveLength(1)
+    const macs = h.db.t.assetAddress.filter((x: any) => x.assetId === sw[0].id && x.kind === 'mac' && !x.validTo).map((x: any) => x.value).sort()
+    expect(macs).toEqual([A, B, D])
+    expect(events('dco.asset.new')).toHaveLength(1) // only the switch itself
+  })
+
+  it('multi-NIC: a second MAC on a k8s node\'s InternalIP joins the node asset instead of creating one', async () => {
+    await baseline()
+    const node = await h.db.prisma.asset.create({ data: { key: 'k8s:env1/node-01', kind: 'k8s_node', name: 'node-01', primaryIp: '10.0.0.11' } })
+    await h.db.prisma.assetAddress.create({ data: { assetId: node.id, kind: 'ipv4', value: '10.0.0.11', source: 'k8s', firstSeen: at(0), lastSeen: at(0) } })
+    await syncUnifi(data([{ mac: A, ip: '10.0.0.11' }]), [], none, at(1))
+    expect(assets().filter((x: any) => x.primaryIp === '10.0.0.11')).toEqual([expect.objectContaining({ id: node.id })])
+    expect(h.db.t.assetAddress.some((x: any) => x.assetId === node.id && x.kind === 'mac' && x.value === A)).toBe(true)
+    expect(events()).toEqual([])
+  })
+
+  it('a VIP address is never a new asset of its own; the vip asset is created without an event', async () => {
+    await baseline()
+    await syncUnifi(data([{ mac: A, ip: '10.0.0.50' }]), [], new Set(['10.0.0.50']), at(1))
+    await syncUnifi(data([{ mac: B, ip: '10.0.0.50' }]), [], new Set(['10.0.0.50']), at(2))
+    expect(assets().filter((x: any) => x.kind === 'vip')).toHaveLength(1)
+    expect(assets().filter((x: any) => x.kind !== 'vip')).toHaveLength(1) // just the baseline client
+    expect(events()).toEqual([])
+  })
+})
+
+describe('inCidr', () => {
+  it('matches IPv4 prefixes', () => {
+    expect(inCidr('10.0.20.7', '10.0.20.0/24')).toBe(true)
+    expect(inCidr('10.0.21.7', '10.0.20.0/24')).toBe(false)
+    expect(inCidr('10.0.0.5', '10.0.0.1/8')).toBe(true)
+    expect(inCidr('not-an-ip', '10.0.0.0/8')).toBe(false)
+  })
+})
