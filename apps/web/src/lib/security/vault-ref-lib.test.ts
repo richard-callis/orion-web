@@ -161,7 +161,7 @@ describe('bootstrap.sh', () => {
     expect(src).not.toMatch(/vault login "/)
     expect(src).not.toMatch(/(webhook_secret|api_key|token)="\$/)
   })
-  it('keeps secret values off the argv of the commands it runs (documented exception: act_runner register)', () => {
+  it('keeps secret values off the argv of the commands it runs (documented exceptions: act_runner register, in-container gitea admin user create)', () => {
     expect(src).not.toMatch(/^\s*--password "\$/m) // the in-container sh -c script is single-quoted
     expect(src).not.toMatch(/-H "Authorization: token/)
     expect(src).not.toMatch(/sed -i "s\|\^[A-Z_]+=/)

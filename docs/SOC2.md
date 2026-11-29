@@ -328,7 +328,7 @@ Both Vector (producer) and ORION (verifier) read the same env var and must resta
 ```bash
 openssl rand -hex 32  # generate new value
 # Update deploy/.env — replace HOST_AGENT_WEBHOOK_SECRET=... line
-# Then re-run deploy/bootstrap.sh: it writes the Vault reference copy (secret/orion/host-agent | secret/orion/falco) from .env. Do not edit the Vault copy directly; .env is the source of truth.
+# Then re-run deploy/bootstrap.sh: it writes the Vault reference copy secret/orion/host-agent from .env. Do not edit the Vault copy directly; .env is the source of truth.
 docker compose up -d orion vector
 ```
 
@@ -339,7 +339,7 @@ Single secret shared by all Falcosidekick instances (Orion host + every managed 
 ```bash
 openssl rand -hex 32  # generate new value
 # Update deploy/.env
-# Then re-run deploy/bootstrap.sh: it writes the Vault reference copy (secret/orion/host-agent | secret/orion/falco) from .env. Do not edit the Vault copy directly; .env is the source of truth.
+# Then re-run deploy/bootstrap.sh: it writes the Vault reference copy secret/orion/falco from .env. Do not edit the Vault copy directly; .env is the source of truth.
 docker compose up -d orion falcosidekick
 # For each managed env: redeploy Falcosidekick (compose fragment or Helm) with new secret
 ```

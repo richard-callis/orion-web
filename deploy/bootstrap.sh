@@ -354,9 +354,10 @@ if [[ "${GIT_PROVIDER:-gitea-bundled}" == "gitea-bundled" ]]; then
 
   # Create the admin user only when it does not exist yet. The password reaches the container
   # through the environment (exec -e), never as an argument of the host's docker process.
+  # The gitea CLI accepts the password only as --password, so the in-container gitea process briefly has it on argv (first install only).
   GITEA_ADMINS=$(GITHUB_ORG="${GITHUB_ORG}" $COMPOSE exec -T --user git gitea \
     gitea admin user list --admin 2>/dev/null || true)
-  if ! grep -qw -- "${GITEA_ADMIN_USER:-gitea-admin}" <<<"$GITEA_ADMINS"; then
+  if ! awk -v u="${GITEA_ADMIN_USER:-gitea-admin}" 'NR>1 && $2==u {f=1} END {exit !f}' <<<"$GITEA_ADMINS"; then
     echo "Creating Gitea admin user (${GITEA_ADMIN_USER:-gitea-admin})..."
     GITHUB_ORG="${GITHUB_ORG}" GITEA_ADMIN_PASSWORD="${GITEA_ADMIN_PASSWORD:-}" \
       $COMPOSE exec -T --user git -e GITEA_ADMIN_PASSWORD gitea sh -c \
