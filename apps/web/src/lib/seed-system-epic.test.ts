@@ -9,7 +9,7 @@ type Member = { roomId: string; userId?: string | null; agentId?: string | null;
 
 const { db, prisma, user } = vi.hoisted(() => {
   const db = {
-    rooms: [] as Array<{ id: string; featureId: string; name: string; type?: string; createdBy?: string; metadata?: Record<string, unknown> | null }>,
+    rooms: [] as Array<{ id: string; featureId: string; name: string; type?: string; createdBy?: string; metadata?: Record<string, unknown> | null; messages?: Array<{ senderType: string }> }>,
     features: [] as Array<{ id: string; title: string }>,
     settings: new Map<string, string>(),
     members: [] as Member[],
@@ -33,7 +33,10 @@ const { db, prisma, user } = vi.hoisted(() => {
         .filter(r => !where.featureId || r.featureId === where.featureId)
         .filter(r => !where.metadata || r.metadata?.[where.metadata.path[0]] === where.metadata.equals)
         .filter(r => !where.OR || where.OR.some((c: any) =>
-          typeof c.createdBy === 'string' ? r.createdBy === c.createdBy : c.createdBy.in.includes(r.createdBy)))
+          typeof c.createdBy === 'string' ? r.createdBy === c.createdBy
+            : c.createdBy.in ? c.createdBy.in.includes(r.createdBy)
+            : !c.createdBy.notIn.includes(r.createdBy)
+              && !(r.messages ?? []).some(m => m.senderType === c.messages.none.senderType)))
         .filter(r => (!where.members ? true : where.members.none
           ? r.type === where.type && !db.members.some(m => m.roomId === r.id && m.userId)
           : db.members.some(m => m.roomId === r.id && m.userId === where.members.some.userId)))
@@ -53,7 +56,7 @@ const { db, prisma, user } = vi.hoisted(() => {
       .filter(a => !where?.name || where.name.in.includes(a.name))) },
     user: {
       findMany: vi.fn(async ({ where }: any) =>
-        db.users.filter(u => u.role === where.role && u.active === where.active).map(u => ({ id: u.id }))),
+        db.users.filter(u => !where || (u.role === where.role && u.active === where.active)).map(u => ({ id: u.id }))),
     },
     chatRoomMember: {
       upsert: vi.fn(async ({ where, create }: any) => {
@@ -178,6 +181,17 @@ describe('feature rooms with no human member', () => {
     db.members.push({ roomId: 'left', agentId: 'agent-1', role: 'member' })
     await ensureSystemEpic()
     expect(db.members.some(m => m.roomId === 'left' && m.userId)).toBe(false)
+  })
+
+  it('backfills a room created by a deleted agent, not one by a deleted user with a human message', async () => {
+    db.rooms.push(
+      { id: 'gone-agent', featureId: 'f-d', name: 'D', type: 'feature', createdBy: 'deleted-agent', messages: [{ senderType: 'agent' }] },
+      { id: 'gone-user', featureId: 'f-e', name: 'E', type: 'feature', createdBy: 'deleted-user', messages: [{ senderType: 'human' }] },
+    )
+    await ensureSystemEpic()
+    expect(isMember('gone-agent', 'admin-1')).toBe(true)
+    expect(db.rooms.find(r => r.id === 'gone-agent')!.metadata).toEqual({ adminManaged: true })
+    expect(db.members.some(m => m.roomId === 'gone-user' && m.userId)).toBe(false)
   })
 
   it('backfills an adminManaged room only once, so an admin who left stays out', async () => {

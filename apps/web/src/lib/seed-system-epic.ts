@@ -156,11 +156,18 @@ export async function ensureSystemEpic(): Promise<void> {
     //     or a gateway-token call) hold agents' task progress: mark them adminManaged, so
     //     syncSystemRoomMembership keeps their admin members in line with roles, and add
     //     the active admins. Rooms already marked are skipped (one backfill per room).
+    //     A creator that is neither a user nor an agent (e.g. a deleted agent) counts too,
+    //     as long as no human ever posted in the room.
     const agentIds = (await prisma.agent.findMany({ select: { id: true } })).map(a => a.id)
+    const userIds = (await prisma.user.findMany({ select: { id: true } })).map(u => u.id)
     const orphanRooms = await prisma.chatRoom.findMany({
       where:  {
         type: 'feature',
-        OR: [{ createdBy: 'system' }, { createdBy: { in: agentIds } }],
+        OR: [
+          { createdBy: 'system' },
+          { createdBy: { in: agentIds } },
+          { createdBy: { notIn: userIds }, messages: { none: { senderType: 'human' } } },
+        ],
         members: { none: { userId: { not: null } } },
       },
       select: { id: true, metadata: true },
@@ -208,9 +215,10 @@ export async function addActiveAdminsToRoom(roomId: string): Promise<void> {
 const SYSTEM_ROOM_KEYS = SYSTEM_FEATURES.map(f => f.settingKey)
 
 /**
- * Keep a user's system-room membership in line with their role: an active admin
- * is a member of every system room, anyone else is removed from them. Call it
- * wherever a user is created, promoted, demoted or deactivated.
+ * Keep a user's admin-granted room membership in line with their role: an active
+ * admin is a member of every system room and every adminManaged feature room (see
+ * step 5c); anyone else is removed from them. Call it wherever a user is created,
+ * promoted, demoted or deactivated.
  */
 export async function syncSystemRoomMembership(userId: string, isActiveAdmin: boolean): Promise<void> {
   const settings = await prisma.systemSetting.findMany({ where: { key: { in: SYSTEM_ROOM_KEYS } } })
