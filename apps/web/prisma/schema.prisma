@@ -2288,7 +2288,7 @@ model DiscordIdentity {
 }
 
 // A channel Orion manages. Every bot channel action must match a row (§4.4, §10). Never deleted, only archived (§4.2).
-// Archive releases purposeKey (D8 rewrites it to 'archived:<id>') so the purpose can be recreated.
+// purposeKey is unique, so archiving must release it (e.g. rewrite to 'archived:<id>') before the purpose can be recreated.
 model DiscordChannel {
   id                String    @id @default(uuid())
   discordChannelId  String    @unique
@@ -2318,8 +2318,8 @@ model DiscordChannelAccess {
 }
 
 // Event type + severity -> channel, with the ping policy (§4.3, §4.6). Severities are band names
-// resolved through `alerting.severityBands`; pingRole is a role key or guild role id, null = no mention.
-// Routes are evaluated in ascending `position` (§4.3).
+// resolved through `alerting.severityBands`; pingRole is a role key or guild role id, null = no mention;
+// pingMinSeverity null = no ping. Routes are evaluated in ascending `position`, ties by `createdAt` then `id` (§4.3).
 model DiscordRoute {
   id              String         @id @default(uuid())
   eventType       String // glob
@@ -2339,7 +2339,7 @@ model DiscordRoute {
 // One row per alert per channel; button authority and the delivery outbox come from it (§4.6, §10).
 // messageId is null for an alert dropped in quiet hours; Postgres lets unique indexes repeat NULLs,
 // so (channelId, messageId) constrains sent rows only. Pruned by the D11 job after discord.alertMessages.retentionDays
-// (default 30); pingMinSeverity null = no ping is on DiscordRoute.
+// (default 30).
 model DiscordAlertMessage {
   id        String         @id @default(uuid())
   dedupKey  String

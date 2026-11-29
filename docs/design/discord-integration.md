@@ -277,7 +277,7 @@ Everything here is an Orion API call that writes `AuditLog` (§3.5); the Discord
 
 ### 4.3 Routing and bridges
 
-- `DiscordRoute { match: {eventType glob, minSeverity, source?}, channelId, pingMinSeverity?, pingRole? }`: the first matching routes win; more than one may match. `pingRole` is a role key (`orion-admins`, or a guild role id the admin picked) or none, and fires at `pingMinSeverity` and above (§4.6). No match falls to the default alerts channel; with none configured, only ntfy.
+- `DiscordRoute { match: {eventType glob, minSeverity, source?}, channelId, pingMinSeverity?, pingRole?, position }`: routes are evaluated in ascending `position`, ties by `createdAt` then `id`; the first matching routes win; more than one may match. `pingRole` is a role key (`orion-admins`, or a guild role id the admin picked) or none, and fires at `pingMinSeverity` and above (§4.6). No match falls to the default alerts channel; with none configured, only ntfy.
 - Event families that route: SOC and DCO `SecurityEvent`s (including DCO-F, §1.4); `discord.token_rotation_due`; `discord.channel_public`; in the later phase, dispatcher task events (§6.4).
 - `DiscordRoomBridge { roomId, channelId, mode }` (§5.4).
 - The **heartbeat** channel is outside routing: path C writes to its own webhook only.
@@ -549,10 +549,10 @@ Nothing is deleted by an agent or by the installer. The owner runs or approves e
 | Item | Where | Notes |
 |---|---|---|
 | `DiscordIdentity { id, discordUserId @unique, userId @unique → User, linkedAt }` | Prisma | Cascade on user delete |
-| `DiscordAlertMessage { id, dedupKey, channelId, messageId (null for an alert dropped in quiet hours), outcome (sent, dropped_quiet_hours), createdAt }`, unique `(channelId, messageId)` for sent rows, unique `(dedupKey, channelId)` (one row per alert per channel; also serves dedupKey lookups) | Prisma | Pruned after 30 d. Button authority comes from this table |
+| `DiscordAlertMessage { id, dedupKey, channelId, messageId (null for an alert dropped in quiet hours), outcome (sent, dropped_quiet_hours), severity Int? (severity at the last post or edit, for the ping-once rule §4.6), createdAt }`, unique `(channelId, messageId)` for sent rows, unique `(dedupKey, channelId)` (one row per alert per channel; also serves dedupKey lookups) | Prisma | Pruned after 30 d. Button authority comes from this table |
 | `DiscordChannel { id, discordChannelId @unique, purposeKey @unique, name, direction, status active\|archived\|blocked, verifiedPrivateAt }` | Prisma | Every bot channel action must match a row |
 | `DiscordChannelAccess { channelId, kind role\|user, discordId }` | Prisma | The allow-list the guard and Reconcile compare against |
-| `DiscordRoute { id, eventType, minSeverity, source?, channelId, pingMinSeverity?, pingRole? }` | Prisma | §4.3, §4.6. `minSeverity` and `pingMinSeverity` are band names resolved through `alerting.severityBands` (§10.1). Rows need a channel id, so the installer seeds a route template (`discord.routes.defaults`, §10.1), and Create default set (D9, §4.5) materialises the rows from it |
+| `DiscordRoute { id, eventType, minSeverity, source?, channelId, pingMinSeverity?, pingRole?, position }` | Prisma | §4.3, §4.6. Evaluated in ascending `position`, ties by `createdAt` then `id`. `minSeverity` and `pingMinSeverity` are band names resolved through `alerting.severityBands` (§10.1). Rows need a channel id, so the installer seeds a route template (`discord.routes.defaults`, §10.1), and Create default set (D9, §4.5) materialises the rows from it |
 | `DiscordRoomBridge { roomId @unique, channelId, mode, enabledBy, enabledAt }` | Prisma | §5.4; phase 2 (slice D14a), not in D2 |
 | `AgentWorkRequest { id, userId, source, title, problem, status, taskId, branch, outcome, createdAt }` | Prisma | Later phase (§6.2; DA1) |
 | `DiscordTaskMessage { taskId @unique, lastState, lastGateState, lastRound, channelId, messageId }` | Prisma | Later phase (§6.4; DA1) |
