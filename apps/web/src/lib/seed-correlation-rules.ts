@@ -343,6 +343,15 @@ const DEFAULT_RULES = [
     window: 0,
   },
 
+  // Longhorn backup stalled / failed / window overrun (§9); same pattern-rule caveats as above.
+  {
+    name: 'dco_backup',
+    ruleType: 'pattern',
+    params: { type: 'pattern', regex: '^dco\\.backup\\.', field: 'type', window: 0, sourceFilter: ['longhorn_backups'], minSeverity: 50 },
+    severity: 60,
+    window: 0,
+  },
+
   // Argo CD: degraded/missing apps (sev 70) and failed syncs (60) open an incident; OutOfSync (50) and the rest stay events.
   {
     name: 'argocd_app',

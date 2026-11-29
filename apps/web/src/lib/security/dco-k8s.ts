@@ -7,10 +7,13 @@ import { prisma } from '@/lib/db'
 import { byAddress, emit, live, titleIp, touch } from './dco-inventory'
 import { getConfigJson, setConfigJson } from './dco-config'
 import { observe } from './dco-power'
+import type { LonghornPart } from './dco-backup'
 
 export interface K8sSnapshot {
   nodes: Array<{ name: string; internalIPs: string[]; ready: string | null }>
   pods: Array<{ uid: string; namespace: string; name: string; ownerKind: string | null; ownerName: string | null; node: string | null; podIPs: string[]; hostNetwork: boolean }>
+  /** Absent on a gateway older than the Longhorn listings. */
+  longhorn?: LonghornPart
 }
 
 /** A node first seen as a UniFi client only joins on an IP binding the UniFi sync refreshed this recently. */
