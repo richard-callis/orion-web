@@ -610,7 +610,7 @@ All rows: changed by **admin** only.
 
 ## 11. Slice plan
 
-Each slice is under about 300 added lines including tests, listed in build order, with its dependencies. "Owner" marks paths only the owner merges (migrations, deployment, security and login code, dependencies, installer, gateway, agent tools). A slice that grows past the limit is split before it is built. **Priority (owner, 2026-11-29): cluster health and DCO with Discord first; chat after; coding agents later and unscheduled.** DCO-F slices need only DCO slices, not Discord, so they can be built in parallel with the Discord chain; the order below is the order they should land.
+Each slice is under about 300 added lines including tests, listed in build order, with its dependencies. "Owner" marks paths only the owner merges (migrations, deployment, security and login code, dependencies, installer, gateway, agent tools). A slice that grows past the limit is split before it is built. **Priority (owner, 2026-11-29): cluster health and DCO with Discord first; chat after; coding agents later and unscheduled.** DCO-F slices need only DCO slices and the settings registry (D2a), not the Discord bot chain, so they can be built in parallel with it once D2a has landed; the order below is the order they should land.
 
 ### Phase 1: cluster health and DCO with Discord
 
@@ -630,9 +630,9 @@ Each slice is under about 300 added lines including tests, listed in build order
 | # | Slice | Delivers | Depends on | Owner action |
 |---|---|---|---|---|
 | DCO-F1 | Gateway `dco_k8s_snapshot`: PVC, EndpointSlice and `Certificate` listings; fixtures, CRD absent, no user arguments | Data for F2 to F4 | DCO 1b | Merge (gateway path) |
-| DCO-F2 | Rules: crash-looping, Pending and unready workloads; cordoned nodes; per-workload dedup; rule seeds | Pods and nodes | DCO-F1, DCO 1c, 1d | – |
-| DCO-F3 | Rules: PVC pending, lost and full; Longhorn volume degraded, faulted, detached | Storage | DCO-F1, DCO 1d | – |
-| DCO-F4 | Rules: service without ready endpoints (opt-out list in the Sources form); certificate expiry and not-ready | Endpoints and certificates | DCO-F1, DCO 1d | – |
+| DCO-F2 | Rules: crash-looping, Pending and unready workloads; cordoned nodes; per-workload dedup; rule seeds | Pods and nodes | DCO-F1, DCO 1c, 1d, D2a | – |
+| DCO-F3 | Rules: PVC pending, lost and full; Longhorn volume degraded, faulted, detached | Storage | DCO-F1, DCO 1d, D2a | – |
+| DCO-F4 | Rules: service without ready endpoints (opt-out list in the Sources form); certificate expiry and not-ready | Endpoints and certificates | DCO-F1, DCO 1d, D2a | – |
 
 **C. The bot and the admin channel screen**
 
@@ -652,7 +652,7 @@ Each slice is under about 300 added lines including tests, listed in build order
 | # | Slice | Delivers | Depends on | Owner action |
 |---|---|---|---|---|
 | D7 | `/link`, `/unlink`, `authorize(user, action)` reading `discord.roleActions`, confirm nonces, rate limits from `discord.rateLimits`, audit | Authorization core | D2, D6b | Merge (security path) |
-| D10a | Orion-side ack and mute API at `requireWriteAccess` level (`user`+`admin`; mute capped by `discord.mute.maxHours`, 7 d by default), shared check for web and Discord (§3.2); first writer of `Asset.muteUntil`, with a web control for admins and users | Owner decision 7 | D2 | Merge (security path) |
+| D10a | Orion-side ack and mute API at `requireWriteAccess` level (`user`+`admin`; mute capped by `discord.mute.maxHours`, 7 d by default), shared check for web and Discord (§3.2); first writer of `Asset.muteUntil`, with a web control for admins and users | Owner decision 7 | D2, D2a | Merge (security path) |
 | D11 | Bot alerts: Ack, Mute (buttons and `/mute`), Open, recovery edit, outbox replay, routing, ping policy (§4.6), webhook fallback with last-verified guard | Path A with buttons | D1, D7, D9, D9a, D10a | – |
 | D12 | `/status`, `/alerts` from DCO tables (admin-only, §3.2) | Replaces Bot 1 status | D6b, D7 | – |
 
