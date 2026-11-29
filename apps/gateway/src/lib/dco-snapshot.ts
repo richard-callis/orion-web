@@ -8,6 +8,9 @@
  * is a real value there, and maps print as one-line JSON). jsonpath prints a string raw, so no
  * free-text string is projected: backups carry the whole .status map and recurringJobs the whole .spec map as JSON, parsed per listing. Output is never truncated:
  * the cap is turned off and the 16 MB maxBuffer fails the call loudly instead.
+ * PVCs, EndpointSlices and cert-manager Certificates (DCO-F1) are custom-columns listings of
+ * whitespace-free fields only (EndpointSlice addresses are counted, never returned). Each is
+ * best-effort like Longhorn: a missing CRD or a Forbidden gives a null listing, not a failure.
  * No Secret is ever listed.
  */
 import { run } from './run.js'
@@ -30,6 +33,9 @@ const tabList = (name: string, resource: string, fields: string[]): Listing => (
   args: ['get', resource, ...LH, `--chunk-size=${CHUNK_SIZE}`, '-o', `jsonpath={range .items[*]}${fields.map(f => `{${f}}`).join('{"\\t"}')}{"\\n"}{end}`],
 })
 
+// A label key with dots needs escaping in custom-columns.
+const SVC_LABEL = '.metadata.labels.kubernetes\\.io/service-name'
+
 export const LISTINGS = {
   nodes: list('nodes', 'nodes', ['.metadata.name', '.status.addresses[?(@.type=="InternalIP")].address', '.status.conditions[?(@.type=="Ready")].status']),
   pods: list('pods', 'pods', [
@@ -37,6 +43,10 @@ export const LISTINGS = {
     '.metadata.ownerReferences[?(@.controller==true)].kind', '.metadata.ownerReferences[?(@.controller==true)].name',
     '.spec.nodeName', '.status.podIPs[*].ip', '.spec.hostNetwork',
   ]),
+  pvcs: list('pvcs', 'persistentvolumeclaims', ['.metadata.namespace', '.metadata.name', '.status.phase', '.status.capacity.storage', '.spec.storageClassName', '.spec.volumeName']),
+  // Total addresses, and the ones with conditions.ready == false (a nil ready counts as ready, per the API).
+  endpointSlices: list('endpointSlices', 'endpointslices.discovery.k8s.io', ['.metadata.namespace', SVC_LABEL, '.endpoints[*].addresses[0]', '.endpoints[?(@.conditions.ready==false)].addresses[0]']),
+  certificates: list('certificates', 'certificates.cert-manager.io', ['.metadata.namespace', '.metadata.name', '.status.conditions[?(@.type=="Ready")].status', '.status.notAfter', '.status.renewalTime']),
   backups: tabList('backups', 'backups.longhorn.io', ['.metadata.name', '.status']),
   volumes: tabList('volumes', 'volumes.longhorn.io', ['.metadata.name', '.spec.size', '.status.actualSize', '.metadata.labels']),
   recurringJobs: tabList('recurringJobs', 'recurringjobs.longhorn.io', ['.metadata.name', '.spec']),
@@ -66,9 +76,25 @@ const jsonMap = (s: string | undefined): Record<string, unknown> | null => {
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null)
 const numOf = (v: unknown): number | null => num(v === undefined || v === null ? undefined : String(v))
 
+const condition = (s: string | undefined): 'True' | 'False' | 'Unknown' | null => (s === 'True' || s === 'False' || s === 'Unknown' ? s : null)
+const count = (s: string | undefined): number => csv(s).length
+
 export interface Snapshot {
   nodes: Array<{ name: string; internalIPs: string[]; ready: 'True' | 'False' | 'Unknown' | null }>
   pods: Array<{ uid: string; namespace: string; name: string; ownerKind: string | null; ownerName: string | null; node: string | null; podIPs: string[]; hostNetwork: boolean }>
+  /** DCO-F1 listings. Each is null when it failed (CRD absent, Forbidden, too large); none holds a Secret. */
+  cluster: {
+    ok: boolean
+    /** One `<listing>: <reason>` per failed listing, joined by `; `. */
+    error?: string
+    items: {
+      /** Usage is not available from kubectl get; Longhorn volumes carry actualSize. */
+      pvcs: Array<{ namespace: string; name: string; phase: string | null; capacity: string | null; storageClass: string | null; volume: string | null }> | null
+      /** Per Service (all its slices summed); slices without the service-name label are skipped. */
+      endpointSlices: Array<{ namespace: string; service: string; ready: number; notReady: number }> | null
+      certificates: Array<{ namespace: string; name: string; ready: 'True' | 'False' | 'Unknown' | null; notAfter: string | null; renewalTime: string | null }> | null
+    }
+  }
   longhorn: {
     ok: boolean
     /** One `<listing>: <reason>` per failed listing, joined by `; `. */
@@ -101,8 +127,15 @@ const exec = async <T = string[]>(l: Listing, map: (r: string[]) => T = (r => r)
  * and each failed listing null.
  */
 export async function collectSnapshot(): Promise<Snapshot> {
-  const [nodes, pods, lh] = await Promise.all([
+  const [nodes, pods, cl, lh] = await Promise.all([
     exec(LISTINGS.nodes), exec(LISTINGS.pods),
+    Promise.allSettled([
+      exec(LISTINGS.pvcs, ([namespace, name, phase, capacity, storageClass, volume]) => ({ namespace, name, phase: val(phase), capacity: val(capacity), storageClass: val(storageClass), volume: val(volume) })),
+      exec(LISTINGS.endpointSlices, ([namespace, service, total, notReady]) => ({ namespace, service: val(service), total: count(total), notReady: count(notReady) })),
+      exec(LISTINGS.certificates, ([namespace, name, ready, notAfter, renewalTime]) => ({
+        namespace, name, ready: condition(ready), notAfter: val(notAfter), renewalTime: val(renewalTime),
+      })),
+    ]),
     Promise.allSettled([
       exec(LISTINGS.backups, ([name, status]) => {
         const st = jsonMap(status) ?? {}
@@ -117,12 +150,32 @@ export async function collectSnapshot(): Promise<Snapshot> {
       }),
     ]),
   ])
-  const failed = lh.flatMap(r => r.status === 'rejected' ? [(r.reason as Error).message] : [])
+  const failures = (rs: PromiseSettledResult<unknown>[]) => rs.flatMap(r => r.status === 'rejected' ? [(r.reason as Error).message] : [])
+  const failed = failures(lh), clFailed = failures(cl)
+  const slices = new Map<string, { namespace: string; service: string; ready: number; notReady: number }>()
+  if (cl[1].status === 'fulfilled') {
+    for (const e of cl[1].value) {
+      if (e.service === null) continue
+      const k = `${e.namespace}/${e.service}`
+      const cur = slices.get(k) ?? { namespace: e.namespace, service: e.service, ready: 0, notReady: 0 }
+      cur.ready += e.total - e.notReady; cur.notReady += e.notReady
+      slices.set(k, cur)
+    }
+  }
   return {
     nodes: nodes.map(([name, ips, ready]) => ({ name, internalIPs: csv(ips), ready: ready === 'True' || ready === 'False' || ready === 'Unknown' ? ready : null })),
     pods: pods.map(([uid, namespace, name, ownerKind, ownerName, node, ips, hostNet]) => ({
       uid, namespace, name, ownerKind: val(ownerKind), ownerName: val(ownerName), node: val(node), podIPs: csv(ips), hostNetwork: hostNet === 'true',
     })),
+    cluster: {
+      ok: clFailed.length === 0,
+      ...(clFailed.length ? { error: clFailed.join('; ') } : {}),
+      items: {
+        pvcs: cl[0].status === 'fulfilled' ? cl[0].value : null,
+        endpointSlices: cl[1].status === 'fulfilled' ? [...slices.values()] : null,
+        certificates: cl[2].status === 'fulfilled' ? cl[2].value : null,
+      },
+    },
     longhorn: {
       ok: failed.length === 0,
       ...(failed.length ? { error: failed.join('; ') } : {}),

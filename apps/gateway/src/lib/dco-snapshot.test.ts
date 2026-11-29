@@ -17,7 +17,11 @@ beforeAll(() => {
   dir = mkdtempSync(path.join(tmpdir(), 'dco-kubectl-'))
   writeFileSync(path.join(dir, 'kubectl'), `#!/bin/sh
 printf '%s\n' "$*" >> "$FIXDIR/argv.log"
+[ -n "$BIG_PVC" ] && [ "$2" = persistentvolumeclaims ] && { yes 'ns pvc-1 Bound 10Gi sc vol-1' | head -c 17000000; exit 0; }
 case "$2" in
+  *cert-manager.io)
+    [ -n "$NO_CERTMGR" ] && { echo "error: the server doesn't have a resource type \"$2\"" >&2; exit 1; }
+    f="$2" ;;
   *longhorn.io)
     [ -n "$NO_LONGHORN" ] && { echo "error: the server doesn't have a resource type \\"$2\\"" >&2; exit 1; }
     [ -n "$FORBIDDEN" ] && { echo 'W1128 memcache.go:265] couldn'"'"'t get resource list for metrics.k8s.io/v1beta1' >&2; echo 'Error from server (Forbidden): backups.longhorn.io is forbidden: User "system:serviceaccount:x:y" cannot list resource "backups" in API group "longhorn.io" in the namespace "longhorn-system"' >&2; exit 1; }
@@ -35,10 +39,14 @@ cat "$FIXDIR/$f"
 })
 afterAll(() => { process.env.PATH = oldPath; delete process.env.FIXDIR; rmSync(dir, { recursive: true, force: true }) })
 beforeEach(() => {
-  delete process.env.NO_LONGHORN; delete process.env.BIG; delete process.env.FORBIDDEN; delete process.env.BACKUPS_FAIL
+  delete process.env.NO_LONGHORN; delete process.env.BIG; delete process.env.FORBIDDEN; delete process.env.BACKUPS_FAIL; delete process.env.NO_CERTMGR; delete process.env.BIG_PVC
   writeFileSync(path.join(dir, 'argv.log'), '')
   fix('nodes', 'node-01 10.0.0.11 True\nnode-02 10.0.0.12 Unknown\nnode-03 10.0.0.13 <none>\n')
   fix('pods', 'u-1 kube-system coredns-abc ReplicaSet coredns-abc node-01 10.244.0.5 <none>\nu-2 kube-system kube-proxy-x DaemonSet kube-proxy node-02 10.0.0.12 true\nu-3 default job-1 <none> <none> <none> <none> <none>\nu-4 default dual-1 StatefulSet dual node-01 10.244.0.9,fd00::9 <none>\n')
+  fix('persistentvolumeclaims', 'apps data-0 Bound 10Gi longhorn pvc-1111\napps data-1 Pending <none> <none> <none>\nweb cache Lost 1Gi <none> pvc-2222\n')
+  // Slice 1: 2 ready, 1 not ready; slice 2 of the same Service: 1 ready (nil ready counts as ready). Then a Service with no endpoints, and an unowned slice.
+  fix('endpointslices.discovery.k8s.io', 'apps web 10.0.0.5,10.0.0.6,10.0.0.7 10.0.0.7\napps web 10.0.0.8 <none>\napps idle <none> <none>\nkube-system <none> 10.0.0.9 <none>\n')
+  fix('certificates.cert-manager.io', 'apps web-tls True 2027-01-01T00:00:00Z 2026-12-01T00:00:00Z\napps new-tls False <none> <none>\nweb odd-tls <none> <none> <none>\n')
   const tsv = (...r: string[][]) => r.map(c => c.join('\t') + '\n').join('')
   const labels = '{"other":"x","recurring-job-group.longhorn.io/default":"enabled","recurring-job.longhorn.io/nightly":"enabled"}'
   // kubectl jsonpath shape: an empty string is a blank cell, an absent field is blank, a map is one-line JSON.
@@ -162,6 +170,65 @@ describe('collectSnapshot', () => {
   })
 })
 
+describe('collectSnapshot: PVC, EndpointSlice and Certificate listings (DCO-F1)', () => {
+  it('projects each listing', async () => {
+    const { cluster } = await collectSnapshot()
+    expect(cluster.ok).toBe(true)
+    expect(cluster.items.pvcs).toEqual([
+      { namespace: 'apps', name: 'data-0', phase: 'Bound', capacity: '10Gi', storageClass: 'longhorn', volume: 'pvc-1111' },
+      { namespace: 'apps', name: 'data-1', phase: 'Pending', capacity: null, storageClass: null, volume: null },
+      { namespace: 'web', name: 'cache', phase: 'Lost', capacity: '1Gi', storageClass: null, volume: 'pvc-2222' },
+    ])
+    expect(cluster.items.endpointSlices).toEqual([
+      { namespace: 'apps', service: 'web', ready: 3, notReady: 1 },
+      { namespace: 'apps', service: 'idle', ready: 0, notReady: 0 },
+    ])
+    expect(cluster.items.certificates).toEqual([
+      { namespace: 'apps', name: 'web-tls', ready: 'True', notAfter: '2027-01-01T00:00:00Z', renewalTime: '2026-12-01T00:00:00Z' },
+      { namespace: 'apps', name: 'new-tls', ready: 'False', notAfter: null, renewalTime: null },
+      { namespace: 'web', name: 'odd-tls', ready: null, notAfter: null, renewalTime: null },
+    ])
+  })
+
+  it('gives a null Certificate listing, not an error, when cert-manager is not installed', async () => {
+    process.env.NO_CERTMGR = '1'
+    const s = await collectSnapshot()
+    expect(s.cluster.ok).toBe(false)
+    expect(s.cluster.error).toMatch(/^certificates: error: the server doesn't have a resource type/)
+    expect(s.cluster.items.certificates).toBeNull()
+    expect(s.cluster.items.pvcs).toHaveLength(3)
+    expect(s.cluster.items.endpointSlices).toHaveLength(2)
+    expect(s.nodes).toHaveLength(3)
+    expect(s.longhorn.ok).toBe(true)
+  })
+
+  it('nulls an oversize listing (maxBuffer) without failing the snapshot', async () => {
+    process.env.BIG_PVC = '1'
+    const s = await collectSnapshot()
+    expect(s.cluster.items.pvcs).toBeNull()
+    expect(s.cluster.error).toMatch(/^pvcs: .*maxBuffer/)
+    expect(s.cluster.items.certificates).toHaveLength(3)
+    expect(s.pods).toHaveLength(4)
+  })
+
+  it('nulls a listing whose row has the wrong column count', async () => {
+    fix('certificates.cert-manager.io', 'apps web-tls True\n')
+    const s = await collectSnapshot()
+    expect(s.cluster.items.certificates).toBeNull()
+    expect(s.cluster.error).toMatch(/^certificates: unparsable kubectl row \(3 of 5 columns\)/)
+  })
+
+  it('pages every new listing and never reads Secrets or secret data', () => {
+    for (const l of [LISTINGS.pvcs, LISTINGS.endpointSlices, LISTINGS.certificates]) {
+      expect(l.args.slice(0, 2)).toEqual(['get', expect.stringMatching(/^(persistentvolumeclaims|endpointslices\.discovery\.k8s\.io|certificates\.cert-manager\.io)$/)])
+      expect(l.args).toContain(`--chunk-size=${CHUNK_SIZE}`)
+      expect(l.args).toContain('-A')
+      expect(l.args.join(' ')).toMatch(/-o custom-columns=/)
+      expect(l.args.join(' ')).not.toMatch(/secret|\.data|tls\.|-o json|-o yaml/i)
+    }
+  })
+})
+
 describe('dco_k8s_snapshot argv and tool wiring', () => {
   const tool = kubernetesTools.find(t => t.name === 'dco_k8s_snapshot')!
 
@@ -175,6 +242,7 @@ describe('dco_k8s_snapshot argv and tool wiring', () => {
       expect(l.args[0]).toBe('get')
     }
     expect(calls().join(' ')).not.toMatch(/secret|attacker|token|-o json(\s|$)|-o yaml|--raw/i)
+    expect(calls()).toHaveLength(Object.keys(LISTINGS).length)
     expect(tool.inputSchema).toEqual({ type: 'object', properties: {} })
   })
 
