@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireServiceAuth } from '@/lib/auth'
 import { parseBodyOrError, CreateFeatureSchema } from '@/lib/validate'
+import { addActiveAdminsToRoom } from '@/lib/seed-system-epic'
 
 export async function GET(req: NextRequest) {
   await requireServiceAuth(req)
@@ -52,6 +53,8 @@ export async function POST(req: NextRequest) {
 
     return [f, r] as const
   })
+  // A gateway-token call has no human creator: active admins become members of the room.
+  if (!caller) await addActiveAdminsToRoom(room.id)
 
   // Add any agents already assigned to tasks in this feature
   const assignedAgents = await prisma.task.findMany({

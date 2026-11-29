@@ -9,7 +9,7 @@ type Member = { roomId: string; userId?: string | null; agentId?: string | null;
 
 const { db, prisma, user } = vi.hoisted(() => {
   const db = {
-    rooms: [] as Array<{ id: string; featureId: string; name: string }>,
+    rooms: [] as Array<{ id: string; featureId: string; name: string; type?: string }>,
     features: [] as Array<{ id: string; title: string }>,
     settings: new Map<string, string>(),
     members: [] as Member[],
@@ -22,14 +22,22 @@ const { db, prisma, user } = vi.hoisted(() => {
     feature: {
       findFirst: vi.fn(async ({ where }: any) => db.features.find(f => f.title === where.title) ?? null),
       create: vi.fn(async ({ data }: any) => { const f = { id: id('feat'), plan: 'x', ...data }; db.features.push(f); return f }),
+      findUnique: vi.fn(async ({ where }: any) => ({ title: `Feature ${where.id}` })),
       update: vi.fn(),
     },
     chatRoom: {
       findFirst: vi.fn(async ({ where }: any) => db.rooms.find(r => r.featureId === where.featureId) ?? null),
       create: vi.fn(async ({ data }: any) => { const r = { id: id('room'), ...data }; db.rooms.push(r); return r }),
-      findMany: vi.fn(async ({ where }: any) =>
-        db.rooms.filter(r => db.members.some(m => m.roomId === r.id && m.userId === where.members.some.userId))),
+      findUnique: vi.fn(async ({ where }: any) => db.rooms.find(r => r.featureId === where.featureId) ?? null),
+      findMany: vi.fn(async ({ where }: any) => db.rooms
+        .filter(r => !where.featureId || r.featureId === where.featureId)
+        .filter(r => (where.members.none
+          ? r.type === where.type && !db.members.some(m => m.roomId === r.id && m.userId)
+          : db.members.some(m => m.roomId === r.id && m.userId === where.members.some.userId)))
+        .map(r => ({ ...r, messages: [], members: [] }))),
     },
+    task: { findUnique: vi.fn(async () => ({ feature: { id: 'feat-w' } })) },
+    agentMessage: { create: vi.fn(async () => ({})) },
     systemSetting: {
       upsert: vi.fn(async ({ where, create }: any) => { db.settings.set(where.key, create.value) }),
       findUnique: vi.fn(async ({ where }: any) => (db.settings.has(where.key) ? { key: where.key, value: db.settings.get(where.key) } : null)),
@@ -60,12 +68,16 @@ const { db, prisma, user } = vi.hoisted(() => {
 vi.mock('./db', () => ({ prisma }))
 vi.mock('@/lib/db', () => ({ prisma }))
 vi.mock('next-auth', () => ({ getServerSession: vi.fn() }))
-vi.mock('@/lib/auth', () => ({ authOptions: {}, getCurrentUser: vi.fn(async () => user.current) }))
+vi.mock('@/lib/auth', () => ({
+  authOptions: {}, getCurrentUser: vi.fn(async () => user.current), requireServiceAuth: vi.fn(async () => user.current),
+}))
 vi.mock('@/lib/seed-system-agents', () => ({ getPlannerAgentId: vi.fn(), getEnvironmentSMEAgentId: vi.fn() }))
 vi.mock('@/lib/room-agents', () => ({ triggerRoomAgentReplies: vi.fn() }))
 
 import { ensureSystemEpic, syncSystemRoomMembership } from './seed-system-epic'
 import { GET } from '@/app/api/chatrooms/route'
+import { GET as getTaskChat } from '@/app/api/tasks/[id]/chat/route'
+import { findOrCreateFeatureRoom } from '@/worker/db-helpers'
 
 const executionRoom = () => db.settings.get('system.room.execution')!
 const isMember = (roomId: string, userId: string) => db.members.some(m => m.roomId === roomId && m.userId === userId)
@@ -116,5 +128,29 @@ describe('syncSystemRoomMembership', () => {
     await syncSystemRoomMembership('user-1', false)
     expect(db.members.some(m => m.userId === 'user-1')).toBe(false)
     expect(isMember(executionRoom(), 'admin-1')).toBe(true)
+  })
+})
+
+describe('feature rooms with no human member', () => {
+  const taskChatRooms = async (who: { id: string; role: string }) => {
+    user.current = who
+    const res = await getTaskChat(new NextRequest('http://x/api/tasks/t1/chat'), { params: Promise.resolve({ id: 't1' }) })
+    return (await res.json()).rooms.map((r: { id: string }) => r.id)
+  }
+
+  it('a worker-created feature room appears in GET /api/tasks/[id]/chat for an active admin only', async () => {
+    const roomId = await findOrCreateFeatureRoom('feat-w', 'agent-1')
+    expect(await taskChatRooms({ id: 'admin-1', role: 'admin' })).toEqual([roomId])
+    expect(await taskChatRooms({ id: 'admin-off', role: 'admin' })).toEqual([])
+    expect(await taskChatRooms({ id: 'user-1', role: 'user' })).toEqual([])
+  })
+
+  it('ensureSystemEpic backfills admins into agent-only feature rooms, not into rooms with a human member', async () => {
+    db.rooms.push({ id: 'orphan', featureId: 'f-a', name: 'A', type: 'feature' }, { id: 'owned', featureId: 'f-b', name: 'B', type: 'feature' })
+    db.members.push({ roomId: 'orphan', agentId: 'agent-1', role: 'member' }, { roomId: 'owned', userId: 'user-1', role: 'lead' })
+    await ensureSystemEpic()
+    expect(isMember('orphan', 'admin-1')).toBe(true)
+    expect(isMember('orphan', 'admin-off')).toBe(false)
+    expect(isMember('owned', 'admin-1')).toBe(false)
   })
 })

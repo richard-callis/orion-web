@@ -148,15 +148,16 @@ export async function ensureSystemEpic(): Promise<void> {
 
       // 5b. Active admins are real members of system rooms (rooms are members-only,
       //     with no admin bypass), so they see Execution approvals, Security, etc.
-      const admins = await prisma.user.findMany({ where: { role: 'admin', active: true }, select: { id: true } })
-      for (const admin of admins) {
-        await prisma.chatRoomMember.upsert({
-          where:  { roomId_userId: { roomId: room.id, userId: admin.id } },
-          update: {},
-          create: { roomId: room.id, userId: admin.id, role: 'member' },
-        })
-      }
+      await addActiveAdminsToRoom(room.id)
     }
+
+    // 5c. Feature rooms with no human member (created by the worker or a gateway-token
+    //     call) hold agents' task progress; give them active admins as members too.
+    const orphanRooms = await prisma.chatRoom.findMany({
+      where:  { type: 'feature', members: { none: { userId: { not: null } } } },
+      select: { id: true },
+    })
+    for (const r of orphanRooms) await addActiveAdminsToRoom(r.id)
     // 6. Seed default ORION system service URLs (create-only — admin can override via UI)
     //    Uses internal Docker network hostnames so checks work from inside the container.
     const systemServices: Record<string, string> = {
@@ -173,6 +174,21 @@ export async function ensureSystemEpic(): Promise<void> {
     }
   } catch (err) {
     console.error('[seed] Failed to seed system epic:', err instanceof Error ? err.message : err)
+  }
+}
+
+/**
+ * Make every active admin a member of a room with no human creator (system rooms,
+ * agent-created feature rooms), so those rooms are still readable by someone.
+ */
+export async function addActiveAdminsToRoom(roomId: string): Promise<void> {
+  const admins = await prisma.user.findMany({ where: { role: 'admin', active: true }, select: { id: true } })
+  for (const admin of admins) {
+    await prisma.chatRoomMember.upsert({
+      where:  { roomId_userId: { roomId, userId: admin.id } },
+      update: {},
+      create: { roomId, userId: admin.id, role: 'member' },
+    })
   }
 }
 

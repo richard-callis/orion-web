@@ -96,6 +96,14 @@ describe('PATCH /api/admin/users/:id', () => {
     expect(syncSystemRoomMembership).not.toHaveBeenCalled()
   })
 
+  it('a role/active edit that does not flip the active-admin state leaves memberships alone', async () => {
+    userModel.findUnique.mockResolvedValue({ role: 'user', active: true })
+    userModel.update.mockImplementation(async ({ data }) => ({ id: 'u1', role: 'user', active: true, ...data }))
+    expect((await patch('u1', { active: true })).status).toBe(200)
+    expect((await patch('u1', { role: 'readonly' })).status).toBe(200)
+    expect(syncSystemRoomMembership).not.toHaveBeenCalled()
+  })
+
   it('password resets require 12+ characters', async () => {
     expect((await patch('u1', { password: 'eightchr' })).status).toBe(400)
     expect((await patch('u1', { password: 'twelve-chars!' })).status).toBe(200)

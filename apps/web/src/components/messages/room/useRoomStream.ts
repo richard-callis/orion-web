@@ -110,7 +110,12 @@ export function useRoomStream(roomId: string) {
 
   const { data: typingData } = useSWR<{ typing: string[] }>(
     roomId && !forbidden ? `/api/chatrooms/${roomId}/typing` : null,
-    { refreshInterval: 2000, revalidateOnFocus: false, shouldRetryOnError: false },
+    {
+      refreshInterval: 2000, revalidateOnFocus: false, shouldRetryOnError: false,
+      // Removed from the room mid-session: the stream closes and reconnects fail, so
+      // the typing poll is where the client learns it is no longer a member.
+      onError: (e: unknown) => { if (e instanceof ApiError && (e.status === 403 || e.status === 404)) setForbidden(true) },
+    },
   )
   const typing = typingData?.typing ?? []
 
