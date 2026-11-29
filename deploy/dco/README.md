@@ -64,7 +64,7 @@ bad body (including malformed JSON: `event must be open, heartbeat or close`), `
 unknown window or nothing open to heartbeat/close, `409` ambiguous window name, `411` no Content-Length, `413` body
 over the limit, `503` Vault unavailable.
 
-A run is also closed by Orion when the scheduled asset is seen going down. To clear a stuck run by hand, send
+Orion also closes a run that is orphaned or overdue once its scheduled asset is seen down; a run whose owner still sends heartbeats stays open until its close. To clear a stuck run by hand, send
 `{"event":"close","window":"nas-backup"}`.
 
 ## systemd sketch

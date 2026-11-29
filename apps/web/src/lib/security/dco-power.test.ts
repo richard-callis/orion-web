@@ -126,7 +126,7 @@ describe('power windows', () => {
     expect(events()).toEqual([])
   })
 
-  it('titles are static: nothing a window name, owner or device reports reaches them', async () => {
+  it('no title carries "scan" from a window name, owner, asset name or device report', async () => {
     await setup({}, { name: 'port_scan scan', ownerRef: 'scan' })
     await checkWindows(at(500))
     const b = await mkAsset({ name: 'scan-host', expectedPower: 'scheduled' })
