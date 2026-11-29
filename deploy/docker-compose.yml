@@ -512,6 +512,9 @@ services:
       context: ./claude-refresh
       dockerfile: Dockerfile
     restart: unless-stopped
+    depends_on:
+      orion:
+        condition: service_healthy
     volumes:
       - orion-claude-creds:/claude-creds
     environment:

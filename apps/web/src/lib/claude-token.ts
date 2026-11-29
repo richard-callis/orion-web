@@ -19,10 +19,13 @@ export const CLAUDE_TOKEN_RE = /^sk-ant-[A-Za-z0-9_-]{20,}$/
 
 let cache: { at: number; entry: ClaudeTokenEntry | null } | null = null
 let inflight: Promise<ClaudeTokenEntry | null> | null = null
+/** Bumped on store/reset so a read that started earlier can't repopulate the cache. */
+let gen = 0
 /** Set when the last Vault read failed (sealed, no admin token…); null after a successful read. */
 export let lastVaultError: string | null = null
 
 async function readEntry(): Promise<ClaudeTokenEntry | null> {
+  const g = gen
   let entry: ClaudeTokenEntry | null = null
   try {
     // Same credentials as the write (updateVaultSecret), including the VAULT_ALLOW_ENV_TOKEN fallback
@@ -38,14 +41,14 @@ async function readEntry(): Promise<ClaudeTokenEntry | null> {
     lastVaultError = e instanceof Error ? e.message : 'error'
     console.warn('[claude-token] Vault read failed, falling back to credentials file:', lastVaultError)
   }
-  cache = { at: Date.now(), entry }
+  if (g === gen) cache = { at: Date.now(), entry }
   return entry
 }
 
 /** The Vault token entry, cached briefly. Vault trouble counts as "no token" so callers fall back. */
 export async function getClaudeTokenEntry(): Promise<ClaudeTokenEntry | null> {
   if (cache && Date.now() - cache.at < (cache.entry ? HIT_TTL_MS : MISS_TTL_MS)) return cache.entry
-  inflight ??= readEntry().finally(() => { inflight = null })
+  if (!inflight) { const p = readEntry().finally(() => { if (inflight === p) inflight = null }); inflight = p }
   return inflight
 }
 
@@ -60,7 +63,7 @@ export async function storeClaudeToken(token: string, issuedBy: string): Promise
     issued_at: new Date().toISOString(),
     issued_by: issuedBy,
   })
-  cache = null; inflight = null
+  cache = null; inflight = null; gen++
 }
 
 export function claudeCredsFileExists(): boolean {
@@ -74,4 +77,4 @@ export async function claudeAuthSource(): Promise<'vault' | 'credentials-file' |
   return claudeCredsFileExists() ? 'credentials-file' : 'none'
 }
 
-export function _resetClaudeTokenCache(): void { cache = null; inflight = null; lastVaultError = null }
+export function _resetClaudeTokenCache(): void { cache = null; inflight = null; gen++; lastVaultError = null }

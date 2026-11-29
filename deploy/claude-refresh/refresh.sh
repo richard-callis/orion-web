@@ -8,25 +8,23 @@ set -e
 # credentials file. CLAUDE_REFRESH_ONCE=1 runs one check and exits (used by the tests).
 STATUS_FILE="${CLAUDE_TOKEN_STATUS_FILE:-/claude-creds/token-status.json}"
 
-# If credentials are pre-seeded via bind mount, symlink them to Claude's expected location
-if [ -f /claude-creds/.claude/.credentials.json ]; then
-  mkdir -p /root/.claude
-  cp /claude-creds/.claude/.credentials.json /root/.claude/.credentials.json
-fi
+CREDS_DIR="${CLAUDE_CREDS_DIR:-/claude-creds}"
 
-# Prints the Vault token, or nothing (no token, Orion unreachable, Vault unavailable).
+# Prints the Vault token on stdout. Exit 0: token printed. 3: Vault has no token (404).
+# 4: could not tell (Orion unreachable, 401, 5xx...); the reason goes to stderr.
 fetch_vault_token() {
-  [ -n "$ORION_MCP_TOKEN" ] && [ -n "$ORION_URL" ] || return 0
   node -e '
     fetch(process.env.ORION_URL + "/api/internal/claude-token", {
       headers: { authorization: "Bearer " + process.env.ORION_MCP_TOKEN },
       signal: AbortSignal.timeout(10000),
     }).then(async (r) => {
-      if (!r.ok) return
+      if (r.status === 404) process.exit(3)
+      if (!r.ok) { console.error("HTTP " + r.status); process.exit(4) }
       const j = await r.json()
-      if (typeof j.token === "string") process.stdout.write(j.token)
-    }).catch(() => {})
-  ' 2>/dev/null || true
+      if (typeof j.token !== "string" || !j.token) { console.error("empty response"); process.exit(4) }
+      process.stdout.write(j.token)
+    }).catch((e) => { console.error(String((e && e.cause && e.cause.code) || (e && e.message) || e)); process.exit(4) })
+  '
 }
 
 # write_status <ok: true|false> <source> <error>
@@ -42,8 +40,31 @@ write_status() {
 }
 
 check_auth() {
-  TOKEN="$(fetch_vault_token)"
-  if [ -n "$TOKEN" ]; then SOURCE=vault; else SOURCE=credentials-file; fi
+  TOKEN=""; SOURCE=credentials-file
+  if [ -n "$ORION_MCP_TOKEN" ] && [ -n "$ORION_URL" ]; then
+    VT_ERR="$(mktemp)"
+    TRIES="${CLAUDE_REFRESH_VAULT_TRIES:-6}"; N=0; VRC=4
+    while [ "$N" -lt "$TRIES" ]; do
+      N=$((N + 1)); VRC=0
+      TOKEN="$(fetch_vault_token 2> "$VT_ERR")" || VRC=$?
+      [ "$VRC" -eq 4 ] || break
+      [ "$N" -ge "$TRIES" ] || sleep "${CLAUDE_REFRESH_VAULT_DELAY:-20}"
+    done
+    if [ "$VRC" -eq 4 ]; then
+      REASON="$(grep -m1 . "$VT_ERR" | cut -c1-100 || true)"
+      rm -f "$VT_ERR"
+      echo "[claude-refresh] ERROR: cannot reach Orion for the Vault token ($REASON)"
+      write_status false orion-unreachable "cannot reach Orion for the Vault token ($REASON)"
+      return 0
+    fi
+    rm -f "$VT_ERR"
+    [ "$VRC" -ne 0 ] || [ -z "$TOKEN" ] || SOURCE=vault
+  fi
+  if [ "$SOURCE" != vault ] && [ -f "$CREDS_DIR/.credentials.json" ]; then
+    # The legacy login lives at the volume root (orion-claude mounts it as /root/.claude)
+    mkdir -p "$HOME/.claude"
+    cp "$CREDS_DIR/.credentials.json" "$HOME/.claude/.credentials.json"
+  fi
   OUT_FILE="$(mktemp)"; ERR_FILE="$(mktemp)"
   RC=0
   # Subshell: force OAuth (an API key in the environment would mask a bad token)
@@ -55,10 +76,10 @@ check_auth() {
     echo "[claude-refresh] Auth check OK (source=$SOURCE)"
     write_status true "$SOURCE" ""
     # Copy refreshed credentials back to shared volume
-    if [ -f /root/.claude/.credentials.json ]; then
-      mkdir -p /claude-creds/.claude
-      cp /root/.claude/.credentials.json /claude-creds/.claude/.credentials.json
-      echo "[claude-refresh] Credentials written to /claude-creds/.claude/.credentials.json"
+    if [ "$SOURCE" = credentials-file ] && [ -f "$HOME/.claude/.credentials.json" ]; then
+      cp "$HOME/.claude/.credentials.json" "$CREDS_DIR/.credentials.json.tmp" \
+        && mv "$CREDS_DIR/.credentials.json.tmp" "$CREDS_DIR/.credentials.json"
+      echo "[claude-refresh] Credentials written to $CREDS_DIR/.credentials.json"
     fi
   else
     # First stderr line, else the CLI's JSON error result; tokens redacted, length capped

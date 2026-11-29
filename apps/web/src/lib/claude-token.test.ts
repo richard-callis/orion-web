@@ -105,3 +105,17 @@ describe('sidecar request', () => {
     expect(await send()).not.toHaveProperty('oauthToken')
   })
 })
+
+describe('cache vs store race', () => {
+  it('a Vault read that started before storeClaudeToken cannot repopulate the cache with its stale result', async () => {
+    const { readVaultSecret } = await import('./vault')
+    let release!: (v: null) => void
+    vi.mocked(readVaultSecret).mockImplementationOnce(() => new Promise(r => { release = r as (v: null) => void }))
+    const stale = getClaudeOAuthToken()
+    await storeClaudeToken('sk-ant-oat01-stored-token-0000', 'alice')
+    h.vault = { oauth_token: 'sk-ant-oat01-stored-token-0000' }
+    release(null)
+    await stale
+    expect(await getClaudeOAuthToken()).toBe('sk-ant-oat01-stored-token-0000')
+  })
+})

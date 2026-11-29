@@ -55,7 +55,7 @@ export async function GET() {
     return NextResponse.json({ status: healthy ? 'ok' : 'degraded' }, { status: healthy ? 200 : 503 })
   }
 
-  // Claude: check creds file exists AND has a valid session token
+  // Claude: a Vault token, else a credentials file with a non-empty session token
   // Bounded: a hung Vault must not stall this endpoint
   const vaultToken = await Promise.race([getClaudeOAuthToken(), new Promise<null>(r => setTimeout(() => r(null), 2000))])
   let claude = vaultToken !== null  // Vault token wins; else the creds file
