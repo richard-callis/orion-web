@@ -41,7 +41,7 @@ describe('Argo CD watch job', () => {
     const degraded = [{ name: 'web', syncStatus: 'Synced', healthStatus: 'Degraded' }]
     for (let m = 0; m <= 5; m++) { const t = new Date(NOW.getTime() + m * 60_000); h.envs = [{ id: 'e1', type: 'cluster', metadata: meta(t, degraded) }]; await runArgoCDWatch(t) }
     const t = new Date(NOW.getTime() + 6 * 60_000)
-    h.envs = [{ id: 'e1', type: 'cluster', metadata: meta(t, []) }]
+    h.envs = [{ id: 'e1', type: 'cluster', metadata: {} }] // the shape the sync-status route writes for an empty list
     expect(await runArgoCDWatch(t)).toBe(0)
     expect(h.health).toEqual([])
     expect(h.db.t.securityEvent).toEqual([expect.objectContaining({ title: 'Argo CD application degraded (removed)' })])

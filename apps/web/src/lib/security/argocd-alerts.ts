@@ -69,7 +69,8 @@ const explainedByChildren = (a: ArgoApp, cond: Cond, byName: ReadonlyMap<string,
 export async function evaluateArgoCD(env: { id: string; metadata: unknown }, now: Date): Promise<'skipped' | 'stale' | 'ok'> {
   const meta = ((env.metadata ?? {}) as { argocd?: ArgoMeta }).argocd
   const apps = Array.isArray(meta?.applications) ? meta.applications.filter(a => a && typeof a.name === 'string') : []
-  const reportedAt = meta?.reportedAt ? Date.parse(meta.reportedAt) : NaN
+  // No argocd key: the sync-status route dropped it for an empty report, so it is an empty report now (resolves any open alerts).
+  const reportedAt = meta ? (meta.reportedAt ? Date.parse(meta.reportedAt) : NaN) : now.getTime()
   // dco.* keys: the generic Security settings page neither lists nor rewrites them.
   const stateKey = `dco.argocd.alerts.${env.id}`
   const prev = (await getConfigJson<State>(stateKey)) ?? {}

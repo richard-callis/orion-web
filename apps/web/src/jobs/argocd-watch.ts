@@ -13,8 +13,7 @@ export async function runArgoCDWatch(now = new Date()): Promise<number> {
   for (const env of await prisma.environment.findMany({ where: { type: 'cluster' }, select: { id: true, metadata: true } })) {
     const meta = ((env.metadata ?? {}) as { argocd?: ArgoMeta }).argocd
     const reportedAt = meta?.reportedAt ? new Date(meta.reportedAt) : null
-    if (!reportedAt || Number.isNaN(reportedAt.getTime())) continue
-    if (meta?.applications?.length) {
+    if (reportedAt && !Number.isNaN(reportedAt.getTime()) && meta?.applications?.length) {
       withData.push(env.id)
       await prisma.environmentSourceHealth.upsert({
         where: { environmentId_source: { environmentId: env.id, source: 'argocd' } },

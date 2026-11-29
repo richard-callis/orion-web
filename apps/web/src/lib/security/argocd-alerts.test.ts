@@ -104,11 +104,30 @@ describe('Argo CD alert states', () => {
     expect(events()).toHaveLength(2)
   })
 
+  it('no argocd key (what the sync-status route stores for an empty list) resolves open alerts as removed and clears the timers', async () => {
+    for (let m = 0; m <= 5; m++) await tick(m, [app({ healthStatus: 'Degraded' })])
+    expect(await evaluateArgoCD({ id: 'env1', metadata: {} }, at(6))).toBe('ok')
+    expect(events()).toHaveLength(1)
+    expect(events()[0]).toMatchObject({ title: 'Argo CD application degraded (removed)', rawEvent: { removed: true } })
+    expect(await evaluateArgoCD({ id: 'env1', metadata: {} }, at(7))).toBe('skipped') // nothing left to resolve
+    await tick(8, [app({ healthStatus: 'Degraded' })]); await tick(12, [app({ healthStatus: 'Degraded' })])
+    expect(events()).toHaveLength(1) // a returning app starts a new grace and a new episode
+    await tick(13, [app({ healthStatus: 'Degraded' })])
+    expect(events()).toHaveLength(2)
+  })
+
+  it('an environment with no Argo CD data and no saved state is skipped and writes no state', async () => {
+    expect(await evaluateArgoCD({ id: 'env1', metadata: {} }, at(0))).toBe('skipped')
+    expect(await evaluateArgoCD({ id: 'env1', metadata: null }, at(0))).toBe('skipped')
+    expect(h.db.t.securityConfig).toEqual([])
+    expect(events()).toEqual([])
+  })
+
   it('stale data (the watcher stopped reporting) judges nothing and keeps the timers; no data is skipped', async () => {
     await tick(0, [app({ healthStatus: 'Degraded' })])
     expect(await tick(30, [app({ healthStatus: 'Degraded' })], 0)).toBe('stale')
     expect(events()).toEqual([])
-    expect(await evaluateArgoCD({ id: 'env1', metadata: {} }, at(30))).toBe('skipped')
+    expect(await evaluateArgoCD({ id: 'env2', metadata: {} }, at(30))).toBe('skipped')
     expect(await tick(31, [app({ healthStatus: 'Degraded' })])).toBe('ok')
     expect(events()).toHaveLength(1) // the 5 min grace ran from minute 0
   })
