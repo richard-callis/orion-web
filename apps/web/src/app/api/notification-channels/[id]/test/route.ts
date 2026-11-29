@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { isPrivateUrl } from '@/lib/ssrf-guard'
+import { resolveWebhookUrl, validateWebhookUrl } from '@/lib/notification-secrets'
+import { buildAlertPayload, postDiscordWebhook } from '@/lib/security/discord-alert'
 
 export async function POST(
   _req: NextRequest,
@@ -14,7 +16,14 @@ export async function POST(
   const channel = await prisma.notificationChannel.findUnique({ where: { id: (await params).id } })
   if (!channel) return NextResponse.json({ ok: false, error: 'Channel not found' }, { status: 404 })
 
-  if (await isPrivateUrl(channel.webhookUrl)) {
+  const url = await resolveWebhookUrl(channel)
+  if (!url) return NextResponse.json({ ok: false, error: 'Webhook URL is not available (check Vault)' }, { status: 502 })
+
+  if (channel.type === 'discord') {
+    const urlError = await validateWebhookUrl('discord', url)
+    if (urlError) return NextResponse.json({ ok: false, error: urlError }, { status: 400 })
+  }
+  if (await isPrivateUrl(url)) {
     return NextResponse.json({ ok: false, error: 'Webhook URL targets a private/internal address' }, { status: 400 })
   }
 
@@ -30,14 +39,16 @@ export async function POST(
       }],
     }
   } else if (channel.type === 'discord') {
-    payload = {
-      embeds: [{
-        title: '✅ ORION Test Notification',
-        description: `This is a test from channel **${channel.name}**. Your Discord integration is working!`,
-        color: 0x57F287,
-        timestamp: new Date().toISOString(),
-      }],
-    }
+    const base = (process.env.ORION_PUBLIC_URL || process.env.NEXTAUTH_URL || '').replace(/\/$/, '')
+    const res = await postDiscordWebhook(url, buildAlertPayload({
+      title: '✅ ORION Test Notification',
+      body: `This is a test from channel **${channel.name}**. Your Discord integration is working!`,
+      severity: 0,
+      test: true,
+      source: 'orion-test',
+      link: base ? `${base}/notification-channels` : undefined,
+    }))
+    return NextResponse.json(res.ok ? { ok: true } : { ok: false, error: res.error })
   } else {
     payload = {
       event: 'test',
@@ -48,7 +59,7 @@ export async function POST(
   }
 
   try {
-    const res = await fetch(channel.webhookUrl, {
+    const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

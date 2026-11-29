@@ -108,3 +108,14 @@ describe('DCO power/host correlation rules', () => {
     expect(h.upserts.find(u => u.name === 'dco_backup')).toMatchObject({ enabled: true, environmentId: null })
   })
 })
+
+describe('DCO integration correlation rule', () => {
+  it('matches integration outages from the check sources by type, and nothing else', async () => {
+    h.events = [ev({ type: 'dco.integration.down', source: 'unifi' }), ev({ type: 'dco.host.down', source: 'gateway_inbound' }), ev({ type: 'dco.integration.down', source: 'vault_reach', severity: 30 })]
+    expect((await run(['dco_integration_down'])).drafts).toEqual([])
+    h.events.push(ev({ type: 'dco.integration.down', source: 'gateway_inbound', severity: 70, rawEvent: {} }), ev({ type: 'dco.integration.down', source: 'eso_sync', severity: 60, rawEvent: {} }))
+    const { drafts } = await run(['dco_integration_down'])
+    expect(drafts).toHaveLength(1)
+    expect(drafts[0].eventIds).toHaveLength(2) // only the two outage events
+  })
+})

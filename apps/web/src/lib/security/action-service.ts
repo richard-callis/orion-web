@@ -73,7 +73,8 @@ export async function gatewayExecutor(
   })
 
   if (!env?.gatewayUrl) {
-    return { success: false, result: 'No connected gateway configured' }
+    const unreachable = await prisma.environment.findFirst({ where: { id: environmentId, status: 'error' }, select: { id: true } })
+    return { success: false, result: unreachable ? "ORION cannot currently reach this environment's gateway (see the dco.integration.down event)" : 'No connected gateway configured' }
   }
 
   let toolName: string

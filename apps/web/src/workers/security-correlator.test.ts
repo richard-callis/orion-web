@@ -73,6 +73,15 @@ vi.mock('@/lib/security/rule-engine', () => ({
 vi.mock('@/lib/seed-system-epic', () => ({ getSystemRoomId: vi.fn(async () => null) }))
 vi.mock('@/lib/room-agents', () => ({ triggerRoomAgentReplies: vi.fn(async () => undefined) }))
 
+const sendNotificationMock = vi.fn(async () => undefined)
+vi.mock('@/lib/security/notification-service', () => ({
+  sendNotification: (...a: unknown[]) => (sendNotificationMock as (...x: unknown[]) => unknown)(...a),
+  notifyIncidentLinked: vi.fn(async () => undefined),
+  notifyStatusChanged: vi.fn(async () => undefined),
+  notifyMaliciousObservable: vi.fn(async () => undefined),
+  notifyWardenNote: vi.fn(async () => undefined),
+}))
+
 import { rulesForEnvironment, runCorrelator, GLOBAL_BUCKET_ID } from './security-correlator'
 
 beforeEach(() => {
@@ -85,6 +94,7 @@ beforeEach(() => {
   rule_findMany.mockClear().mockResolvedValue([])
   sourceHealth_findMany.mockClear().mockResolvedValue([])
   recordRuleIncidentMock.mockClear()
+  sendNotificationMock.mockClear()
   mockDrafts.value = []
 })
 
@@ -159,6 +169,23 @@ describe('runCorrelator — global bucket (BLOCK-1a, PR #408)', () => {
     // synthetic sentinel) so the FK to Environment stays valid.
     const createArgs = incident_create.mock.calls[0]?.[0]
     expect(createArgs?.data.environmentId).toBeNull()
+  })
+
+  it('sends an alert notification for a created incident with its severity and link', async () => {
+    env_findMany.mockResolvedValue([])
+    event_count.mockResolvedValue(1)
+    rule_findMany.mockResolvedValue([
+      { name: 'vault_sealed', params: { type: 'threshold' }, severity: 100, environmentId: null },
+    ])
+    event_findMany.mockResolvedValue([{ id: 'e1', environmentId: null, severity: 100, source: 'dco', rawEvent: {} }])
+    mockDrafts.value = [
+      { severity: 100, attackerKey: 'vault', rootCauseSummary: 'Vault sealed', ruleName: 'vault_sealed', eventIds: ['e1'], environmentId: GLOBAL_BUCKET_ID },
+    ]
+    await runCorrelator()
+    expect(sendNotificationMock).toHaveBeenCalledTimes(1)
+    const [payload] = sendNotificationMock.mock.calls[0] as unknown as [{ severity: number; priority: number; link: string; body: string }]
+    expect(payload).toMatchObject({ severity: 100, priority: 5, body: 'Vault sealed' })
+    expect(payload.link).toMatch(/^\/security\/incidents\/inc-/)
   })
 
   it('skips the global bucket entirely when no orphan events exist', async () => {
