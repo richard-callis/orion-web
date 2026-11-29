@@ -97,4 +97,19 @@ function parseUsage(parsed) {
   }
 }
 
-module.exports = { renderTranscript, resolvePrompt, toolArgs, mcpTokenFor, parseUsage, PROMPT_CHAR_LIMIT }
+const OAUTH_TOKEN_RE = /^sk-ant-[A-Za-z0-9_-]{20,}$/
+
+/**
+ * Environment for a claude CLI run: no API key (forces OAuth), and the shared long-lived
+ * token (from Vault, via the web container) as CLAUDE_CODE_OAUTH_TOKEN when well-formed;
+ * otherwise the CLI falls back to the credentials file under CLAUDE_HOME.
+ */
+function buildClaudeEnv(oauthToken, baseEnv = process.env) {
+  const env = Object.fromEntries(
+    Object.entries(baseEnv).filter(([k]) => k !== 'ANTHROPIC_API_KEY' && k !== 'CLAUDECODE')
+  )
+  if (OAUTH_TOKEN_RE.test(oauthToken || '')) env.CLAUDE_CODE_OAUTH_TOKEN = oauthToken
+  return env
+}
+
+module.exports = { renderTranscript, buildClaudeEnv, resolvePrompt, toolArgs, mcpTokenFor, parseUsage, PROMPT_CHAR_LIMIT }

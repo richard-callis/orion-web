@@ -31,9 +31,9 @@ const os         = require('os')
 const path       = require('path')
 const pty        = require('node-pty')
 const { execFile, execFileSync } = require('child_process')
-const { resolvePrompt, toolArgs, mcpTokenFor, parseUsage } = require('./prompt')
-const { SetupTokenFlow } = require('./setup-token')
-const { timingSafeEqual } = require('crypto')
+const { resolvePrompt, toolArgs, mcpTokenFor, parseUsage, buildClaudeEnv } = require('./prompt')
+const { SetupTokenFlow, tokenMatches } = require('./setup-token')
+const { createHash } = require('crypto')
 
 const PORT        = parseInt(process.env.PORT || '3100', 10)
 const CLAUDE_HOME = process.env.CLAUDE_HOME || '/root/.claude'
@@ -56,14 +56,13 @@ function resetLogin() {
 
 // `claude setup-token`: long-lived token, handed to the web container, which stores it in Vault
 const setupFlow = new SetupTokenFlow((args) => pty.spawn('claude', args, {
+  // Very wide terminal so the CLI never hard-wraps the URL or the token
   name: 'xterm-color', cols: 1000, rows: 30,
   env: { ...process.env, HOME: '/root', TERM: 'xterm-color' },
 }))
 
 function isWebCaller(req) {
-  const given = Buffer.from(String(req.headers['x-mcp-token'] || ''))
-  const want  = Buffer.from(MCP_TOKEN)
-  return MCP_TOKEN !== '' && given.length === want.length && timingSafeEqual(given, want)
+  return tokenMatches(req.headers['x-mcp-token'], MCP_TOKEN)
 }
 
 // Strip ANSI escape sequences from PTY output for clean URL extraction
@@ -152,12 +151,7 @@ function runClaude(prompt, { systemPrompt, model, maxTurns = 20, timeout = 12000
     // Variadic --allowedTools goes last so it can't swallow other flags' values
     args.push(...toolArgs(allowedTools))
 
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(([k]) => k !== 'ANTHROPIC_API_KEY' && k !== 'CLAUDECODE')
-    )
-    // The shared long-lived token (from Vault, via the web container) wins; without one the
-    // CLI falls back to the credentials file under CLAUDE_HOME.
-    if (/^sk-ant-[A-Za-z0-9_-]{20,}$/.test(oauthToken || '')) env.CLAUDE_CODE_OAUTH_TOKEN = oauthToken
+    const env = buildClaudeEnv(oauthToken)
 
     // Per-request MCP dir: claude picks up .mcp.json from cwd
     let tmpDir = null
@@ -208,32 +202,34 @@ function isBinaryAvailable() {
 }
 
 /** Live probe cache — valid for 5 minutes to avoid burning Claude credits on every status poll. */
-let _probeCache = null  // { ok: boolean, error?: string, checkedAt: number }
+let _probeCache = null  // { ok: boolean, error?: string, checkedAt: number, fp: string } — fp fingerprints the token probed
 const PROBE_TTL_MS = 5 * 60 * 1000
 
 let _probeInFlight = null  // single-flight: deduplicate concurrent probe calls
 
 async function runLiveProbe(oauthToken) {
   const now = Date.now()
-  if (_probeCache && (now - _probeCache.checkedAt) < PROBE_TTL_MS) return _probeCache
-  if (_probeInFlight) return _probeInFlight
-  _probeInFlight = (async () => {
+  const fp  = createHash('sha256').update(oauthToken || '').digest('hex').slice(0, 16)
+  if (_probeCache && _probeCache.fp === fp && (now - _probeCache.checkedAt) < PROBE_TTL_MS) return _probeCache
+  if (_probeInFlight && _probeInFlight.fp === fp) return _probeInFlight.promise
+  const promise = (async () => {
     try {
       const stdout = await runClaude('Reply with exactly: OK', { maxTurns: 1, timeout: 30000, oauthToken })
       let text = stdout.trim()
       try { const p = JSON.parse(stdout); text = p?.result ?? p?.text ?? text } catch {}
-      _probeCache = { ok: !!text, checkedAt: Date.now() }
+      _probeCache = { ok: !!text, checkedAt: Date.now(), fp }
       console.log('[orion-claude] live probe: OK')
     } catch (err) {
       const errMsg = (err instanceof Error ? err.message : String(err)).slice(0, 300)
-      _probeCache = { ok: false, error: 'Live probe failed', checkedAt: Date.now() }
+      _probeCache = { ok: false, error: 'Live probe failed', checkedAt: Date.now(), fp }
       console.warn('[orion-claude] live probe failed:', errMsg)
     } finally {
-      _probeInFlight = null
+      if (_probeInFlight && _probeInFlight.promise === promise) _probeInFlight = null
     }
     return _probeCache
   })()
-  return _probeInFlight
+  _probeInFlight = { fp, promise }
+  return promise
 }
 
 function getCredStatus() {
@@ -414,6 +410,8 @@ const server = http.createServer(async (req, res) => {
 
     // ── setup-token flow ─────────────────────────────────────────────────────
     if (url.startsWith('/auth/setup-token')) {
+      if (MCP_TOKEN === '') return json(res, 503, { error: 'ORION_MCP_TOKEN is not configured on orion-claude — re-run deploy/bootstrap.sh' })
+      if (!isWebCaller(req)) return json(res, 403, { error: 'Forbidden' })
       const sub = url.slice('/auth/setup-token'.length)
       if (method === 'POST' && sub === '') {
         console.log('[orion-claude] Starting claude setup-token (PTY)...')
@@ -431,7 +429,6 @@ const server = http.createServer(async (req, res) => {
       }
       if (method === 'POST' && sub === '/cancel') { setupFlow.reset(); return json(res, 200, { ok: true }) }
       if (method === 'POST' && sub === '/take') {
-        if (!isWebCaller(req)) return json(res, 403, { error: 'Forbidden' })
         const token = setupFlow.take()
         if (!token) return json(res, 404, { error: 'No token captured' })
         _probeCache = null  // the next probe should use the new token
@@ -446,7 +443,7 @@ const server = http.createServer(async (req, res) => {
       if (!isBinaryAvailable()) {
         return json(res, 200, { ok: false, error: 'claude binary not found in PATH', checkedAt: Date.now() })
       }
-      const result = await runLiveProbe(req.headers['x-claude-oauth-token'])
+      const { fp: _fp, ...result } = await runLiveProbe(req.headers['x-claude-oauth-token'])
       return json(res, 200, result)
     }
 

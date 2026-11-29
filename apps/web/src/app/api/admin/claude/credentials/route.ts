@@ -3,8 +3,9 @@
  * Paste-based credential bootstrap — forwards directly to the orion-claude
  * service which stores them in its own /root/.claude volume.
  *
- * Also writes to /claude-creds/.credentials.json (the path the web container
- * reads via getOAuthToken) for immediate availability without restart.
+ * Also writes to /claude-creds/.credentials.json (the path the web container checks
+ * for the legacy credentials file — see lib/claude-token.ts; a Vault token takes
+ * precedence) for immediate availability without restart.
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/auth'

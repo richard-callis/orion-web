@@ -516,6 +516,9 @@ services:
       - orion-claude-creds:/claude-creds
     environment:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # The auth check reads the shared Vault token through Orion
+      ORION_URL: http://orion:3000
+      ORION_MCP_TOKEN: ${ORION_MCP_TOKEN:-}
     deploy:
       resources:
         limits:

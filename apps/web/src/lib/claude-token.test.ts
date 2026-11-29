@@ -1,18 +1,23 @@
 /** Shared Claude token: Vault write shape, auth-source fallback order, and what the sidecar request carries. */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-const h = vi.hoisted(() => ({ vault: null as Record<string, string> | null, readFails: false, writes: [] as any[], creds: false }))
+const h = vi.hoisted(() => ({ vault: null as Record<string, string> | null, readFails: false, writes: [] as any[], creds: false, readOpts: [] as any[] }))
 
 vi.mock('./vault', () => ({
-  readVaultSecret: vi.fn(async () => { if (h.readFails) throw new Error('sealed'); return h.vault }),
+  readVaultSecret: vi.fn(async (_p: string, opts?: { allowEnvToken?: boolean }) => {
+    h.readOpts.push(opts)
+    if (h.readFails) throw new Error('sealed')
+    return h.vault
+  }),
   updateVaultSecret: vi.fn(async (path: string, set: Record<string, string>) => { h.writes.push({ path, set }) }),
 }))
 vi.mock('node:fs', () => ({ default: { existsSync: vi.fn(() => h.creds) } }))
 
-import { storeClaudeToken, claudeAuthSource, getClaudeOAuthToken, _resetClaudeTokenCache, CLAUDE_TOKEN_VAULT_PATH } from './claude-token'
+import * as ct from './claude-token'
+import { storeClaudeToken, claudeAuthSource, getClaudeOAuthToken, getClaudeTokenEntry, _resetClaudeTokenCache, CLAUDE_TOKEN_VAULT_PATH } from './claude-token'
 import { sidecarCollect } from './agent-runner/engine/providers/claude-sidecar'
 
-beforeEach(() => { h.vault = null; h.readFails = false; h.writes = []; h.creds = false; _resetClaudeTokenCache(); vi.unstubAllGlobals() })
+beforeEach(() => { h.vault = null; h.readFails = false; h.writes = []; h.creds = false; h.readOpts = []; delete process.env.VAULT_ALLOW_ENV_TOKEN; _resetClaudeTokenCache(); vi.unstubAllGlobals() })
 
 describe('storeClaudeToken', () => {
   it('merge-writes oauth_token, issued_at (ISO) and issued_by with updateVaultSecret', async () => {
@@ -48,6 +53,40 @@ describe('auth source fallback order', () => {
     h.vault = { oauth_token: 'sk-ant-oat01-cached-0000000000' }
     await getClaudeOAuthToken(); h.vault = null
     expect(await getClaudeOAuthToken()).toBe('sk-ant-oat01-cached-0000000000')
+  })
+})
+
+describe('reading the Vault entry', () => {
+  it('reads with the same env-token allowance as the write (VAULT_ALLOW_ENV_TOKEN=1)', async () => {
+    process.env.VAULT_ALLOW_ENV_TOKEN = '1'
+    h.vault = { oauth_token: 'sk-ant-oat01-env-token-00000000' }
+    await getClaudeOAuthToken()
+    expect(h.readOpts[0]).toEqual({ allowEnvToken: true })
+    _resetClaudeTokenCache(); delete process.env.VAULT_ALLOW_ENV_TOKEN
+    await getClaudeOAuthToken()
+    expect(h.readOpts[1]).toEqual({ allowEnvToken: false })
+  })
+  it('trims a token with a trailing newline', async () => {
+    h.vault = { oauth_token: 'sk-ant-oat01-trailing-nl-00000\n', issued_by: 'bob' }
+    expect(await getClaudeTokenEntry()).toMatchObject({ token: 'sk-ant-oat01-trailing-nl-00000', issuedBy: 'bob' })
+  })
+  it('treats a malformed token as absent, like the sidecar does', async () => {
+    h.vault = { oauth_token: 'not-a-token' }; h.creds = true
+    expect(await getClaudeOAuthToken()).toBeNull()
+    expect(await claudeAuthSource()).toBe('credentials-file')
+  })
+  it('records the Vault read error, and clears it after a good read', async () => {
+    h.readFails = true
+    await getClaudeOAuthToken()
+    expect(ct.lastVaultError).toBe('sealed')
+    _resetClaudeTokenCache(); h.readFails = false; h.vault = null
+    await getClaudeOAuthToken()
+    expect(ct.lastVaultError).toBeNull()
+  })
+  it('shares one Vault read between concurrent cache misses', async () => {
+    h.vault = { oauth_token: 'sk-ant-oat01-concurrent-0000000' }
+    await Promise.all([getClaudeOAuthToken(), getClaudeOAuthToken(), getClaudeOAuthToken()])
+    expect(h.readOpts).toHaveLength(1)
   })
 })
 

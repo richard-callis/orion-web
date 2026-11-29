@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/auth'
-import { getClaudeTokenEntry } from '@/lib/claude-token'
+import { getClaudeTokenEntry, lastVaultError } from '@/lib/claude-token'
 
 const CLAUDE_URL = process.env.ORION_CLAUDE_URL ?? 'http://orion-claude:3100'
 
@@ -15,7 +15,8 @@ export async function GET() {
       return NextResponse.json({ ...data, authenticated: true, valid: true, reason: null, expiresAt: null,
         source: 'vault', issuedAt: entry.issuedAt, issuedBy: entry.issuedBy })
     }
-    return NextResponse.json({ ...data, source: 'credentials-file' })
+    // vaultError: a Vault token may exist but couldn't be read, so the legacy credentials are in use
+    return NextResponse.json({ ...data, source: 'credentials-file', ...(lastVaultError && { vaultError: true }) })
   } catch {
     return NextResponse.json({ authenticated: false, valid: false, reason: 'Claude Code service unreachable' })
   }
