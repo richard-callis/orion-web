@@ -83,7 +83,7 @@ export async function syncK8s(envId: string, snap: K8sSnapshot, now = new Date()
     nodeIds.set(n.name, id)
     // Readiness feeds the host state machine like a probe: down after 3 consecutive NotReady syncs (about 3 minutes at the 1-minute sync).
     const asset = await live(id)
-    if (asset) await observe(asset, { reachable: n.ready === 'True', power: null }, now)
+    if (asset) await observe(asset, { reachable: n.ready === 'True', power: null }, now, 'k8s_inventory')
   }
   await syncPods(envId, snap.pods, nodeIds, now)
   // A node that left the snapshot keeps no open IP binding (its k8s_node alias stays as identity); touch reopens them if it comes back.

@@ -478,7 +478,7 @@ fi
 # Bearer token for POST /api/monitoring/security/webhooks/power-window; the operator copies it into the
 # reporter's root-only header file (deploy/dco/README.md). cas=0: created once, an existing token is never overwritten.
 if [[ -n "${VAULT_TOKEN:-}" ]]; then
-  $COMPOSE exec -T vault vault login "$VAULT_TOKEN" >/dev/null 2>&1 || true
+  printf '%s' "$VAULT_TOKEN" | $COMPOSE exec -T vault vault login - >/dev/null 2>&1 || true
   if openssl rand -hex 32 | $COMPOSE exec -T vault vault kv put -cas=0 secret/orion/dco/window token=- >/dev/null 2>&1; then
     echo "Generated the DCO power-window token (Vault: secret/orion/dco/window)."
   else

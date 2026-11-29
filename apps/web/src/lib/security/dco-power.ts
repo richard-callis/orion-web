@@ -2,7 +2,7 @@
  * DCO power and host state (docs/design/dco-visibility.md §5.3, §9): TCP and Redfish probes feed one
  * per-asset state machine; planned power windows (reported by a host-side timer) are checked for
  * overdue / orphaned runs; a `scheduled` asset that is up with no open window raises `unplanned_up`.
- * Titles are static: nothing a device, the BMC or a window reporter sends goes into them.
+ * Titles carry nothing a device, the BMC or a window reporter sends; only the operator-defined window name, when it is a short slug without "scan" (titleWindow).
  */
 import net from 'node:net'
 import { prisma } from '@/lib/db'
@@ -44,7 +44,7 @@ export const bmcHttp = (bmcRef: string, verifyTls: boolean, caPem?: string): Htt
 const muted = (a: AssetRow, now: Date) => !!a.muteUntil && a.muteUntil > now
 
 /** Feed one observation (tcp reachable, BMC power; null = not probed or unknown) into the asset's state machine. */
-export async function observe(a: AssetRow, o: { reachable: boolean | null; power: 'on' | 'off' | null }, now: Date) {
+export async function observe(a: AssetRow, o: { reachable: boolean | null; power: 'on' | 'off' | null }, now: Date, origin: 'power_probe' | 'k8s_inventory' = 'power_probe') {
   const up = o.reachable === true || o.power === 'on'
   const n = up ? 0 : (fails.get(a.id) ?? 0) + 1
   if (up) fails.delete(a.id); else fails.set(a.id, n)
@@ -54,16 +54,16 @@ export async function observe(a: AssetRow, o: { reachable: boolean | null; power
   const was = { state: a.state, since: a.stateSince }
   if (state !== was.state) {
     await prisma.asset.update({ where: { id: a.id }, data: { state, stateSince: now, powerState: o.power ?? a.powerState, ...(up ? { lastSeen: now } : {}) } })
-    await prisma.assetStateChange.create({ data: { assetId: a.id, from: was.state, to: state, at: now, source: 'power_probe', reason: o.power ? `bmc ${o.power}` : null } })
+    await prisma.assetStateChange.create({ data: { assetId: a.id, from: was.state, to: state, at: now, source: origin, reason: origin === 'k8s_inventory' ? (up ? 'k8s Ready' : 'k8s NotReady') : o.power ? `bmc ${o.power}` : null } })
     const key = was.since ? `dco.host.down:${a.id}:${was.since.toISOString()}` : ''
     // Recovery retitles the outage's own event; an outage that raised none (muted, not always_on) gets no "recovered" event.
     if (was.state === 'down' && was.since && await prisma.securityEvent.findFirst({ where: { dedupKey: key, source: 'power_probe' }, select: { id: true } })) {
       await emit('dco.host.down', 'power_probe', 60, `Host down (recovered after ${Math.max(1, Math.round((now.getTime() - was.since.getTime()) / MIN))} min)`, key, { ...base, downSince: was.since, recoveredAt: now }, now, a.environmentId)
     }
-    // A scheduled host that went down ends its open runs (a rebooted timer host never closes them): they stop alerting and unplanned_up works again.
+    // A scheduled host that went down ends its unhealthy open runs (a rebooted timer host never closes them): they stop alerting and unplanned_up works again. Healthy runs stay open (checkWindows closes them if they turn unhealthy).
     if (state === 'down' && a.expectedPower === 'scheduled') {
       const ids = (await prisma.powerWindow.findMany({ where: { assetId: a.id } })).map(w => w.id)
-      if (ids.length) await prisma.powerWindowRun.updateMany({ where: { windowId: { in: ids }, closedAt: null }, data: { closedAt: now, status: 'closed', detail: { closeReason: 'asset went down' } } })
+      if (ids.length) await prisma.powerWindowRun.updateMany({ where: { windowId: { in: ids }, closedAt: null, status: { in: ['orphaned', 'overdue'] } }, data: { closedAt: now, status: 'closed', detail: { closeReason: 'asset went down' } } })
     }
     a = { ...a, state, stateSince: now }
   } else if (o.power && o.power !== a.powerState) await prisma.asset.update({ where: { id: a.id }, data: { powerState: o.power } })
@@ -101,6 +101,10 @@ export async function checkWindows(now: Date) {
     const overdue = now.getTime() > limit + w.graceMin * MIN
     const status = orphaned ? 'orphaned' : overdue ? 'overdue' : 'open', prev = r.status
     if (status !== prev) await prisma.powerWindowRun.update({ where: { id: r.id }, data: { status } })
+    if (status !== 'open' && a.expectedPower === 'scheduled' && a.state === 'down') {
+      await prisma.powerWindowRun.update({ where: { id: r.id }, data: { closedAt: now, status: 'closed', detail: { closeReason: 'asset went down' } } })
+      continue
+    }
     if (muted(a, now)) continue
     const raw = { assetId: a.id, src_ip: a.primaryIp, runId: r.id, windowId: w.id, window: w.name, ownerRef: w.ownerRef, openedAt: r.openedAt, expectedOffAt: r.expectedOffAt, lastHeartbeatAt: r.lastHeartbeatAt, overdue, orphaned }
     const key = `dco.power.window:${r.id}`

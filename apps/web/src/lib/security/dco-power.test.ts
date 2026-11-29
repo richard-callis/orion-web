@@ -159,6 +159,34 @@ describe('power window follow-ups', () => {
     expect(events('dco.power.unplanned_up')).toHaveLength(1)
   })
 
+  it('a healthy run survives its asset being down while heartbeats continue; no unplanned_up after it is back up', async () => {
+    const { a, run } = await setup({ lastHeartbeatAt: at(0) })
+    for (const m of [1, 2, 3]) { await probe(a.id, false, m); await h.db.prisma.powerWindowRun.update({ where: { id: run.id }, data: { lastHeartbeatAt: at(m) } }) }
+    expect(h.db.t.asset.find((x: any) => x.id === a.id).state).toBe('down')
+    await checkWindows(at(4))
+    expect(h.db.t.powerWindowRun.find((r: any) => r.id === run.id)).toMatchObject({ status: 'open' })
+    expect(h.db.t.powerWindowRun.find((r: any) => r.id === run.id).closedAt).toBeFalsy()
+    await probe(a.id, true, 5)
+    await h.db.prisma.powerWindowRun.update({ where: { id: run.id }, data: { lastHeartbeatAt: at(40) } })
+    await probe(a.id, true, 40)
+    expect(events('dco.power.unplanned_up')).toEqual([])
+    expect(h.db.t.powerWindowRun.find((r: any) => r.id === run.id).closedAt).toBeFalsy()
+  })
+
+  it('a run that turns orphaned after its asset is already down is closed by checkWindows', async () => {
+    const { a, run } = await setup({ lastHeartbeatAt: at(0) })
+    await probe(a.id, null, 1, 'off')
+    await checkWindows(at(20))
+    expect(h.db.t.powerWindowRun.find((r: any) => r.id === run.id)).toMatchObject({ status: 'closed', closedAt: at(20), detail: { closeReason: 'asset went down' } })
+    expect(events('dco.power.window')).toEqual([])
+  })
+
+  it('a state change from the k8s inventory is recorded with that origin', async () => {
+    const a = await mkAsset({ expectedPower: 'always_on', state: 'up', stateSince: at(-10) })
+    for (const m of [1, 2, 3]) await observe({ ...(await h.db.prisma.asset.findUnique({ where: { id: a.id } })) }, { reachable: false, power: null }, at(m), 'k8s_inventory')
+    expect(h.db.t.assetStateChange[0]).toMatchObject({ source: 'k8s_inventory', reason: 'k8s NotReady' })
+  })
+
   it('a repeat unplanned period after a later window has its own event', async () => {
     const { a, run } = await setup()
     await probe(a.id, true, 0)

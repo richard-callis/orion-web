@@ -41,11 +41,13 @@ INSERT INTO "SecurityConfig" (id, key, value, "updatedAt")
 VALUES (gen_random_uuid()::text, 'dco.bmc', '{"verifyTls":true,"caPem":"-----BEGIN CERTIFICATE-----..."}', now());
 ```
 
-The reporter reads the Vault token into a root-only header file that systemd passes as a credential:
+On the Orion host, copy the token into a root-only header file on the timer's host:
 
 ```sh
-docker compose exec -T vault vault kv get -field=token secret/orion/dco/window | sed 's/^/Authorization: Bearer /' | install -m 600 /dev/stdin /etc/orion/window-header
+docker compose exec -T vault vault kv get -field=token secret/orion/dco/window | sed 's/^/Authorization: Bearer /' | ssh root@timer.example.com 'install -D -m 600 /dev/stdin /etc/orion/window-header'
 ```
+
+If the timer runs on the Orion host, drop the `ssh` and keep `install -D -m 600 /dev/stdin /etc/orion/window-header`.
 
 ## Contract
 

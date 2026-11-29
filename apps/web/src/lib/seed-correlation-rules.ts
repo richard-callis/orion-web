@@ -316,7 +316,7 @@ const DEFAULT_RULES = [
   {
     name: 'dco_host_down',
     ruleType: 'pattern',
-    params: { type: 'pattern', regex: '^dco\\.host\\.down$', field: 'type', window: 0, sourceFilter: ['power_probe', 'k8s_inventory'], minSeverity: 60 },
+    params: { type: 'pattern', regex: '^dco\\.host\\.down$', field: 'type', window: 0, sourceFilter: ['power_probe'], minSeverity: 60 },
     severity: 60,
     window: 0,
   },
