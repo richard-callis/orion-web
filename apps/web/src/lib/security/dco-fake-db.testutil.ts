@@ -3,8 +3,9 @@ type Row = Record<string, any>
 let seq = 0
 
 export function fakeDb() {
-  const t: Record<string, Row[]> = { asset: [], assetAddress: [], securityEvent: [], securityConfig: [], workloadAddress: [] }
+  const t: Record<string, Row[]> = { asset: [], assetAddress: [], securityEvent: [], securityConfig: [], workloadAddress: [], powerWindow: [], powerWindowRun: [], assetStateChange: [] }
   const match = (name: string, row: Row, where: Row = {}): boolean => Object.entries(where).every(([k, c]) => {
+    if (k === 'OR') return (c as Row[]).some(w => match(name, row, w))
     if (k === 'asset') return match('asset', t.asset.find(a => a.id === row.assetId) ?? {}, c)
     const v = row[k] ?? null
     if (c && typeof c === 'object' && !(c instanceof Date)) {
@@ -36,7 +37,8 @@ export function fakeDb() {
     updateMany: async ({ where, data }: Row) => { const rs = t[name].filter(r => match(name, r, where)); rs.forEach(r => Object.assign(r, data)); return { count: rs.length } },
   })
   const prisma = {
-    asset: model('asset', () => ({ known: false, expectedPower: 'unknown' })), assetAddress: model('assetAddress'), securityEvent: model('securityEvent'), securityConfig: model('securityConfig'), workloadAddress: model('workloadAddress'),
+    asset: model('asset', () => ({ known: false, expectedPower: 'unknown', state: 'unknown', stateSince: null, muteUntil: null, powerState: null, environmentId: null, primaryIp: null })), assetAddress: model('assetAddress'), securityEvent: model('securityEvent'), securityConfig: model('securityConfig'), workloadAddress: model('workloadAddress'),
+    powerWindow: model('powerWindow'), powerWindowRun: model('powerWindowRun'), assetStateChange: model('assetStateChange'),
   }
   return { prisma, t }
 }

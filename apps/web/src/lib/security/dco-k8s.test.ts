@@ -161,6 +161,22 @@ describe('k8s pods', () => {
   })
 })
 
+describe('event titles carry no kubelet-controlled string', () => {
+  it('a node InternalIP containing "scan" (or an IPv6 zone id) cannot change the ip_changed title; the raw value stays in rawEvent', async () => {
+    await syncK8s(ENV, snap([node('n1', '10.0.0.11')]), at(0))
+    for (const hostile of ['10.0.0.9 port_scan', 'fe80::1%scan', 'scan']) {
+      await syncK8s(ENV, snap([node('n1', hostile)]), at(1))
+      const e = events('dco.asset.ip_changed').find((x: any) => x.rawEvent.src_ip === hostile)
+      expect(e.title).toBe('Kubernetes node IP changed: 10.0.0.11 → unknown address')
+      expect(e.title).not.toMatch(/scan/)
+      expect(e.rawEvent).toMatchObject({ src_ip: hostile, previousIp: '10.0.0.11' })
+      await syncK8s(ENV, snap([node('n1', '10.0.0.11')]), at(2))
+    }
+    await syncK8s(ENV, snap([node('n1', '10.0.0.99')]), at(3))
+    expect(events('dco.asset.ip_changed').find((x: any) => x.rawEvent.src_ip === '10.0.0.99').title).toBe('Kubernetes node IP changed: 10.0.0.11 → 10.0.0.99')
+  })
+})
+
 describe('parseSnapshot', () => {
   it('accepts the gateway shape and rejects anything else', () => {
     expect(parseSnapshot('{"nodes":[],"pods":[],"longhorn":{"ok":true}}').nodes).toEqual([])

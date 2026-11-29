@@ -4,7 +4,7 @@
  * WorkloadAddress rows. The first sync of an environment creates assets without events.
  */
 import { prisma } from '@/lib/db'
-import { byAddress, emit, live, touch } from './dco-inventory'
+import { byAddress, emit, live, titleIp, touch } from './dco-inventory'
 import { getConfigJson, setConfigJson } from './dco-config'
 
 export interface K8sSnapshot {
@@ -36,7 +36,7 @@ async function syncNode(envId: string, n: K8sSnapshot['nodes'][number], baseline
   const ips = n.internalIPs, ip = ips[0] ?? null
   if (!asset) {
     asset = await prisma.asset.create({ data: { key, environmentId: envId, kind: 'k8s_node', name: n.name, k8sNodeName: n.name, primaryIp: ip, expectedPower: 'always_on', firstSeen: now, lastSeen: now } })
-    // Titles never carry the node name: kubelets choose it, and correlation rules regex-match titles.
+    // Titles never carry the node name or an address unvalidated: kubelets choose them, and correlation rules regex-match titles.
     if (baselined) await emit('dco.asset.new', 'k8s_inventory', 50, 'New Kubernetes node', `dco.asset.new:${key}`, { assetId: asset.id, assetKey: key, name: n.name, src_ip: ip }, now, envId)
   } else if (asset.kind !== 'k8s_node') {
     await prisma.asset.update({ where: { id: asset.id }, data: { kind: 'k8s_node', environmentId: envId, k8sNodeName: n.name, expectedPower: 'always_on', ...(asset.name === asset.primaryMac ? { name: n.name } : {}) } })
@@ -46,7 +46,7 @@ async function syncNode(envId: string, n: K8sSnapshot['nodes'][number], baseline
   await prisma.assetAddress.updateMany({ where: { assetId: asset.id, kind: 'ipv4', source: 'k8s', validTo: null, value: { notIn: ips } }, data: { validTo: now } })
   // The IP only counts as changed when none of the node's addresses is the old primary (a second NIC reordering is not a change).
   if (ip && asset.primaryIp && !ips.includes(asset.primaryIp) && baselined) {
-    await emit('dco.asset.ip_changed', 'k8s_inventory', 30, `Kubernetes node IP changed: ${asset.primaryIp} → ${ip}`, `dco.asset.ip_changed:${asset.id}:${ip}`, { assetId: asset.id, assetKey: asset.key, name: n.name, src_ip: ip, previousIp: asset.primaryIp }, now, envId)
+    await emit('dco.asset.ip_changed', 'k8s_inventory', 30, `Kubernetes node IP changed: ${titleIp(asset.primaryIp)} → ${titleIp(ip)}`, `dco.asset.ip_changed:${asset.id}:${ip}`, { assetId: asset.id, assetKey: asset.key, name: n.name, src_ip: ip, previousIp: asset.primaryIp }, now, envId)
   }
   await prisma.asset.update({ where: { id: asset.id }, data: { lastSeen: now, ...(ip && !(asset.primaryIp && ips.includes(asset.primaryIp)) ? { primaryIp: ip } : {}) } })
   return asset.id

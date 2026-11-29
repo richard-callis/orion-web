@@ -7,6 +7,7 @@
  * `mac:<mac>`, which is never re-derived. Hostnames are never identity. The first sync of
  * the source creates assets without events.
  */
+import { isIP } from 'node:net'
 import { prisma } from '@/lib/db'
 import type { UnifiData } from './dco-unifi'
 import { getConfigJson, setConfigJson } from './dco-config'
@@ -25,9 +26,18 @@ export function inCidr(ip: string, cidr: string): boolean {
   return Math.floor(toInt(ip) / size) === Math.floor(toInt(net) / size)
 }
 
+/**
+ * Titles are regex-matched by correlation rules (`port_scan|scan` on every title), so a device- or attacker-chosen string in
+ * one can open incidents. Only strictly validated values go into titles; everything raw goes into rawEvent.
+ * `isIP` accepts IPv6 zone ids ("fe80::1%scan"), so those are refused too.
+ */
+export const titleIp = (v: string | null | undefined) => (v && !v.includes('%') && isIP(v) ? v : 'unknown address')
+export const titleMac = (v: string | null | undefined) => (v && /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(v) ? v : 'unknown MAC')
+
+/** Check-then-insert on (dedupKey, source); a repeat refreshes lastSeen, rawEvent and the title (escalation, recovery). */
 export async function emit(type: string, source: string, severity: number, title: string, dedupKey: string, rawEvent: object, now: Date, environmentId: string | null = null) {
   const ex = await prisma.securityEvent.findFirst({ where: { dedupKey, source }, select: { id: true } })
-  if (ex) await prisma.securityEvent.update({ where: { id: ex.id }, data: { lastSeen: now, rawEvent } })
+  if (ex) await prisma.securityEvent.update({ where: { id: ex.id }, data: { lastSeen: now, rawEvent, title } })
   else await prisma.securityEvent.create({ data: { type, source, severity, title, rawEvent, dedupKey, environmentId, firstSeen: now, lastSeen: now } })
 }
 
@@ -80,7 +90,8 @@ export async function syncUnifi(d: UnifiData, vlans: Vlan[], vips: ReadonlySet<s
   const seen = unifiSeen(d)
   // A locally-administered MAC is only suspicious when nothing explains it: UniFi-adopted devices (and their NICs), and
   // anything the k8s sync knows by IP (pod IPs, k8s node IPs) are exempt. k8s node IPs count only while the node was in a
-  // snapshot within the last 5 minutes, whichever sync created the IP binding. The snapshot's pod IPs are the primary CNI network's,
+  // snapshot within the last 5 minutes and the IP binding itself was refreshed that recently (by either sync): a stale `unifi:<mac>`
+  // row for an IP the node no longer has (replaced NIC) exempts nothing. The snapshot's pod IPs are the primary CNI network's,
   // so only a workload whose pod IP is itself on the LAN is exempt. Phones with a private Wi-Fi address, VMs or containers
   // on hosts outside the snapshot (Docker, hypervisors), and bridged KubeVirt VMs or Multus/macvlan secondary interfaces
   // still count as random; that noise stays at sev 20.
@@ -89,7 +100,7 @@ export async function syncUnifi(d: UnifiData, vlans: Vlan[], vips: ReadonlySet<s
   const liveNodeIds = (await prisma.assetAddress.findMany({ where: { kind: 'k8s_node', validTo: null, lastSeen: { gte: new Date(now.getTime() - NODE_BINDING_FRESH_MS) } }, select: { assetId: true } })).map(a => a.assetId)
   const k8sIps = new Set([
     ...(await prisma.workloadAddress.findMany({ where: { validTo: null, ip: { in: payloadIps } }, select: { ip: true } })).map(w => w.ip),
-    ...(await prisma.assetAddress.findMany({ where: { kind: 'ipv4', validTo: null, value: { in: payloadIps }, assetId: { in: liveNodeIds } }, select: { value: true } })).map(a => a.value),
+    ...(await prisma.assetAddress.findMany({ where: { kind: 'ipv4', validTo: null, value: { in: payloadIps }, assetId: { in: liveNodeIds }, lastSeen: { gte: new Date(now.getTime() - NODE_BINDING_FRESH_MS) } }, select: { value: true } })).map(a => a.value),
   ])
   const explained = (s: Seen) => adoptedMacs.has(s.mac) || (!!s.ip && k8sIps.has(s.ip))
   for (const s of seen) {
@@ -133,7 +144,7 @@ export async function syncUnifi(d: UnifiData, vlans: Vlan[], vips: ReadonlySet<s
     if (!asset) {
       asset = await prisma.asset.create({ data: { key: `mac:${s.mac}`, kind: s.kind, name: s.name ?? s.mac, primaryMac: s.mac, macRandomised: randomised(s.mac) && !explained(s), primaryIp: ip, vendor: s.vendor, vlan, tags: s.static ? ['static'] : [], firstSeen: now, lastSeen: now } })
       // Titles carry nothing a device chooses (hostname, OUI vendor: a spoofed MAC prefix picks the vendor), because correlation rules regex-match titles.
-      if (baselined) await emit('dco.asset.new', 'unifi', newEventSeverity(asset, trust), `New device on the network: ${s.mac}`, `dco.asset.new:${asset.key}`, { assetId: asset.id, assetKey: asset.key, mac: s.mac, vendor: s.vendor, name: s.name, src_ip: s.ip, vlan, macRandomised: asset.macRandomised }, now)
+      if (baselined) await emit('dco.asset.new', 'unifi', newEventSeverity(asset, trust), `New device on the network: ${titleMac(s.mac)}`, `dco.asset.new:${asset.key}`, { assetId: asset.id, assetKey: asset.key, mac: s.mac, vendor: s.vendor, name: s.name, src_ip: s.ip, vlan, macRandomised: asset.macRandomised }, now)
     }
     if (s.kind === 'network' && s.ip) deviceByIp.set(s.ip, asset.id)
     for (const mac of [s.mac, ...s.extraMacs]) {
@@ -154,7 +165,7 @@ export async function syncUnifi(d: UnifiData, vlans: Vlan[], vips: ReadonlySet<s
       if (!(s.static && primaryIp && primaryIp !== ip && isNew)) {
         await prisma.assetAddress.updateMany({ where: { assetId: asset.id, kind: 'ipv4', source: src, validTo: null, value: { not: ip } }, data: { validTo: now } })
         if (primaryIp !== ip) {
-          if (s.static && primaryIp) await emit('dco.asset.ip_changed', 'unifi', 30, `Static IP changed on ${asset.primaryMac ?? asset.key}: ${primaryIp} → ${ip}`, `dco.asset.ip_changed:${asset.id}:${ip}`, { assetId: asset.id, assetKey: asset.key, name: asset.name, src_ip: ip, previousIp: primaryIp }, now)
+          if (s.static && primaryIp) await emit('dco.asset.ip_changed', 'unifi', 30, `Static IP changed on ${titleMac(asset.primaryMac)}: ${titleIp(primaryIp)} → ${titleIp(ip)}`, `dco.asset.ip_changed:${asset.id}:${ip}`, { assetId: asset.id, assetKey: asset.key, name: asset.name, src_ip: ip, previousIp: primaryIp }, now)
           primaryIp = ip
         }
       }

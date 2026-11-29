@@ -311,6 +311,23 @@ const DEFAULT_RULES = [
     enabledByDefault: false,
   },
 
+  // ── DCO power and host rules (docs/design/dco-visibility.md §9). Pattern rules on the event `type`, scoped to the
+  // DCO source names; titles are never matched. Pattern incidents are always sev 60, minSeverity only filters events.
+  {
+    name: 'dco_host_down',
+    ruleType: 'pattern',
+    params: { type: 'pattern', regex: '^dco\\.host\\.down$', field: 'type', window: 0, sourceFilter: ['power_probe', 'k8s_inventory'], minSeverity: 60 },
+    severity: 60,
+    window: 0,
+  },
+  {
+    name: 'dco_power',
+    ruleType: 'pattern',
+    params: { type: 'pattern', regex: '^dco\\.power\\.', field: 'type', window: 0, sourceFilter: ['power_probe', 'bmc'], minSeverity: 50 },
+    severity: 60,
+    window: 0,
+  },
+
   // ── Traffic volume anomaly rules ──────────────────────────────────────────
   // Detects large data transfers that individual flow threat scores would miss.
   // 84GB uploaded in a day = data exfiltration scenario the SIEM previously
