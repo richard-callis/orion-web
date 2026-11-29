@@ -94,7 +94,8 @@ export async function POST(req: NextRequest) {
     console.log(`[join] Idempotent re-join for environment "${env.name}" (${env.id})`)
     await prisma.environment.update({
       where: { id: env.id },
-      data: { status: 'connected', lastSeen: new Date(), gatewayUrl: gatewayUrl ?? env.gatewayUrl },
+      // `error` is set by the integration check while ORION cannot call the gateway: a re-join must not hide it.
+      data: { status: env.status === 'error' ? 'error' : 'connected', lastSeen: new Date(), gatewayUrl: gatewayUrl ?? env.gatewayUrl },
     })
     void logAudit({
       userId: 'system',

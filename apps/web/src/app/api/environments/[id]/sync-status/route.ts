@@ -62,7 +62,8 @@ export async function POST(
     where: { id: (await params).id },
     data: {
       lastSeen: new Date(),
-      status: 'connected',
+      // `error` is set by the integration check while ORION cannot call the gateway: a heartbeat must not hide it.
+      status: env.status === 'error' ? 'error' : 'connected',
       metadata: newMeta,
     },
   })
