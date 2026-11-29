@@ -29,8 +29,16 @@ export function InventoryTab() {
   const dq = useDebounced(q.trim())
   const filtered = !!(dq || kind || state || network || unknown)
   const qs = new URLSearchParams({ ...(dq && { q: dq }), ...(kind && { kind }), ...(state && { state }), ...(network && { network }), ...(unknown && { unknown: '1' }) })
-  const { data, error, isLoading, isValidating, mutate } = useSWR<Inventory>(`/api/monitoring/security/assets?${qs}`, { keepPreviousData: true })
+  const { data, error, isLoading, isValidating, mutate } = useSWR<Inventory>(`/api/monitoring/security/assets?${qs}`, {
+    keepPreviousData: true,
+    // The first sync lands within a minute or two; poll while waiting for it.
+    refreshInterval: d => (d && !d.assets.length && d.sources.length ? 30_000 : 0),
+  })
+  const label = (s: { source: string; environmentName?: string | null }) => `${SOURCE_NAMES[s.source] ?? s.source}${s.environmentName ? ` (${s.environmentName})` : ''}`
   const stale = (data?.sources ?? []).filter(s => s.status !== 'healthy')
+  const failing = [...new Set(stale.map(label))]
+  // Enabling a source creates its health row (and disabling deletes it), so a row means configured and enabled.
+  const configured = [...new Set((data?.sources ?? []).map(label))]
 
   return (
     <div className="space-y-3">
@@ -84,9 +92,10 @@ export function InventoryTab() {
                 <td className="px-3 py-2 text-xs">{a.known ? 'known' : <span className="text-status-warning">unknown</span>}</td>
               </tr>
             ))}
-            {data && !data.assets.length && !error && (
+            {data && !data.assets.length && !error && !isLoading && (
               <tr><td colSpan={8} className="px-3 py-8 text-center text-sm text-text-muted">
                 {filtered ? 'No assets match the filters'
+                  : configured.length ? <>{failing.length ? `No data yet: the first sync from ${failing.join(', ')} has not succeeded. ` : `Waiting for the first sync… (${configured.join(', ')} configured). `}Sync status is in <Link href="/security?tab=sources#dco-sources" className="text-accent underline">Security sources</Link></>
                   : <>No assets yet: configure UniFi in <Link href="/security?tab=sources#dco-sources" className="text-accent underline">Security sources</Link> or connect a cluster in <Link href="/admin/environments" className="text-accent underline">Environments</Link></>}
               </td></tr>
             )}
