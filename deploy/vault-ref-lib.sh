@@ -34,6 +34,8 @@ vault_ref_prepare() {
     echo "NOTE: VAULT_TOKEN not set — Vault reference copies not written. Set it in .env and re-run bootstrap.sh."
   elif ! vault_is_unsealed; then
     echo "WARNING: Vault is sealed or unreachable — Vault reference copies not written. Re-run bootstrap.sh once it is unsealed."
+  elif ! vault_cli token lookup >/dev/null 2>&1; then
+    echo "WARNING: Vault rejected VAULT_TOKEN (expired, revoked or wrong) — Vault reference copies not written. Update VAULT_TOKEN in .env and re-run bootstrap.sh."
   else
     VAULT_REF_READY=1
   fi
@@ -52,7 +54,7 @@ vault_put_ref() {
   elif printf '%s' "$want" | vault_cli kv put "$path" "$field=-" >/dev/null 2>&1; then
     echo "Wrote Vault reference copy $path."
   else
-    echo "WARNING: could not write Vault reference copy $path (field $field); re-run bootstrap.sh to retry."
+    echo "WARNING: could not write Vault reference copy $path (field $field) — check that VAULT_TOKEN's policy allows writes to secret/data/orion/*; re-run bootstrap.sh to retry."
   fi
   return 0
 }
