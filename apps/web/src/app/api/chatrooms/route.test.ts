@@ -1,6 +1,6 @@
 /**
- * GET /api/chatrooms — users only see rooms they are members of;
- * `?all=true` is honoured for admins only.
+ * GET /api/chatrooms — everyone, admins included, sees only rooms they are
+ * members of; the old admin-only `?all=true` is ignored.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
@@ -42,10 +42,10 @@ describe('GET /api/chatrooms', () => {
     expect(whereOf()).toEqual({ members: { some: { userId: 'u1' } } })
   })
 
-  it('honours all=true for admins', async () => {
+  it('ignores all=true for admins too (was: an admin listed every user’s rooms)', async () => {
     user.current = { id: 'a1', role: 'admin' }
     await get('?all=true')
-    expect(whereOf()).toEqual({})
+    expect(whereOf()).toEqual({ members: { some: { userId: 'a1' } } })
   })
 
   it('keeps other filters alongside membership', async () => {

@@ -5,6 +5,7 @@ import { requireAdmin } from '@/lib/auth'
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit'
 import { parseBodyOrError, UpdateUserSchema } from '@/lib/validate'
 import { Prisma } from '@prisma/client'
+import { syncSystemRoomMembership } from '@/lib/seed-system-epic'
 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   let admin: Awaited<ReturnType<typeof requireAdmin>>
@@ -16,10 +17,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   const { data } = result
   const targetId = (await params).id
 
+  const before = await prisma.user.findUnique({ where: { id: targetId }, select: { role: true, active: true } })
   // Lockout guard: never demote or deactivate the last active admin (incl. yourself).
   if ((data.role !== undefined && data.role !== 'admin') || data.active === false) {
-    const target = await prisma.user.findUnique({ where: { id: targetId }, select: { role: true, active: true } })
-    if (target?.role === 'admin' && target.active) {
+    if (before?.role === 'admin' && before.active) {
       const activeAdmins = await prisma.user.count({ where: { role: 'admin', active: true } })
       if (activeAdmins <= 1) {
         return NextResponse.json({ error: 'Cannot demote or deactivate the last active admin — this would lock out all admin access' }, { status: 400 })
@@ -56,6 +57,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     }
     throw e
   }
+  // Sync system-room membership only when the active-admin state actually flips.
+  const was = before?.role === 'admin' && before.active
+  const now = user.role === 'admin' && user.active
+  if (was !== now) await syncSystemRoomMembership(user.id, now)
 
   // SOC2: [M-005] Log user update (non-blocking)
   const detail: Record<string, unknown> = {}

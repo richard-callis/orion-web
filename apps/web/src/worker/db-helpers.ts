@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/db'
 import { redactSecrets } from '@/lib/redact'
+import { addActiveAdminsToRoom } from '@/lib/seed-system-epic'
 import { err } from './log'
 import { MAX_NOTE_LENGTH } from './state'
 
@@ -91,12 +92,14 @@ export async function findOrCreateFeatureRoom(featureId: string, agentId: string
   const feature = await prisma.feature.findUnique({ where: { id: featureId }, select: { title: true } })
   const existing = await prisma.chatRoom.findUnique({ where: { featureId }, select: { id: true } })
   const room = existing ?? await prisma.chatRoom.create({
-    data: { name: feature?.title ?? '', featureId, type: 'feature', createdBy: agentId },
+    data: { name: feature?.title ?? '', featureId, type: 'feature', createdBy: agentId, metadata: { adminManaged: true } },
     select: { id: true },
   })
   if (!existing) {
     // SOC2: log room creation to audit feed
     await postToFeed(agentId, `Room created for feature ${featureId} (room ${room.id})`)
+    // No human created this room: active admins become members so it stays readable.
+    await addActiveAdminsToRoom(room.id)
   }
   // Ensure agent is a member
   await prisma.chatRoomMember.upsert({

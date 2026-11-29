@@ -5,8 +5,10 @@ const db = vi.hoisted(() => ({
   oIDCProvider: { findFirst: vi.fn() },
 }))
 const audit = vi.hoisted(() => ({ logAudit: vi.fn() }))
+const seed = vi.hoisted(() => ({ syncSystemRoomMembership: vi.fn() }))
 vi.mock('./db', () => ({ prisma: db }))
 vi.mock('./audit', () => audit)
+vi.mock('./seed-system-epic', () => seed)
 vi.mock('./encryption', () => ({ decrypt: vi.fn(), decryptStrict: vi.fn() }))
 vi.mock('./totp', () => ({ verifyTOTP: vi.fn(), verifyRecoveryCode: vi.fn(), consumeRecoveryCode: vi.fn() }))
 vi.mock('./security/notification-service', () => ({ sendNotification: vi.fn() }))
@@ -67,6 +69,33 @@ describe('signIn callback (authentik)', () => {
     db.user.findFirst.mockRejectedValue(new Error('db down'))
     await expect(signIn({ user: {}, account, profile: { sub: 'sub-1' } } as never)).resolves.toBe(false)
     expect(audit.logAudit.mock.calls[1][0]).toMatchObject({ detail: { reason: 'error' } })
+  })
+})
+
+describe('signIn callback (authentik) — system room membership', () => {
+  const adminMapping = { enabled: true, groupMapping: { 'orion-admins': 'admin' } }
+
+  it('a newly created admin joins the system rooms', async () => {
+    db.oIDCProvider.findFirst.mockResolvedValue(adminMapping)
+    db.user.findFirst.mockResolvedValue(null)
+    db.user.findUnique.mockResolvedValue(null)
+    db.user.create.mockImplementation(async ({ data }) => dbUser({ id: 'new', ...data }))
+    await expect(signIn({ user: {}, account, profile: { sub: 'sub-9', groups: ['orion-admins'] } } as never)).resolves.toBe(true)
+    expect(seed.syncSystemRoomMembership).toHaveBeenCalledWith('new', true)
+  })
+
+  it('a login with an unchanged role leaves memberships alone', async () => {
+    await expect(signIn({ user: {}, account, profile: { sub: 'sub-1', groups: [] } } as never)).resolves.toBe(true)
+    expect(seed.syncSystemRoomMembership).not.toHaveBeenCalled()
+  })
+
+  it('a failing sync never fails the login', async () => {
+    db.oIDCProvider.findFirst.mockResolvedValue(adminMapping)
+    seed.syncSystemRoomMembership.mockRejectedValueOnce(new Error('db down'))
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await expect(signIn({ user: {}, account, profile: { sub: 'sub-1', groups: ['orion-admins'] } } as never)).resolves.toBe(true)
+    expect(seed.syncSystemRoomMembership).toHaveBeenCalledWith('u1', true)
+    error.mockRestore()
   })
 })
 

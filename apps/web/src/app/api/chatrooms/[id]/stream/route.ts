@@ -14,13 +14,13 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
-import { prisma } from '@/lib/db'
+import { getRoomMember, requireRoomMember } from '@/lib/room-access'
 import { subscribeToChatRoom } from '@/lib/chat-redis'
 
 export const runtime = 'nodejs' // SSE requires Node.js runtime
 export const maxDuration = 60 // 60 second timeout (clients should reconnect)
+/** How often an open stream re-checks membership (a kicked/left member is cut off). */
+const MEMBERSHIP_RECHECK_MS = 30_000
 
 export async function GET(
   _req: NextRequest,
@@ -28,38 +28,36 @@ export async function GET(
 ) {
   const { id: roomId } = await params
 
-  // Verify user has access to this room
-  const session = await getServerSession(authOptions)
-  if (!session?.user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-
-  const room = await prisma.chatRoom.findUnique({
-    where: { id: roomId },
-    select: { id: true },
-  })
-
-  if (!room) {
-    return NextResponse.json({ error: 'Room not found' }, { status: 404 })
-  }
-
-  // B2 fix: SSE stream only checked that a session exists, not that the user
-  // is a member of this room. Any logged-in user could subscribe to the security
-  // room and receive incident details live. Verify membership.
-  const membership = await prisma.chatRoomMember.findFirst({
-    where: { roomId, userId: session.user.id },
-    select: { userId: true },
-  })
-  if (!membership) {
-    return NextResponse.json({ error: 'Not a member of this room' }, { status: 403 })
-  }
+  // B2 fix: membership required (was: any session could subscribe to any room,
+  // including the security room's incident feed). No admin bypass.
+  const access = await requireRoomMember(roomId)
+  if (access instanceof NextResponse) return access
 
   // Create SSE stream
   const encoder = new TextEncoder()
   let unsubscribe: (() => Promise<void>) | null = null
+  let recheck: ReturnType<typeof setInterval> | null = null
+  const cleanup = () => {
+    if (recheck) clearInterval(recheck)
+    recheck = null
+    if (unsubscribe) {
+      unsubscribe().catch((e) => {
+        console.error('[SSE] Error unsubscribing:', e)
+      })
+      unsubscribe = null
+    }
+  }
 
   const stream = new ReadableStream({
     async start(controller) {
+      // Membership is re-checked while the stream is open, not only when it opens.
+      recheck = setInterval(() => {
+        getRoomMember(roomId, access.userId).then((member) => {
+          if (member || !recheck) return
+          cleanup()
+          try { controller.close() } catch { /* already closed */ }
+        }).catch(() => { /* transient DB error: keep the stream, retry next tick */ })
+      }, MEMBERSHIP_RECHECK_MS)
       try {
         // Send initial connected message
         controller.enqueue(encoder.encode('data: {"type":"connected"}\n\n'))
@@ -75,17 +73,14 @@ export async function GET(
         })
       } catch (error) {
         console.error('[SSE] Stream start error:', error)
+        cleanup()
         controller.error(error)
       }
     },
 
     cancel() {
       // Cleanup when client disconnects
-      if (unsubscribe) {
-        unsubscribe().catch((e) => {
-          console.error('[SSE] Error unsubscribing:', e)
-        })
-      }
+      cleanup()
     },
   })
 

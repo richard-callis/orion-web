@@ -5,19 +5,18 @@
  * DELETE — Remove (kick) a member by agentId or userId query param
  */
 import { NextRequest, NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/db'
 import type { Prisma } from '@prisma/client'
+import { requireRoomMember } from '@/lib/room-access'
 
 export async function GET(
   _req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-
   const { id } = await params
+  // Members only: the invite list reveals who is (not) in the room.
+  const access = await requireRoomMember(id)
+  if (access instanceof NextResponse) return access
   const room = await prisma.chatRoom.findUnique({
     where: { id },
     include: { members: { select: { userId: true, agentId: true } } },
@@ -39,7 +38,7 @@ export async function GET(
   const memberUserIds = room.members.map((m: any) => m.userId).filter(Boolean) as string[]
   const memberAgentIds = room.members.map((m: any) => m.agentId).filter(Boolean) as string[]
 
-  const availableUsers = allUsers.filter((u: any) => u.id !== session.user.id && !memberUserIds.includes(u.id))
+  const availableUsers = allUsers.filter((u: any) => u.id !== access.userId && !memberUserIds.includes(u.id))
   const availableAgents = allAgents.filter((a: any) => {
     if (memberAgentIds.includes(a.id)) return false
     if ((a.metadata as Record<string, unknown> | null)?.archived === true) return false
@@ -53,10 +52,9 @@ export async function DELETE(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-
   const { id } = await params
+  const access = await requireRoomMember(id)
+  if (access instanceof NextResponse) return access
   const { searchParams } = new URL(req.url)
   const agentId = searchParams.get('agentId')
   const userId = searchParams.get('userId')
@@ -69,12 +67,8 @@ export async function DELETE(
   })
   if (!room) return NextResponse.json({ error: 'Chat room not found' }, { status: 404 })
 
-  // Caller must be a member of the room
-  const callerMember = room.members.find((m: any) => m.userId === session.user.id)
-  if (!callerMember) return NextResponse.json({ error: 'You are not a member of this room' }, { status: 403 })
-
   // Can't kick yourself via this endpoint — use /join DELETE for that
-  if (userId && userId === session.user.id) {
+  if (userId && userId === access.userId) {
     return NextResponse.json({ error: 'Use the leave endpoint to remove yourself' }, { status: 400 })
   }
 

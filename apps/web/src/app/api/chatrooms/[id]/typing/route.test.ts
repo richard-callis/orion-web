@@ -11,7 +11,7 @@ const { session, member } = vi.hoisted(() => ({
 }))
 
 vi.mock('next-auth', () => ({ getServerSession: vi.fn(async () => session.current) }))
-vi.mock('@/lib/auth', () => ({ authOptions: {} }))
+vi.mock('@/lib/auth', () => ({ authOptions: {}, getCurrentUser: vi.fn(async () => session.current?.user ?? null) }))
 vi.mock('@/lib/db', () => ({ prisma: { chatRoomMember: member } }))
 vi.mock('@/lib/typing-state', () => ({ getTyping: () => ['Alpha'] }))
 

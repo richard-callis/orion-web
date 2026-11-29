@@ -5,8 +5,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
 import { Prisma } from '@prisma/client'
 
-const { admin, userModel } = vi.hoisted(() => ({
+const { admin, userModel, syncSystemRoomMembership } = vi.hoisted(() => ({
   admin: { ok: true },
+  syncSystemRoomMembership: vi.fn(async () => {}),
   userModel: { create: vi.fn(), update: vi.fn(), findUnique: vi.fn(), count: vi.fn(), findMany: vi.fn() },
 }))
 
@@ -15,6 +16,7 @@ vi.mock('@/lib/auth', () => ({
 }))
 vi.mock('@/lib/db', () => ({ prisma: { user: userModel } }))
 vi.mock('@/lib/audit', () => ({ logAudit: vi.fn(async () => {}), getClientIp: () => null, getUserAgent: () => null }))
+vi.mock('@/lib/seed-system-epic', () => ({ syncSystemRoomMembership }))
 vi.mock('bcryptjs', () => ({ hash: vi.fn(async () => 'hashed') }))
 
 import { POST, GET } from './route'
@@ -30,6 +32,7 @@ const p2002 = () => new Prisma.PrismaClientKnownRequestError('Unique constraint 
 beforeEach(() => {
   admin.ok = true
   for (const fn of Object.values(userModel)) fn.mockReset()
+  syncSystemRoomMembership.mockClear()
   userModel.create.mockImplementation(async ({ data }) => ({ id: 'u-new', ...data, passwordHash: undefined }))
   userModel.update.mockImplementation(async ({ data }) => ({ id: 'u1', ...data }))
 })
@@ -78,6 +81,27 @@ describe('PATCH /api/admin/users/:id', () => {
     userModel.findUnique.mockResolvedValue({ role: 'admin', active: true })
     userModel.count.mockResolvedValue(2)
     expect((await patch('u1', { role: 'user' })).status).toBe(200)
+    expect(syncSystemRoomMembership).toHaveBeenCalledWith('u1', false) // leaves the system rooms
+  })
+
+  it('a new or promoted admin joins the system rooms', async () => {
+    expect((await post({ ...valid, role: 'admin' })).status).toBe(201)
+    expect(syncSystemRoomMembership).toHaveBeenCalledWith('u-new', true)
+    expect((await patch('u1', { role: 'admin', active: true })).status).toBe(200)
+    expect(syncSystemRoomMembership).toHaveBeenLastCalledWith('u1', true)
+  })
+
+  it('edits that do not touch role or active leave memberships alone', async () => {
+    await patch('u1', { name: 'Alice' })
+    expect(syncSystemRoomMembership).not.toHaveBeenCalled()
+  })
+
+  it('a role/active edit that does not flip the active-admin state leaves memberships alone', async () => {
+    userModel.findUnique.mockResolvedValue({ role: 'user', active: true })
+    userModel.update.mockImplementation(async ({ data }) => ({ id: 'u1', role: 'user', active: true, ...data }))
+    expect((await patch('u1', { active: true })).status).toBe(200)
+    expect((await patch('u1', { role: 'readonly' })).status).toBe(200)
+    expect(syncSystemRoomMembership).not.toHaveBeenCalled()
   })
 
   it('password resets require 12+ characters', async () => {

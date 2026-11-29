@@ -18,7 +18,7 @@ interface Props {
 
 export function RoomChat({ roomId, onMobileBack, onLeave }: Props) {
   const toast = useToast()
-  const { room, loading, tokenState, typing, reload, loadMore } = useRoomStream(roomId)
+  const { room, loading, forbidden, tokenState, typing, reload, loadMore } = useRoomStream(roomId)
 
   const [sending, setSending] = useState(false)
   const [showInvite, setShowInvite] = useState(false)
@@ -158,6 +158,15 @@ export function RoomChat({ roomId, onMobileBack, onLeave }: Props) {
 
   const isPlanningRoom = Boolean(room?.type === 'planning' && (room.epicId || room.featureId || room.taskId))
   const messages = room?.messages ?? []
+
+  if (forbidden) return (
+    <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+      <button onClick={onMobileBack} className="md:hidden px-4 py-3 text-left text-xs text-text-muted border-b border-border-subtle">
+        ← Back to room list
+      </button>
+      <div className="flex-1 flex items-center justify-center text-text-muted text-xs">You&apos;re not a member of this room</div>
+    </div>
+  )
 
   return (
     <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">

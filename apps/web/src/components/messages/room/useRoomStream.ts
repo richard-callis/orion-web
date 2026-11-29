@@ -1,7 +1,7 @@
 'use client'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import useSWR from 'swr'
-import { apiFetch } from '@/lib/api'
+import { apiFetch, ApiError } from '@/lib/api'
 import { useSSE } from '@/hooks/useSSE'
 import { mergeMessages, type RoomDetail, type RoomMessage } from './types'
 
@@ -27,10 +27,12 @@ const isGoalNotice = (m: RoomMessage) =>
  *   messages sent while disconnected appear. Duplicates are dropped by id.
  * - Responses for a room the user already left are discarded.
  * - Typing state is polled every 2s through SWR (paused while the tab is hidden).
+ * - A 403/404 on load (not a member) sets `forbidden` and stops the stream and typing poll.
  */
 export function useRoomStream(roomId: string) {
   const [room, setRoom] = useState<RoomDetail | null>(null)
   const [loading, setLoading] = useState(true)
+  const [forbidden, setForbidden] = useState(false)
   const [messageLimit, setMessageLimit] = useState(PAGE)
   const [tokenState, setTokenState] = useState<{ count: number; limit: number | null }>({ count: 0, limit: null })
 
@@ -52,13 +54,17 @@ export function useRoomStream(roomId: string) {
           : detail
       ))
       setTokenState({ count: detail.tokenCount ?? 0, limit: detail.tokenLimit ?? null })
-    } catch { /* keep what is on screen */ }
+    } catch (e) {
+      // Not a member (or no such room): stop streaming/polling. Otherwise keep what is on screen.
+      if (roomIdRef.current === requestedRoom && e instanceof ApiError && (e.status === 403 || e.status === 404)) setForbidden(true)
+    }
     if (roomIdRef.current === requestedRoom) setLoading(false)
   }, [roomId])
 
   // Switching rooms: clear the previous room so its data never shows under the new id.
   useEffect(() => {
     setRoom(null)
+    setForbidden(false)
     setLoading(true)
     setMessageLimit(PAGE)
     hasConnectedRef.current = false
@@ -71,7 +77,7 @@ export function useRoomStream(roomId: string) {
     void reload(next)
   }, [reload])
 
-  useSSE(roomId ? `/api/chatrooms/${roomId}/stream` : null, {
+  useSSE(roomId && !forbidden ? `/api/chatrooms/${roomId}/stream` : null, {
     onEvent: raw => {
       const evt = raw as StreamEvent
       if (!evt || typeof evt !== 'object') return
@@ -103,10 +109,15 @@ export function useRoomStream(roomId: string) {
   })
 
   const { data: typingData } = useSWR<{ typing: string[] }>(
-    roomId ? `/api/chatrooms/${roomId}/typing` : null,
-    { refreshInterval: 2000, revalidateOnFocus: false, shouldRetryOnError: false },
+    roomId && !forbidden ? `/api/chatrooms/${roomId}/typing` : null,
+    {
+      refreshInterval: 2000, revalidateOnFocus: false, shouldRetryOnError: false,
+      // Removed from the room mid-session: the stream closes and reconnects fail, so
+      // the typing poll is where the client learns it is no longer a member.
+      onError: (e: unknown) => { if (e instanceof ApiError && (e.status === 403 || e.status === 404)) setForbidden(true) },
+    },
   )
   const typing = typingData?.typing ?? []
 
-  return { room, loading, tokenState, typing, reload, loadMore }
+  return { room, loading, forbidden, tokenState, typing, reload, loadMore }
 }

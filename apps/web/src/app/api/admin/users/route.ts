@@ -7,6 +7,7 @@ import { parseBodyOrError, CreateUserSchema } from '@/lib/validate'
 import { hash } from 'bcryptjs'
 import { logAudit } from '@/lib/audit'
 import { Prisma } from '@prisma/client'
+import { syncSystemRoomMembership } from '@/lib/seed-system-epic'
 
 // Fields safe to return — never include passwordHash, totpSecret, totpRecoveryCodes
 const SAFE_USER_SELECT = {
@@ -50,6 +51,7 @@ export async function POST(req: NextRequest) {
     }
     throw e
   }
+  if (user.role === 'admin') await syncSystemRoomMembership(user.id, true)
 
   await logAudit({
     userId: admin.id,

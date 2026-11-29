@@ -18,7 +18,8 @@ export async function getCallerId(req: NextRequest): Promise<string | null> {
 
 /**
  * Assert the caller owns the conversation. Returns 401/403 response on failure,
- * or the conversation on success. Admins bypass ownership check.
+ * or the conversation on success. No admin bypass: admins never read other
+ * users' chats (only legacy rows without an owner fall back to admin-only).
  */
 export async function assertConversationOwner(
   req: NextRequest,
@@ -47,12 +48,7 @@ export async function assertConversationOwner(
     return { conversation: convo }
   }
 
-  if (ownerId !== callerId) {
-    // Allow admins to access any conversation
-    try { await requireAdmin() } catch {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-    }
-  }
+  if (ownerId !== callerId) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   return { conversation: convo }
 }

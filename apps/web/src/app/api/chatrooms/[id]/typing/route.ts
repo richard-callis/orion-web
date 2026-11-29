@@ -8,22 +8,15 @@
  * messages and SSE stream) — previously any caller could observe activity in any room.
  */
 import { NextRequest, NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
-import { getRoomMember } from '@/lib/room-access'
+import { requireRoomMember } from '@/lib/room-access'
 import { getTyping } from '@/lib/typing-state'
 
 export async function GET(
   _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const session = await getServerSession(authOptions)
-  if (!session?.user?.id) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
   const { id } = await params
-  if (!(await getRoomMember(id, session.user.id))) {
-    return NextResponse.json({ error: 'Not a member of this room' }, { status: 403 })
-  }
+  const access = await requireRoomMember(id)
+  if (access instanceof NextResponse) return access
   return NextResponse.json({ typing: getTyping(id) })
 }

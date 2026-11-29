@@ -25,6 +25,7 @@
  */
 
 import { prisma } from './db'
+import type { Prisma } from '@prisma/client'
 
 interface SystemFeatureDef {
   title:       string
@@ -145,6 +146,37 @@ export async function ensureSystemEpic(): Promise<void> {
           create: { roomId: room.id, agentId: agent.id, role: 'member' },
         })
       }
+
+      // 5b. Active admins are real members of system rooms (rooms are members-only,
+      //     with no admin bypass), so they see Execution approvals, Security, etc.
+      await addActiveAdminsToRoom(room.id)
+    }
+
+    // 5c. Feature rooms with no human creator and no human member (created by the worker
+    //     or a gateway-token call) hold agents' task progress: mark them adminManaged, so
+    //     syncSystemRoomMembership keeps their admin members in line with roles, and add
+    //     the active admins. Rooms already marked are skipped (one backfill per room).
+    //     A creator that is neither a user nor an agent (e.g. a deleted agent) counts too,
+    //     as long as no human ever posted in the room.
+    const agentIds = (await prisma.agent.findMany({ select: { id: true } })).map(a => a.id)
+    const userIds = (await prisma.user.findMany({ select: { id: true } })).map(u => u.id)
+    const orphanRooms = await prisma.chatRoom.findMany({
+      where:  {
+        type: 'feature',
+        OR: [
+          { createdBy: 'system' },
+          { createdBy: { in: agentIds } },
+          { createdBy: { notIn: userIds }, messages: { none: { senderType: 'human' } } },
+        ],
+        members: { none: { userId: { not: null } } },
+      },
+      select: { id: true, metadata: true },
+    })
+    for (const r of orphanRooms) {
+      const meta = (r.metadata ?? {}) as Record<string, unknown>
+      if (meta.adminManaged === true) continue
+      await prisma.chatRoom.update({ where: { id: r.id }, data: { metadata: { ...meta, adminManaged: true } as Prisma.InputJsonValue } })
+      await addActiveAdminsToRoom(r.id)
     }
     // 6. Seed default ORION system service URLs (create-only — admin can override via UI)
     //    Uses internal Docker network hostnames so checks work from inside the container.
@@ -162,6 +194,51 @@ export async function ensureSystemEpic(): Promise<void> {
     }
   } catch (err) {
     console.error('[seed] Failed to seed system epic:', err instanceof Error ? err.message : err)
+  }
+}
+
+/**
+ * Make every active admin a member of a room with no human creator (system rooms,
+ * agent-created feature rooms), so those rooms are still readable by someone.
+ */
+export async function addActiveAdminsToRoom(roomId: string): Promise<void> {
+  const admins = await prisma.user.findMany({ where: { role: 'admin', active: true }, select: { id: true } })
+  for (const admin of admins) {
+    await prisma.chatRoomMember.upsert({
+      where:  { roomId_userId: { roomId, userId: admin.id } },
+      update: {},
+      create: { roomId, userId: admin.id, role: 'member' },
+    })
+  }
+}
+
+const SYSTEM_ROOM_KEYS = SYSTEM_FEATURES.map(f => f.settingKey)
+
+/**
+ * Keep a user's admin-granted room membership in line with their role: an active
+ * admin is a member of every system room and every adminManaged feature room (see
+ * step 5c); anyone else is removed from them. Call it wherever a user is created,
+ * promoted, demoted or deactivated.
+ */
+export async function syncSystemRoomMembership(userId: string, isActiveAdmin: boolean): Promise<void> {
+  const settings = await prisma.systemSetting.findMany({ where: { key: { in: SYSTEM_ROOM_KEYS } } })
+  const roomIds = settings.map(s => s.value).filter((v): v is string => typeof v === 'string')
+  // Agent-only feature rooms whose admin members follow the admin role (see step 5c).
+  const managed = await prisma.chatRoom.findMany({
+    where:  { metadata: { path: ['adminManaged'], equals: true } },
+    select: { id: true },
+  })
+  roomIds.push(...managed.map(r => r.id))
+  if (!isActiveAdmin) {
+    if (roomIds.length) await prisma.chatRoomMember.deleteMany({ where: { userId, roomId: { in: roomIds } } })
+    return
+  }
+  for (const roomId of roomIds) {
+    await prisma.chatRoomMember.upsert({
+      where:  { roomId_userId: { roomId, userId } },
+      update: {},
+      create: { roomId, userId, role: 'member' },
+    })
   }
 }
 
