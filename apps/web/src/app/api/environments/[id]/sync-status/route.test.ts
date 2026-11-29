@@ -31,6 +31,12 @@ describe('POST /api/environments/:id/sync-status', () => {
     expect(prisma.gitOpsPR.update).toHaveBeenCalledTimes(1)
   })
 
+  it('an empty application list clears the stored Argo CD state', async () => {
+    prisma.environment.findUnique.mockResolvedValue({ id: 'e1', metadata: { other: 1, argocd: { applications, reportedAt: 'x' } } })
+    expect((await post({ applications: [] })).status).toBe(200)
+    expect(prisma.environment.update.mock.calls[0][0].data.metadata).toEqual({ other: 1 })
+  })
+
   it('a refresh renews the stored state but never touches a PR', async () => {
     expect((await post({ applications, refresh: true })).status).toBe(200)
     const meta = prisma.environment.update.mock.calls[0][0].data.metadata

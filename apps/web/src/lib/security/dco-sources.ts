@@ -28,6 +28,8 @@ export const DCO_ENV_SOURCES: Readonly<Record<string, number>> = {
   longhorn_backups: 3 * 60_000,
   flows_cluster: 5 * 60_000,
   hubble: 5 * 60_000,
+  // Argo CD state reported by the gateway watcher (changes arrive within ~1 min, unchanged state is re-sent about every 4 min; stale after 10 min); row exists only while the environment has data.
+  argocd: 10 * 60_000,
 }
 
 /**

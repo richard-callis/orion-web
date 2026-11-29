@@ -61,6 +61,7 @@ const SOURCE_LABELS: Record<string, string> = {
   longhorn_backups: 'Longhorn Backups',
   flows_cluster: 'Cluster Flows',
   hubble: 'Hubble',
+  argocd: 'Argo CD',
 }
 
 /** Sources that have a settings form (DcoSourcesForm). */
