@@ -33,6 +33,7 @@ interface AlertEvent {
   title: string
   description: string | null
   rawEvent: Record<string, unknown> | null
+  assetId?: string | null
   acknowledged: boolean
   acknowledgedAt: string | null
   dedupKey: string | null
@@ -140,8 +141,8 @@ export default function AlertDetailPage() {
           )}
         </div>
 
-        {event.type.startsWith('dco.') && typeof event.rawEvent?.assetId === 'string' && (
-          <Link href={`/infrastructure/hosts/${encodeURIComponent(event.rawEvent.assetId)}`} aria-label={`Open host for ${event.title}`} className="inline-flex items-center gap-1.5 text-xs text-accent hover:underline mr-4">
+        {event.assetId && (
+          <Link href={`/infrastructure/hosts/${encodeURIComponent(event.assetId)}`} aria-label={`Open host for ${event.title}`} className="inline-flex items-center gap-1.5 text-xs text-accent hover:underline mr-4">
             <ExternalLink size={12} />
             Open host
           </Link>

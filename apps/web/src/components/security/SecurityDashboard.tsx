@@ -104,6 +104,10 @@ export default function SecurityDashboard() {
     debounce.current = setTimeout(() => { void mutate() }, 2000)
   })
 
+  useEffect(() => {
+    if (!loading && tab === 'sources' && window.location.hash === '#dco-sources') document.getElementById('dco-sources')?.scrollIntoView()
+  }, [loading, tab])
+
   if (loading) {
     return (
       <div className="flex items-center justify-center h-64">
