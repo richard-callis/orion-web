@@ -48,7 +48,7 @@ async function syncNode(envId: string, n: K8sSnapshot['nodes'][number], baseline
   if (ip && asset.primaryIp && !ips.includes(asset.primaryIp) && baselined) {
     await emit('dco.asset.ip_changed', 'k8s_inventory', 30, `Kubernetes node IP changed: ${asset.primaryIp} → ${ip}`, `dco.asset.ip_changed:${asset.id}:${ip}`, { assetId: asset.id, assetKey: asset.key, name: n.name, src_ip: ip, previousIp: asset.primaryIp }, now, envId)
   }
-  await prisma.asset.update({ where: { id: asset.id }, data: { lastSeen: now, ...(ip ? { primaryIp: ip } : {}) } })
+  await prisma.asset.update({ where: { id: asset.id }, data: { lastSeen: now, ...(ip && !(asset.primaryIp && ips.includes(asset.primaryIp)) ? { primaryIp: ip } : {}) } })
   return asset.id
 }
 
@@ -79,5 +79,7 @@ export async function syncK8s(envId: string, snap: K8sSnapshot, now = new Date()
   const nodeIds = new Map<string, string>()
   for (const n of snap.nodes) nodeIds.set(n.name, await syncNode(envId, n, baselined, now))
   await syncPods(envId, snap.pods, nodeIds, now)
+  // A node that left the snapshot keeps no open binding; `touch` reopens them if it comes back.
+  await prisma.assetAddress.updateMany({ where: { source: 'k8s', validTo: null, asset: { environmentId: envId, kind: 'k8s_node' }, assetId: { notIn: [...nodeIds.values()] } }, data: { validTo: now } })
   if (!baselined) await setConfigJson(baseKey, true)
 }

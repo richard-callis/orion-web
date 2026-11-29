@@ -2,6 +2,8 @@
  * DCO UniFi inventory sync (docs/design/dco-visibility.md §5.1, §11). Runs only when the
  * settings API enabled it and Vault holds the credentials; otherwise it returns before any
  * write. A 429/403 backs off (persisted, doubling) and is never retried early.
+ * Also the per-environment k8s inventory sync (§5.1-5.2): only environments in dco.k8s; a gateway
+ * 403/404 for dco_k8s_snapshot backs off (persisted, doubling); other failures retry next tick.
  */
 import { prisma } from '@/lib/db'
 import { readVaultSecret } from '@/lib/vault'
@@ -55,15 +57,19 @@ export async function runUnifiSync(): Promise<UnifiRun> {
 const TOOL_UNAVAILABLE = /not enabled by ORION tool policy|Unknown tool|not available on this gateway/
 
 /** One environment: same rules as UniFi. A tool the gateway refuses backs off (doubling, persisted); any other failure is recorded and retried next tick. */
-async function runK8sEnv(env: { id: string; gatewayUrl: string | null; gatewayToken: string | null }): Promise<UnifiRun> {
+async function runK8sEnv(env: { id: string; status: string; gatewayUrl: string | null; gatewayToken: string | null }): Promise<UnifiRun> {
   const boKey = `dco.k8s.backoff.${env.id}`, stKey = `dco.k8s.status.${env.id}`
   const bo = await getConfigJson<Backoff>(boKey)
   if (bo && Date.parse(bo.until) > Date.now()) return 'backoff'
   const prev = (await getConfigJson<UnifiStatus>(stKey)) ?? { lastOkAt: null, lastError: null, lastErrorAt: null }
   try {
+    if (env.status !== 'connected') throw new Error('environment is not connected')
     if (!env.gatewayUrl) throw new Error('environment has no gateway')
     const raw = await new GatewayClient(env.gatewayUrl, env.gatewayToken ?? '').executeTool('dco_k8s_snapshot', {})
-    await syncK8s(env.id, parseSnapshot(raw))
+    const snap = parseSnapshot(raw)
+    // A listing without nodes is broken, not an empty cluster: record it instead of refreshing the health row.
+    if (snap.nodes.length === 0) throw new Error('dco_k8s_snapshot returned no nodes')
+    await syncK8s(env.id, snap)
     if (bo) await setConfigJson(boKey, { until: new Date(0).toISOString(), failures: 0 })
     // update-only: a source disabled mid-run must not get its health row back
     await prisma.environmentSourceHealth.updateMany({ where: { environmentId: env.id, source: 'k8s_inventory' }, data: { lastSeenAt: new Date() } })
@@ -87,7 +93,7 @@ async function runK8sEnv(env: { id: string; gatewayUrl: string | null; gatewayTo
 export async function runK8sInventorySync(): Promise<UnifiRun> {
   const ids = (await getConfigJson<K8sSettings>('dco.k8s'))?.environmentIds ?? []
   if (ids.length === 0) return 'skipped'
-  const envs = await prisma.environment.findMany({ where: { id: { in: ids }, type: { in: ['cluster', 'localhost'] }, status: 'connected' }, select: { id: true, gatewayUrl: true, gatewayToken: true } })
+  const envs = await prisma.environment.findMany({ where: { id: { in: ids }, type: { in: ['cluster'] } }, select: { id: true, status: true, gatewayUrl: true, gatewayToken: true } })
   const out: UnifiRun[] = []
   for (const env of envs) out.push(await runK8sEnv(env))
   return out.includes('error') ? 'error' : out.includes('ok') ? 'ok' : 'skipped'

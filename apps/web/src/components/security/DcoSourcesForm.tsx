@@ -2,7 +2,7 @@
 
 /** DCO Sources form (design §8, §11): UniFi, VLANs and the k8s inventory toggle. Credentials go to Vault through the API and are never shown back. */
 import { useState } from 'react'
-import useSWR from 'swr'
+import useSWR, { useSWRConfig } from 'swr'
 import { Loader2, Save } from 'lucide-react'
 import type { Vlan } from '@/lib/security/dco-inventory'
 
@@ -21,8 +21,8 @@ export function parseVlans(text: string): Vlan[] | string {
   const out: Vlan[] = []
   for (const [i, line] of text.split('\n').map(l => l.trim()).entries()) {
     if (!line) continue
-    const [name, cidr, trust, allow] = line.split(/\s+/)
-    if (!name || !cidr || !['trusted', 'iot', 'guest'].includes(trust)) return `Line ${i + 1}: use "name cidr trusted|iot|guest [ip/bits:port,...]"`
+    const [name, cidr, trust, allow, ...extra] = line.split(/\s+/)
+    if (extra.length || !name || !cidr || !['trusted', 'iot', 'guest'].includes(trust)) return `Line ${i + 1}: use "name cidr trusted|iot|guest [ip/bits:port,...]"`
     out.push({ name, cidr, trust: trust as Vlan['trust'], allow: allow ? allow.split(',') : [] })
   }
   return out
@@ -31,15 +31,18 @@ export function parseVlans(text: string): Vlan[] | string {
 const vlanText = (v: Vlan[]) => v.map(x => [x.name, x.cidr, x.trust, (x.allow ?? []).join(',')].filter(Boolean).join(' ')).join('\n')
 const field = 'w-full px-3 py-1.5 text-xs bg-bg-surface border border-border-subtle rounded-md font-mono text-text-primary focus:outline-hidden focus:border-accent'
 
-function Health({ status, backoff }: { status: Status | null; backoff: Backoff | null }) {
-  if (backoff && Date.parse(backoff.until) > Date.now()) return <p role="alert" className="text-xs text-status-warning">Backing off until {new Date(backoff.until).toLocaleTimeString()}: {status?.lastError}</p>
-  if (status?.lastError) return <p role="alert" className="text-xs text-status-error">Last sync failed: {status.lastError}</p>
+const TOOL_HINT = /not enabled|Unknown tool|not available/
+function Health({ status, backoff, k8s }: { status: Status | null; backoff: Backoff | null; k8s?: boolean }) {
+  const hint = k8s && status?.lastError && TOOL_HINT.test(status.lastError) ? ' (enable the dco_k8s_snapshot tool for this environment or update its gateway)' : ''
+  if (backoff && Date.parse(backoff.until) > Date.now()) return <p role="alert" className="text-xs text-status-warning">Backing off until {new Date(backoff.until).toLocaleString()}{status?.lastError ? `: ${status.lastError}` : ''}{hint}</p>
+  if (status?.lastError) return <p role="alert" className="text-xs text-status-error">Last sync failed: {status.lastError}{hint}</p>
   return <p className="text-xs text-text-muted">{status?.lastOkAt ? `Last sync ${new Date(status.lastOkAt).toLocaleString()}` : 'No sync yet'}</p>
 }
 
 export default function DcoSourcesForm() {
   const { data, error, mutate } = useSWR<Data>('/api/monitoring/security/dco-sources', { revalidateOnFocus: false })
-  const [draft, setDraft] = useState<{ enabled?: boolean; host?: string; site?: string; username: string; password: string; verifyTls?: boolean; vlans?: string; envs?: string[] }>({ username: '', password: '' })
+  const { mutate: refresh } = useSWRConfig()
+  const [draft, setDraft] = useState<{ enabled?: boolean; host?: string; site?: string; username: string; password: string; caPem?: string; verifyTls?: boolean; vlans?: string; envs?: string[] }>({ username: '', password: '' })
   const [saving, setSaving] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
 
@@ -52,13 +55,18 @@ export default function DcoSourcesForm() {
   async function save() {
     const vlans = draft.vlans === undefined ? undefined : parseVlans(draft.vlans)
     if (typeof vlans === 'string') return setMsg({ ok: false, text: vlans })
-    const creds = draft.username || draft.password ? { username: draft.username, password: draft.password } : {}
+    if (!!draft.username !== !!draft.password) return setMsg({ ok: false, text: 'Enter both username and password' })
+    const creds = draft.username && draft.password ? { username: draft.username, password: draft.password } : {}
+    // Only what changed is sent: a k8s-only or VLAN-only save must not depend on Vault or the UniFi settings.
+    const unifiDirty = draft.enabled !== undefined || draft.host !== undefined || draft.site !== undefined || draft.verifyTls !== undefined || draft.caPem !== undefined || !!draft.username
+    const unifi = { enabled, host, site: site.trim() || 'default', verifyTls, ...(draft.caPem ? { caPem: draft.caPem } : {}), ...creds }
     setSaving(true); setMsg(null)
     try {
-      const res = await fetch('/api/monitoring/security/dco-sources', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ unifi: { enabled, host, site, verifyTls, ...creds }, ...(vlans ? { vlans } : {}), k8s: { environmentIds: envs } }) })
-      const body = await res.json().catch(() => ({})) as { error?: string }
+      const res = await fetch('/api/monitoring/security/dco-sources', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...(unifiDirty ? { unifi } : {}), ...(vlans ? { vlans } : {}), ...(draft.envs ? { k8s: { environmentIds: envs } } : {}) }) })
+      const body = await res.json().catch(() => ({})) as Data & { error?: string }
       if (!res.ok) return setMsg({ ok: false, text: body.error ?? `Save failed (${res.status})` })
-      setDraft({ username: '', password: '' }); await mutate(); setMsg({ ok: true, text: 'Saved' })
+      await mutate(body, { revalidate: false }); void refresh('/api/monitoring/security/sources')
+      setDraft({ username: '', password: '' }); setMsg({ ok: true, text: 'Saved' })
     } catch { setMsg({ ok: false, text: 'Save failed: network error' }) } finally { setSaving(false) }
   }
 
@@ -77,8 +85,10 @@ export default function DcoSourcesForm() {
           <input aria-label="UniFi password" type="password" autoComplete="new-password" placeholder={u.hasCredentials ? 'password (saved in Vault)' : 'password'} value={draft.password} onChange={e => setDraft({ ...draft, password: e.target.value })} className={field} />
         </div>
         <label className="flex items-center gap-2 text-xs text-text-muted"><input type="checkbox" checked={verifyTls} onChange={e => setDraft({ ...draft, verifyTls: e.target.checked })} className="accent-accent" /> Verify the controller's TLS certificate</label>
+        <p className="text-xs text-text-muted">Self-signed controller: paste its certificate instead of disabling verification.</p>
+        <textarea aria-label="Controller CA certificate (PEM)" rows={3} placeholder="Controller CA certificate (PEM), optional" value={draft.caPem ?? ''} onChange={e => setDraft({ ...draft, caPem: e.target.value })} className={field} />
         {u.vaultError && <p role="alert" className="text-xs text-status-error">Vault is unreachable: saved credentials cannot be checked.</p>}
-        {u.enabled && <Health status={data.status} backoff={data.backoff} />}
+        {u.enabled && (u.hasCredentials === false ? <p role="alert" className="text-xs text-status-warning">Credentials missing in Vault</p> : <Health status={data.status} backoff={data.backoff} />)}
       </section>
       <section className="space-y-2">
         <div className="text-sm font-medium text-text-primary">VLANs</div>
@@ -86,14 +96,14 @@ export default function DcoSourcesForm() {
       </section>
       <section className="space-y-2">
         <div className="text-sm font-medium text-text-primary">Kubernetes inventory</div>
-        {data.k8s.environments.length === 0 && <p className="text-xs text-text-muted">No cluster environment connected.</p>}
+        {data.k8s.environments.length === 0 && <p className="text-xs text-text-muted">No cluster environment yet.</p>}
         {data.k8s.environments.map(env => (
           <div key={env.id}>
             <label className="flex items-center gap-2 text-xs text-text-primary">
               <input type="checkbox" checked={envs.includes(env.id)} onChange={e => setDraft({ ...draft, envs: e.target.checked ? [...envs, env.id] : envs.filter(i => i !== env.id) })} className="accent-accent" /> {env.name}
               {!data.k8s.environmentIds.includes(env.id) && <span className="text-[10px] uppercase text-text-muted">not configured</span>}
             </label>
-            {data.k8s.environmentIds.includes(env.id) && <Health status={data.k8s.status[env.id] ?? null} backoff={data.k8s.backoff[env.id] ?? null} />}
+            {data.k8s.environmentIds.includes(env.id) && <Health k8s status={data.k8s.status[env.id] ?? null} backoff={data.k8s.backoff[env.id] ?? null} />}
           </div>
         ))}
       </section>

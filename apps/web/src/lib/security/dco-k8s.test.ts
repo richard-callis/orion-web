@@ -67,6 +67,31 @@ describe('k8s nodes', () => {
   })
 })
 
+describe('k8s node bindings', () => {
+  it('a primaryIp the UniFi sync set to the node\'s second InternalIP is kept by later k8s syncs, with no ip_changed', async () => {
+    const n = snap([node('n1', '10.0.0.11', '10.0.1.11')])
+    await syncK8s(ENV, n, at(0))
+    const nodeAsset = h.db.t.asset.find((a: any) => a.kind === 'k8s_node')
+    nodeAsset.primaryIp = '10.0.1.11' // what the UniFi sync writes when the node's client IP is its second NIC
+    for (const m of [1, 2]) await syncK8s(ENV, n, at(m))
+    expect(nodeAsset.primaryIp).toBe('10.0.1.11')
+    expect(events('dco.asset.ip_changed')).toEqual([])
+  })
+
+  it('a node that leaves the snapshot has its alias and IP bindings closed; it reopens when the node comes back', async () => {
+    await syncK8s(ENV, snap([node('n1', '10.0.0.11'), node('n2', '10.0.0.12')]), at(0))
+    await syncK8s(ENV, snap([node('n1', '10.0.0.11')]), at(1))
+    const openOf = (name: string) => h.db.t.assetAddress.filter((x: any) => !x.validTo && (x.value === name || x.value === `${ENV}/${name}`))
+    expect(openOf('10.0.0.12')).toEqual([])
+    expect(openOf('n2')).toEqual([])
+    expect(openOf('10.0.0.11')).toHaveLength(1)
+    expect(openOf('n1')).toHaveLength(1)
+    await syncK8s(ENV, snap([node('n1', '10.0.0.11'), node('n2', '10.0.0.12')]), at(2))
+    expect(openOf('10.0.0.12')).toHaveLength(1)
+    expect(h.db.t.asset).toHaveLength(2)
+  })
+})
+
 describe('k8s pods', () => {
   it('writes a WorkloadAddress per pod IP with owner and node asset; hostNetwork pods carry the node IP and the flag', async () => {
     await syncK8s(ENV, snap([node('n1', '10.0.0.11')], [pod('u1', 'web', ['10.244.0.5', 'fd00::5']), pod('u2', 'proxy', ['10.0.0.11'], { hostNetwork: true }), pod('u3', 'pending', [])]), at(0))

@@ -1,10 +1,10 @@
-/** DcoSourcesForm: not-configured and error states render, and the VLAN text parses to what the API validates. Server-rendered (no DOM env in this repo). */
+/** DcoSourcesForm: not-configured and error states render, and the VLAN text parses into the API shape (the API validates the CIDR and allow syntax). Server-rendered (no DOM env in this repo). */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 const h = vi.hoisted(() => ({ swr: {} as any }))
-vi.mock('swr', () => ({ default: () => h.swr }))
+vi.mock('swr', () => ({ default: () => h.swr, useSWRConfig: () => ({ mutate: vi.fn() }) }))
 
 import DcoSourcesForm, { parseVlans } from './DcoSourcesForm'
 
@@ -43,6 +43,22 @@ describe('DcoSourcesForm', () => {
     expect(html).not.toContain('not configured')
   })
 
+  it('UniFi enabled with no credentials in Vault says so; the CA field and the self-signed hint are shown', () => {
+    h.swr.data = data({ unifi: { enabled: true, host: 'h', site: 'default', verifyTls: true, hasCredentials: false } })
+    const html = render()
+    expect(html).toContain('Credentials missing in Vault')
+    expect(html).toContain('Controller CA certificate (PEM)')
+    expect(html).toContain('Self-signed controller')
+  })
+
+  it('a k8s tool error says how to fix it; a back-off without an error has no trailing colon', () => {
+    const until = new Date(Date.now() + 3_600_000).toISOString()
+    h.swr.data = data({ k8s: { environmentIds: ['e1'], environments: [{ id: 'e1', name: 'prod' }], status: { e1: { lastOkAt: null, lastError: 'Unknown tool: dco_k8s_snapshot', lastErrorAt: 'x' } }, backoff: { e1: null } } })
+    expect(render()).toContain('enable the dco_k8s_snapshot tool for this environment or update its gateway')
+    h.swr.data = data({ k8s: { environmentIds: ['e1'], environments: [{ id: 'e1', name: 'prod' }], status: { e1: null }, backoff: { e1: { until, failures: 1 } } } })
+    expect(render()).not.toMatch(/Backing off until [^<]*: /)
+  })
+
   it('Vault unreachable is shown as an error', () => {
     h.swr.data = data({ unifi: { enabled: true, host: 'h', site: 'default', verifyTls: true, hasCredentials: null, vaultError: true } })
     expect(render()).toContain('Vault is unreachable')
@@ -59,5 +75,6 @@ describe('parseVlans', () => {
   it('names the first bad line', () => {
     expect(parseVlans('lan 10.0.0.0/24 trusted\niot 10.0.20.0/24 weird')).toMatch(/^Line 2:/)
     expect(parseVlans('onlyname')).toMatch(/^Line 1:/)
+    expect(parseVlans('lan 10.0.0.0/24 trusted 10.0.0.5/32:443 extra')).toMatch(/^Line 1:/)
   })
 })

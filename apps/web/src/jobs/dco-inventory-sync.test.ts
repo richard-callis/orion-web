@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const h = vi.hoisted(() => ({
   cfg: new Map<string, string>(), vault: null as Record<string, string> | null, vaultFails: false, writes: [] as string[],
-  fetch: vi.fn(), sync: vi.fn(async () => {}), k8sSync: vi.fn(async () => {}), exec: vi.fn(), envs: [] as any[]
+  fetch: vi.fn(), sync: vi.fn(async () => {}), k8sSync: vi.fn(async () => {}), exec: vi.fn(), envs: [] as any[], envWhere: null as any
 }))
 
 vi.mock('@/lib/db', () => ({
@@ -13,7 +13,7 @@ vi.mock('@/lib/db', () => ({
       create: vi.fn(async ({ data }: any) => { h.writes.push(`config:${data.key}`); h.cfg.set(data.key, data.value) }),
     },
     sourceHealth: { updateMany: vi.fn(async () => { h.writes.push('health') }) },
-    environment: { findMany: vi.fn(async () => h.envs) },
+    environment: { findMany: vi.fn(async ({ where }: any) => { h.envWhere = where; return h.envs }) },
     environmentSourceHealth: { updateMany: vi.fn(async () => { h.writes.push('envhealth') }) },
   },
 }))
@@ -29,7 +29,7 @@ import { UnifiBackoffError } from '@/lib/security/dco-unifi'
 const on = { enabled: true, host: '10.0.0.1', site: 'default', verifyTls: false }
 
 beforeEach(() => {
-  h.cfg = new Map(); h.vault = { username: 'viewer', password: 'pw' }; h.vaultFails = false; h.writes = []; h.fetch.mockReset(); h.sync.mockClear(); h.k8sSync.mockClear(); h.exec.mockReset(); h.envs = [{ id: 'e1', gatewayUrl: 'http://gw', gatewayToken: 't' }]
+  h.cfg = new Map(); h.vault = { username: 'viewer', password: 'pw' }; h.vaultFails = false; h.writes = []; h.fetch.mockReset(); h.sync.mockClear(); h.k8sSync.mockClear(); h.exec.mockReset(); h.envs = [{ id: 'e1', status: 'connected', gatewayUrl: 'http://gw', gatewayToken: 't' }]; h.envWhere = null
 })
 
 describe('runUnifiSync', () => {
@@ -146,7 +146,39 @@ describe('runK8sInventorySync', () => {
     expect(h.writes).not.toContain('envhealth')
   })
 
-  it('any other failure (timeout, bad shape) is recorded without a back-off and the health row is not refreshed', async () => {
+  it('a timeout is recorded without a back-off and the health row is not refreshed', async () => {
+    enable(); h.exec.mockRejectedValue(new Error('This operation was aborted'))
+    expect(await runK8sInventorySync()).toBe('error')
+    expect(h.cfg.has('dco.k8s.backoff.e1')).toBe(false)
+    expect(JSON.parse(h.cfg.get('dco.k8s.status.e1')!).lastError).toMatch(/aborted/)
+    expect(h.writes).not.toContain('envhealth')
+  })
+
+  it('only the enabled cluster environments are queried, whatever their connection status', async () => {
+    enable(); h.exec.mockResolvedValue(snapshot)
+    await runK8sInventorySync()
+    expect(h.envWhere).toEqual({ id: { in: ['e1'] }, type: { in: ['cluster'] } })
+  })
+
+  it('a disconnected environment is an error with a visible reason, no back-off, no gateway call', async () => {
+    enable(); h.envs = [{ id: 'e1', status: 'disconnected', gatewayUrl: 'http://gw', gatewayToken: 't' }]
+    expect(await runK8sInventorySync()).toBe('error')
+    expect(JSON.parse(h.cfg.get('dco.k8s.status.e1')!).lastError).toBe('environment is not connected')
+    expect(h.cfg.has('dco.k8s.backoff.e1')).toBe(false)
+    expect(h.exec).not.toHaveBeenCalled()
+    expect(h.writes).not.toContain('envhealth')
+  })
+
+  it('a snapshot without nodes is an error: nothing synced, the health row is not refreshed', async () => {
+    enable(); h.exec.mockResolvedValue('{"nodes":[],"pods":[]}')
+    expect(await runK8sInventorySync()).toBe('error')
+    expect(JSON.parse(h.cfg.get('dco.k8s.status.e1')!).lastError).toMatch(/no nodes/)
+    expect(h.cfg.has('dco.k8s.backoff.e1')).toBe(false)
+    expect(h.k8sSync).not.toHaveBeenCalled()
+    expect(h.writes).not.toContain('envhealth')
+  })
+
+  it('any other failure (bad shape) is recorded without a back-off and the health row is not refreshed', async () => {
     enable(); h.exec.mockResolvedValue('{"nodes":1}')
     expect(await runK8sInventorySync()).toBe('error')
     expect(h.cfg.has('dco.k8s.backoff.e1')).toBe(false)
@@ -156,7 +188,7 @@ describe('runK8sInventorySync', () => {
   })
 
   it('an environment without a gateway is an error, not a crash', async () => {
-    enable(); h.envs = [{ id: 'e1', gatewayUrl: null, gatewayToken: null }]
+    enable(); h.envs = [{ id: 'e1', status: 'connected', gatewayUrl: null, gatewayToken: null }]
     expect(await runK8sInventorySync()).toBe('error')
     expect(h.exec).not.toHaveBeenCalled()
   })

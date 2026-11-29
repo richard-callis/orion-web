@@ -1,7 +1,7 @@
 /** Sources form API: credentials go to Vault only, saving creates the health row, disabling deletes it. */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-const h = vi.hoisted(() => ({ cfg: new Map<string, string>(), vault: null as Record<string, string> | null, vaultWrites: [] as any[], health: [] as any[], fail: false, readFails: false, envHealth: [] as any[], envs: [{ id: 'e1', name: 'prod', type: 'cluster' }, { id: 'e2', name: 'lab', type: 'localhost' }] }))
+const h = vi.hoisted(() => ({ cfg: new Map<string, string>(), vault: null as Record<string, string> | null, vaultWrites: [] as any[], health: [] as any[], fail: false, readFails: false, envHealth: [] as any[], envs: [{ id: 'e1', name: 'prod', type: 'cluster' }, { id: 'e2', name: 'lab', type: 'cluster' }, { id: 'e3', name: 'local', type: 'localhost' }] }))
 
 vi.mock('@/lib/auth', () => ({ requireAdmin: vi.fn(async () => ({})) }))
 vi.mock('@/lib/db', () => ({
@@ -12,8 +12,7 @@ vi.mock('@/lib/db', () => ({
       create: vi.fn(async ({ data }: any) => { h.cfg.set(data.key, data.value) }),
     },
     environment: {
-      findMany: vi.fn(async () => h.envs.map(({ id, name }) => ({ id, name }))),
-      count: vi.fn(async ({ where }: any) => h.envs.filter(e => where.id.in.includes(e.id) && where.type.in.includes(e.type)).length),
+      findMany: vi.fn(async ({ where }: any) => h.envs.filter(e => (!where?.id || where.id.in.includes(e.id)) && where.type.in.includes(e.type)).map(({ id, name }) => ({ id, name }))),
     },
     environmentSourceHealth: {
       upsert: vi.fn(async ({ where, create }: any) => { const k = where.environmentId_source; if (!h.envHealth.some(r => r.environmentId === k.environmentId)) h.envHealth.push({ ...create }) }),
@@ -61,6 +60,12 @@ describe('PUT /dco-sources', () => {
     expect((await put({ unifi: { enabled: true, host: '10.0.0.1' } })).status).toBe(400)
     expect((await put({ unifi: { ...unifi, host: 'x/../y' } })).status).toBe(400)
     expect((await put({ unifi: { host: '10.0.0.1', username: 'only-user' } })).status).toBe(400)
+    expect(h.health).toEqual([])
+  })
+
+  it('a blank username or password is a 400 and writes nothing to Vault', async () => {
+    for (const creds of [{ username: 'viewer', password: '' }, { username: '  ', password: 'pw' }, { username: '', password: '' }]) expect((await put({ unifi: { ...unifi, ...creds } })).status).toBe(400)
+    expect(h.vaultWrites).toEqual([])
     expect(h.health).toEqual([])
   })
 
@@ -175,10 +180,31 @@ describe('k8s inventory toggle', () => {
     expect(JSON.parse(h.cfg.get('dco.k8s')!)).toEqual({ environmentIds: [] })
   })
 
-  it('rejects a malformed list or an unknown environment and changes nothing', async () => {
-    for (const k8s of [{ environmentIds: 'e1' }, { environmentIds: [1] }, { environmentIds: ['nope'] }, 'x']) expect((await put({ k8s })).status).toBe(400)
+  it('rejects a malformed list and changes nothing', async () => {
+    for (const k8s of [{ environmentIds: 'e1' }, { environmentIds: [1] }, 'x']) expect((await put({ k8s })).status).toBe(400)
     expect(h.cfg.size).toBe(0)
     expect(h.envHealth).toEqual([])
+  })
+
+  it('a stale id (environment deleted) is hidden by GET and dropped by PUT instead of failing every save', async () => {
+    h.cfg.set('dco.k8s', JSON.stringify({ environmentIds: ['e1', 'gone'] }))
+    expect((await (await GET()).json()).k8s.environmentIds).toEqual(['e1'])
+    const res = await put({ k8s: { environmentIds: ['e1', 'gone', 'e3'] } }) // e3 is a localhost environment: not a k8s source
+    expect(res.status).toBe(200)
+    expect(JSON.parse(h.cfg.get('dco.k8s')!)).toEqual({ environmentIds: ['e1'] })
+    expect((await put({ vlans: [{ name: 'iot', cidr: '10.0.20.0/24', trust: 'iot' }] })).status).toBe(200)
+  })
+
+  it('a k8s-only save succeeds with Vault down, since it never touches Vault', async () => {
+    h.readFails = true; h.fail = true
+    expect((await put({ k8s: { environmentIds: ['e1'] } })).status).toBe(200)
+    expect(h.vaultWrites).toEqual([])
+  })
+
+  it('re-enabling an environment clears its old error status', async () => {
+    h.cfg.set('dco.k8s.status.e1', JSON.stringify({ lastOkAt: null, lastError: 'Unknown tool', lastErrorAt: 'y' }))
+    await put({ k8s: { environmentIds: ['e1'] } })
+    expect(JSON.parse(h.cfg.get('dco.k8s.status.e1')!)).toEqual({ lastOkAt: null, lastError: null, lastErrorAt: null })
   })
 
   it('shows the last k8s status and back-off per environment', async () => {

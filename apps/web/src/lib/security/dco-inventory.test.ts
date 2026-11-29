@@ -292,9 +292,11 @@ describe('random-MAC exemptions and title hygiene (known gaps from #30)', () => 
 
   it('a random MAC that is a UniFi-adopted device (or one of its NICs) is not flagged', async () => {
     await baseline(undefined, iot)
-    await later([], { devices: [{ mac: R, ip: '10.0.20.2', name: 'ap', ethernet_table: [{ mac: 'de:bb:cc:00:00:0a' }] }] })
+    await later([{ mac: 'de:bb:cc:00:00:0a', ip: '10.0.20.3' }], { devices: [{ mac: R, ip: '10.0.20.2', name: 'ap', ethernet_table: [{ mac: 'de:bb:cc:00:00:0a' }] }] })
     expect(find(R).macRandomised).toBe(false)
-    expect(find('de:bb:cc:00:00:0a') ?? { macRandomised: false }).toMatchObject({ macRandomised: false })
+    // The NIC's client is the device itself: it cannot become a flagged asset of its own.
+    expect(assets().filter((a: any) => a.macRandomised).map((a: any) => a.key)).toEqual([`mac:${C}`]) // only the unrelated baseline client (its MAC has the bit set too)
+    expect(events('dco.asset.new').filter((e: any) => e.severity === 20)).toEqual([])
   })
 
   it('a random MAC on the IP of a live pod or a k8s node is not flagged and emits sev 50; a flag set earlier is cleared', async () => {

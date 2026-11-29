@@ -23,7 +23,8 @@ const validIp = (v: unknown) => typeof v === 'string' && /^\d{1,3}(\.\d{1,3}){3}
 const validHost = (h: string) => HOST.test(h) && Number(h.split(':')[1] ?? 0) <= 65535
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
-const K8S_ENV_TYPES = ['cluster', 'localhost']
+// Same set as the Source Health route and the sync job: a localhost environment is never seeded with dco_k8s_snapshot.
+const K8S_ENV_TYPES = ['cluster']
 
 export async function GET() {
   try { await requireAdmin() } catch { return NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
@@ -33,7 +34,8 @@ export async function GET() {
   try { const creds = await readVaultSecret(UNIFI_VAULT_PATH); hasCredentials = !!(creds?.username && creds.password) } catch { vaultError = true }
   const envs = await prisma.environment.findMany({ where: { type: { in: K8S_ENV_TYPES } }, select: { id: true, name: true }, orderBy: { name: 'asc' } })
   const k8s = {
-    environmentIds: (await getConfigJson<K8sSettings>('dco.k8s'))?.environmentIds ?? [], environments: envs,
+    // Environments deleted since the toggle was saved leave a stale id in the config: never shown, never sent back.
+    environmentIds: ((await getConfigJson<K8sSettings>('dco.k8s'))?.environmentIds ?? []).filter(id => envs.some(e => e.id === id)), environments: envs,
     status: Object.fromEntries(await Promise.all(envs.map(async e => [e.id, await getConfigJson<UnifiStatus>(`dco.k8s.status.${e.id}`)]))),
     backoff: Object.fromEntries(await Promise.all(envs.map(async e => [e.id, await getConfigJson<Backoff>(`dco.k8s.backoff.${e.id}`)]))),
   }
@@ -64,9 +66,8 @@ export async function PUT(request: Request) {
   if (body.k8s !== undefined) {
     const ids = isObj(body.k8s) ? body.k8s.environmentIds : undefined
     if (!(Array.isArray(ids) && ids.every(i => typeof i === 'string'))) return bad('k8s.environmentIds must be a list of environment ids')
-    k8sIds = [...new Set(ids as string[])]
-    const found = await prisma.environment.count({ where: { id: { in: k8sIds }, type: { in: K8S_ENV_TYPES } } })
-    if (found !== k8sIds.length) return bad('k8s.environmentIds must name cluster environments')
+    // Ids of environments that no longer exist (or are not clusters) are dropped, so a stale id cannot block every save.
+    k8sIds = (await prisma.environment.findMany({ where: { id: { in: [...new Set(ids as string[])] }, type: { in: K8S_ENV_TYPES } }, select: { id: true } })).map(e => e.id)
   }
 
   let next: UnifiSettings | undefined
@@ -85,6 +86,7 @@ export async function PUT(request: Request) {
     if (next.host && !validHost(next.host)) return bad('Invalid host')
     if (!SITE.test(next.site)) return bad('Invalid site')
     if ((username === undefined) !== (password === undefined)) return bad('Send username and password together')
+    if (username !== undefined && (!(username as string).trim() || !(password as string))) return bad('username and password must not be empty')
     if (username !== undefined && password !== undefined) creds = { username: username as string, password: password as string }
   }
 
@@ -113,6 +115,7 @@ export async function PUT(request: Request) {
     for (const id of k8sIds.filter(i => !was.includes(i))) {
       // A newly enabled environment starts without back-off; as for UniFi, only creation sets lastSeenAt.
       await setConfigJson(`dco.k8s.backoff.${id}`, { until: new Date(0).toISOString(), failures: 0 })
+      await setConfigJson(`dco.k8s.status.${id}`, { lastOkAt: null, lastError: null, lastErrorAt: null })
       await prisma.environmentSourceHealth.upsert({ where: { environmentId_source: { environmentId: id, source: 'k8s_inventory' } }, update: {}, create: { environmentId: id, source: 'k8s_inventory', lastSeenAt: new Date(), staleAfterMs: DCO_ENV_SOURCES.k8s_inventory } })
     }
     await prisma.environmentSourceHealth.deleteMany({ where: { source: 'k8s_inventory', environmentId: { notIn: k8sIds } } })
