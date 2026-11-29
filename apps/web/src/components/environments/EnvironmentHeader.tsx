@@ -50,7 +50,7 @@ export function EnvironmentHeader({ env, onBootstrap, onDeploy, onEdit }: {
       </div>
       <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium ${STATUS_BADGE[env.status] ?? 'bg-bg-raised text-text-muted'}`}>
         <span className={`w-1.5 h-1.5 rounded-full ${STATUS_DOT[env.status] ?? 'bg-text-muted'}`} aria-hidden />
-        {env.status}
+        {env.status === 'error' && env.outageReason ? `error: ${env.outageReason}` : env.status}
       </span>
       {env.gatewayVersion && (
         <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-sm text-xs font-mono bg-bg-raised text-text-muted border border-border-subtle" title="Gateway version">

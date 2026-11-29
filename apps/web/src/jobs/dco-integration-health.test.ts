@@ -243,6 +243,13 @@ describe('ExternalSecret / ClusterSecretStore sync health', () => {
     expect(events().find(x => x.source === 'eso_sync')!.title).toBe('ExternalSecret check stopped: ExternalSecrets not installed')
   })
 
+  it("kubectl's 'no matches for kind' also means ExternalSecrets are not installed", async () => {
+    net.tools = () => json({ error: 'error: no matches for kind "ExternalSecret" in version "external-secrets.io/v1beta1"' }, 500)
+    await tick(0)
+    expect(h.health.has('e:env1:eso_sync')).toBe(false)
+    expect(events().find(x => x.source === 'eso_sync')).toBeUndefined()
+  })
+
   it('a cluster without ExternalSecrets has no health row', async () => {
     net.tools = () => json({ error: "the server doesn't have a resource type \"externalsecrets\"" }, 500)
     await tick(0)

@@ -6,6 +6,7 @@ import { Loader2, Shield, Wifi, WifiOff, AlertTriangle } from 'lucide-react'
 
 interface SourceHealth {
   source: string
+  label?: string | null // readable name from the sources route (catalog), when it has one
   lastSeenAt: string | null
   lastWatermark: string | null
   staleAfterMs: number
@@ -65,6 +66,8 @@ const SOURCE_LABELS: Record<string, string> = {
 /** Sources that have a settings form (DcoSourcesForm). */
 const CONFIGURABLE = new Set(['unifi', 'k8s_inventory'])
 
+const labelOf = (s: SourceHealth) => s.label || SOURCE_LABELS[s.source] || s.source
+
 // Global sources first, then per-environment sources grouped under the environment name.
 function groupSources(sources: SourceHealth[]) {
   const groups = new Map<string, { key: string; title: string | null; items: SourceHealth[] }>()
@@ -75,7 +78,7 @@ function groupSources(sources: SourceHealth[]) {
     g.items.push(s)
     groups.set(key, g)
   }
-  const label = (s: SourceHealth) => SOURCE_LABELS[s.source] || s.source
+  const label = labelOf
   for (const g of groups.values()) g.items.sort((a, b) => label(a).localeCompare(label(b)))
   return [...groups.values()].sort((a, b) =>
     Number(a.key !== 'global') - Number(b.key !== 'global') || (a.title ?? '').localeCompare(b.title ?? ''))
@@ -153,7 +156,7 @@ export default function SourceHealthPanel() {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {group.items.map(source => {
             const Icon = SOURCE_ICONS[source.source] || Shield
-            const label = SOURCE_LABELS[source.source] || source.source
+            const label = labelOf(source)
             const lastSeen = relativeTime(source.lastSeenAt)
             const notConfigured = source.status === 'not_configured'
             const statusColor = notConfigured ? 'text-text-muted' : source.status === 'healthy' ? 'text-status-healthy' :

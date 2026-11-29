@@ -7,6 +7,7 @@ import { encrypt, decrypt } from '@/lib/encryption'
 import { timingSafeEqual } from 'crypto'
 import { toEnvironmentDTO, isUnchangedSecret, mergeEnvironmentMetadata } from '@/lib/environment-dto'
 import { revokeEnvironmentGitCredential } from '@/lib/environment-git-credentials'
+import { withOutageReasons } from '@/lib/security/dco-integrations'
 
 /**
  * Map an assertCanModify rejection to the right HTTP status.
@@ -72,7 +73,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     },
   })
   if (!env) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  return NextResponse.json(toEnvironmentDTO(env))
+  return NextResponse.json((await withOutageReasons([toEnvironmentDTO(env)]))[0])
 }
 
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -207,7 +208,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       })
     }
 
-    return NextResponse.json(toEnvironmentDTO(env))
+    return NextResponse.json((await withOutageReasons([toEnvironmentDTO(env)]))[0])
   }
 }
 
