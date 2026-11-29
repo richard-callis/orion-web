@@ -243,6 +243,16 @@ describe('syncBackups: edge cases', () => {
     expect(h.db.t.backupJob).toHaveLength(before)
   })
 
+  it('a disabled environment\'s entries leave the run when the remaining environment has no active backup', async () => {
+    const { run } = await nas()
+    for (const [m, p] of [[0, 0], [60, 1], [120, 2]]) await syncBackups('env2', lh([bk('slow', 'InProgress', p)]), at(m))
+    expect(run.detail.backupsEtaAt).not.toBeNull()
+    await setConfigJson('dco.k8s', { environmentIds: ['env'] }) // env2 disabled
+    await syncBackups('env', lh([bk('b1', 'Completed', 100)]), at(121))
+    expect(run.detail.backups).toEqual({})
+    expect(run.detail.backupsEtaAt).toBeNull()
+  })
+
   it('an Error present at the baseline stays history after the rows are deleted and the baseline reset', async () => {
     await syncBackups('env', lh([bk('old', 'Error', 0)]), at(0))
     await syncBackups('env', lh([bk('old', 'Error', 0)]), at(1))

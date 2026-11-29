@@ -169,7 +169,8 @@ async function linkWindow(run: WindowRun, active: Array<{ name: string; etaAt: D
   // Only environments still enabled count: a disabled one's entry would keep a stale ETA on the run until it closes.
   const enabled = new Set((await getConfigJson<K8sSettings>('dco.k8s'))?.environmentIds ?? [])
   const at = (m: unknown) => (m && typeof m === 'object' && !Array.isArray(m) ? Object.fromEntries(Object.entries(m as Record<string, unknown>).filter(([k]) => enabled.has(k))) : {})
-  if (!active.length && !(envId in at(prev.backups))) return
+  const stale = Object.keys(prev.backups && typeof prev.backups === 'object' && !Array.isArray(prev.backups) ? prev.backups as object : {}).some(k => !enabled.has(k))
+  if (!active.length && !(envId in at(prev.backups)) && !stale) return
   const known = [...active.flatMap(j => j.etaAt ?? []), ...runs.flatMap(r => r.endsAt ?? [])]
   const lastEta = known.length ? new Date(Math.max(...known.map(d => d.getTime()))) : null
   const set = (m: unknown, v: unknown) => { const o = { ...at(m) }; if (active.length) o[envId] = v; else delete o[envId]; return o }
