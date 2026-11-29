@@ -568,6 +568,7 @@ $COMPOSE up -d --force-recreate --no-deps vector 2>/dev/null || echo "NOTE: Vect
 # /etc/orion/heartbeat.env is created once (edit it to change the channel); it takes NTFY_URL / NTFY_TOPIC from .env when set.
 if [[ "$(id -u)" == "0" && -d /run/systemd/system ]]; then
   install -m 755 "$DEPLOY_DIR/dco/orion-heartbeat.sh" /usr/local/bin/orion-heartbeat
+  install -m 755 "$DEPLOY_DIR/dco/notify-discord.sh" /usr/local/bin/orion-notify-discord
   install -m 644 "$DEPLOY_DIR/dco/orion-heartbeat.service" "$DEPLOY_DIR/dco/orion-heartbeat.timer" /etc/systemd/system/
   if [[ ! -f /etc/orion/heartbeat.env ]]; then
     install -d -m 755 /etc/orion
@@ -577,7 +578,15 @@ if [[ "$(id -u)" == "0" && -d /run/systemd/system ]]; then
         true; } > /etc/orion/heartbeat.env )
   fi
   chmod 600 /etc/orion/heartbeat.env # also fixes a file an earlier run created world-readable
+  # Discord: the owner writes the webhook URL to /etc/orion/discord-heartbeat (root-only); once it exists, NOTIFY_CMD is wired (never over one the owner set).
+  [[ -f /etc/orion/discord-heartbeat ]] && { chown root:root /etc/orion/discord-heartbeat; chmod 600 /etc/orion/discord-heartbeat; } # the script refuses any other mode or owner
+  if [[ -f /etc/orion/discord-heartbeat ]] && ! grep -q '^NOTIFY_CMD=' /etc/orion/heartbeat.env; then
+    printf '\nNOTIFY_CMD=/usr/local/bin/orion-notify-discord\n' >> /etc/orion/heartbeat.env
+  elif [[ -f /etc/orion/discord-heartbeat ]] && ! grep -q '^NOTIFY_CMD=.*orion-notify-discord' /etc/orion/heartbeat.env; then
+    echo 'NOTE: /etc/orion/discord-heartbeat exists but NOTIFY_CMD names another command; Discord heartbeat not wired.'
+  fi
   grep -q '^NTFY_URL=.' /etc/orion/heartbeat.env && ch=' and ntfy' || ch=''
+  [[ -f /etc/orion/discord-heartbeat ]] && grep -q '^NOTIFY_CMD=.*orion-notify-discord' /etc/orion/heartbeat.env && ch="$ch and Discord"
   systemctl daemon-reload && systemctl enable --now orion-heartbeat.timer >/dev/null 2>&1 \
     && echo "Host heartbeat timer enabled (alerts go to the journal${ch}; see deploy/dco/README.md)." \
     || echo "NOTE: could not enable orion-heartbeat.timer (see deploy/dco/README.md)."
