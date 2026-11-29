@@ -91,6 +91,19 @@ describe('Argo CD alert states', () => {
     expect(events()[0]).toMatchObject({ title: 'Argo CD application degraded (removed)', rawEvent: { removed: true } })
   })
 
+  it('when the last app leaves (empty report), its open alert is retitled as removed and its timers are cleared', async () => {
+    for (let m = 0; m <= 5; m++) await tick(m, [app({ healthStatus: 'Degraded' })])
+    expect(await tick(6, [])).toBe('ok')
+    expect(events()).toHaveLength(1)
+    expect(events()[0]).toMatchObject({ title: 'Argo CD application degraded (removed)', rawEvent: { removed: true } })
+    expect(await tick(7, [])).toBe('skipped') // nothing left to resolve
+    await tick(8, [app({ healthStatus: 'Degraded' })])
+    await tick(12, [app({ healthStatus: 'Degraded' })])
+    expect(events()).toHaveLength(1) // a returning app starts a new grace, not the old `since`
+    await tick(13, [app({ healthStatus: 'Degraded' })])
+    expect(events()).toHaveLength(2)
+  })
+
   it('stale data (the watcher stopped reporting) judges nothing and keeps the timers; no data is skipped', async () => {
     await tick(0, [app({ healthStatus: 'Degraded' })])
     expect(await tick(30, [app({ healthStatus: 'Degraded' })], 0)).toBe('stale')

@@ -70,12 +70,11 @@ export async function evaluateArgoCD(env: { id: string; metadata: unknown }, now
   const meta = ((env.metadata ?? {}) as { argocd?: ArgoMeta }).argocd
   const apps = Array.isArray(meta?.applications) ? meta.applications.filter(a => a && typeof a.name === 'string') : []
   const reportedAt = meta?.reportedAt ? Date.parse(meta.reportedAt) : NaN
-  if (!apps.length || Number.isNaN(reportedAt)) return 'skipped'
-  if (now.getTime() - reportedAt > ARGOCD_STALE_MS) return 'stale'
-
   // dco.* keys: the generic Security settings page neither lists nor rewrites them.
   const stateKey = `dco.argocd.alerts.${env.id}`
   const prev = (await getConfigJson<State>(stateKey)) ?? {}
+  if (Number.isNaN(reportedAt) || (!apps.length && !Object.keys(prev).length)) return 'skipped'
+  if (now.getTime() - reportedAt > ARGOCD_STALE_MS) return 'stale'
   const grace = Object.fromEntries(Object.entries(CONDITIONS).map(([k, v]) => [k, v.graceMin])) as Record<Cond, number>
   for (const [k, v] of Object.entries((await getConfigJson<Record<string, unknown>>('dco.argocd.graceMin')) ?? {})) if (k in CONDITIONS && typeof v === 'number' && Number.isFinite(v) && v >= 0) grace[k as Cond] = v
   const byName = new Map(apps.map(a => [a.name, a]))

@@ -37,6 +37,16 @@ describe('Argo CD watch job', () => {
     expect(h.db.t.securityEvent).toEqual([]) // stale data judges no app
   })
 
+  it('an empty report still resolves open alerts, and the source returns to not configured', async () => {
+    const degraded = [{ name: 'web', syncStatus: 'Synced', healthStatus: 'Degraded' }]
+    for (let m = 0; m <= 5; m++) { const t = new Date(NOW.getTime() + m * 60_000); h.envs = [{ id: 'e1', type: 'cluster', metadata: meta(t, degraded) }]; await runArgoCDWatch(t) }
+    const t = new Date(NOW.getTime() + 6 * 60_000)
+    h.envs = [{ id: 'e1', type: 'cluster', metadata: meta(t, []) }]
+    expect(await runArgoCDWatch(t)).toBe(0)
+    expect(h.health).toEqual([])
+    expect(h.db.t.securityEvent).toEqual([expect.objectContaining({ title: 'Argo CD application degraded (removed)' })])
+  })
+
   it('ignores Docker/localhost environments: their containers are not Argo CD apps', async () => {
     h.envs = [{ id: 'd1', type: 'docker', metadata: meta(new Date(NOW.getTime() - 60_000), [{ name: 'db', syncStatus: 'OutOfSync', healthStatus: 'Degraded' }]) }]
     for (let m = 0; m < 10; m++) await runArgoCDWatch(new Date(NOW.getTime() + m * 60_000))
