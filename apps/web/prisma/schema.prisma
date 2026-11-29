@@ -2286,7 +2286,8 @@ model DiscordIdentity {
   linkedAt      DateTime @default(now())
 }
 
-// A channel Orion manages. Every bot channel action must match a row (§4.2). Never deleted, only archived.
+// A channel Orion manages. Every bot channel action must match a row (§4.4, §10). Never deleted, only archived (§4.2).
+// Archive releases purposeKey (D8 rewrites it to 'archived:<id>') so the purpose can be recreated.
 model DiscordChannel {
   id                String    @id @default(uuid())
   discordChannelId  String    @unique
@@ -2317,6 +2318,7 @@ model DiscordChannelAccess {
 
 // Event type + severity -> channel, with the ping policy (§4.3, §4.6). Severities are band names
 // resolved through `alerting.severityBands`; pingRole is a role key or guild role id, null = no mention.
+// Routes are evaluated in ascending `position` (§4.3).
 model DiscordRoute {
   id              String         @id @default(uuid())
   eventType       String // glob
@@ -2326,6 +2328,7 @@ model DiscordRoute {
   channel         DiscordChannel @relation(fields: [channelId], references: [id], onDelete: Cascade)
   pingMinSeverity String?
   pingRole        String?
+  position        Int            @default(0)
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
 
@@ -2334,7 +2337,8 @@ model DiscordRoute {
 
 // One row per alert per channel; button authority and the delivery outbox come from it (§4.6, §10).
 // messageId is null for an alert dropped in quiet hours; Postgres lets unique indexes repeat NULLs,
-// so (channelId, messageId) constrains sent rows only. Pruned after 30 d.
+// so (channelId, messageId) constrains sent rows only. Pruned by the D11 job after discord.alertMessages.retentionDays
+// (default 30); pingMinSeverity null = no ping is on DiscordRoute.
 model DiscordAlertMessage {
   id        String         @id @default(uuid())
   dedupKey  String
@@ -2342,6 +2346,7 @@ model DiscordAlertMessage {
   channel   DiscordChannel @relation(fields: [channelId], references: [id], onDelete: Cascade)
   messageId String?
   outcome   String // sent | dropped_quiet_hours
+  severity  Int? // severity at the last post or edit; drives the ping-once rule (§4.6)
   createdAt DateTime       @default(now())
 
   @@unique([dedupKey, channelId])

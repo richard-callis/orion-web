@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS "DiscordRoute" (
     "channelId" TEXT NOT NULL,
     "pingMinSeverity" TEXT,
     "pingRole" TEXT,
+    "position" INTEGER NOT NULL DEFAULT 0,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMP(3) NOT NULL,
 
@@ -56,6 +57,7 @@ CREATE TABLE IF NOT EXISTS "DiscordAlertMessage" (
     "channelId" TEXT NOT NULL,
     "messageId" TEXT,
     "outcome" TEXT NOT NULL,
+    "severity" INTEGER,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "DiscordAlertMessage_pkey" PRIMARY KEY ("id")

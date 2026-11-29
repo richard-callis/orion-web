@@ -2055,6 +2055,7 @@
 | channel | → DiscordChannel | `@relation(fields: [channelId], references: [id], onDelete: Cascade)` |  |
 | pingMinSeverity | String? |  |  |
 | pingRole | String? |  |  |
+| position | Int | `@default(0)` |  |
 | createdAt | DateTime | `@default(now())` |  |
 | updatedAt | DateTime | `@updatedAt` |  |
 
@@ -2070,6 +2071,7 @@
 | channel | → DiscordChannel | `@relation(fields: [channelId], references: [id], onDelete: Cascade)` |  |
 | messageId | String? |  |  |
 | outcome | String |  | sent \| dropped_quiet_hours |
+| severity | Int? |  | severity at the last post or edit; drives the ping-once rule (§4.6) |
 | createdAt | DateTime | `@default(now())` |  |
 
 `@@unique([dedupKey, channelId])` · `@@unique([channelId, messageId])` · `@@index([createdAt])`

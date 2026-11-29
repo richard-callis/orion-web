@@ -549,7 +549,7 @@ Nothing is deleted by an agent or by the installer. The owner runs or approves e
 | Item | Where | Notes |
 |---|---|---|
 | `DiscordIdentity { id, discordUserId @unique, userId @unique → User, linkedAt }` | Prisma | Cascade on user delete |
-| `DiscordAlertMessage { id, dedupKey, channelId, messageId (null for an alert dropped in quiet hours), outcome (sent, dropped_quiet_hours), createdAt }`, unique `(channelId, messageId)` for sent rows, index `dedupKey` | Prisma | Pruned after 30 d. Button authority comes from this table |
+| `DiscordAlertMessage { id, dedupKey, channelId, messageId (null for an alert dropped in quiet hours), outcome (sent, dropped_quiet_hours), createdAt }`, unique `(channelId, messageId)` for sent rows, unique `(dedupKey, channelId)` (one row per alert per channel; also serves dedupKey lookups) | Prisma | Pruned after 30 d. Button authority comes from this table |
 | `DiscordChannel { id, discordChannelId @unique, purposeKey @unique, name, direction, status active\|archived\|blocked, verifiedPrivateAt }` | Prisma | Every bot channel action must match a row |
 | `DiscordChannelAccess { channelId, kind role\|user, discordId }` | Prisma | The allow-list the guard and Reconcile compare against |
 | `DiscordRoute { id, eventType, minSeverity, source?, channelId, pingMinSeverity?, pingRole? }` | Prisma | §4.3, §4.6. `minSeverity` and `pingMinSeverity` are band names resolved through `alerting.severityBands` (§10.1). Rows need a channel id, so the installer seeds a route template (`discord.routes.defaults`, §10.1), and Create default set (D9, §4.5) materialises the rows from it |

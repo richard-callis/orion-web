@@ -19,7 +19,7 @@ export const DCO_GLOBAL_SOURCES: Readonly<Record<string, number>> = {
   dns: 10 * 60_000,
   udm_ids: 10 * 60_000,
   udm_fw: 10 * 60_000,
-  discord: 3 * 60_000, // gateway heartbeat ack or REST send (discord design §2.2); stale -> ntfy
+  discord: 3 * 60_000, // gateway heartbeat ack or REST send (discord design §2.2); stale -> source_stale event (ntfy delivery comes with the D1 sink, never via Discord)
 }
 
 /** Per-environment DCO sources → staleAfterMs. */
