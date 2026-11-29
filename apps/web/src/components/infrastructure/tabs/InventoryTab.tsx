@@ -31,6 +31,8 @@ export function InventoryTab() {
   const qs = new URLSearchParams({ ...(dq && { q: dq }), ...(kind && { kind }), ...(state && { state }), ...(network && { network }), ...(unknown && { unknown: '1' }) })
   const { data, error, isLoading, isValidating, mutate } = useSWR<Inventory>(`/api/monitoring/security/assets?${qs}`, { keepPreviousData: true })
   const stale = (data?.sources ?? []).filter(s => s.status !== 'healthy')
+  // Enabling a source creates its health row (and disabling deletes it), so a row means configured and enabled.
+  const configured = [...new Set((data?.sources ?? []).map(s => SOURCE_NAMES[s.source] ?? s.source))]
 
   return (
     <div className="space-y-3">
@@ -87,6 +89,7 @@ export function InventoryTab() {
             {data && !data.assets.length && !error && (
               <tr><td colSpan={8} className="px-3 py-8 text-center text-sm text-text-muted">
                 {filtered ? 'No assets match the filters'
+                  : configured.length ? `Waiting for the first sync… (${configured.join(', ')} configured)`
                   : <>No assets yet: configure UniFi in <Link href="/security?tab=sources#dco-sources" className="text-accent underline">Security sources</Link> or connect a cluster in <Link href="/admin/environments" className="text-accent underline">Environments</Link></>}
               </td></tr>
             )}

@@ -14,11 +14,26 @@ export const dynamic = 'force-dynamic'
 const LIMIT = 500
 const INVENTORY_SOURCES = ['unifi', 'k8s_inventory']
 
+/**
+ * The string to match against stored MACs (lowercase, colon-separated). A query made only of hex digits and
+ * : - . separators with exactly 12 digits is a MAC in any common form (aa:bb:.., aa-bb-.., aabb.ccdd.eeff, bare)
+ * and is rewritten to the colon form; anything else (a hostname that merely contains 12 hex chars, a partial MAC)
+ * keeps the case/dash-only normalisation.
+ */
+function macSearchTerm(q: string): string {
+  const t = q.trim()
+  if (/^[0-9a-f:.-]+$/i.test(t)) {
+    const hex = t.replace(/[^0-9a-f]/gi, '').toLowerCase()
+    if (hex.length === 12) return hex.match(/../g)!.join(':')
+  }
+  return normMac(t)
+}
+
 export async function GET(request: Request) {
   try { await requireAdmin() } catch { return NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   const sp = new URL(request.url).searchParams
   const q = (sp.get('q') ?? '').trim().slice(0, 100)
-  const mac = normMac(q)
+  const mac = macSearchTerm(q)
   const where = {
     mergedIntoId: null,
     ...(sp.get('kind') ? { kind: sp.get('kind')! } : {}),

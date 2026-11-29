@@ -32,6 +32,12 @@ describe('InventoryTab', () => {
     expect(html).toContain('/security?tab=sources#dco-sources')
     expect(html).toContain('/admin/environments')
   })
+  it('says the first sync is pending, naming the source, when a source is configured but no assets exist yet', () => {
+    h.swr.data = { assets: [], networks: [], sources: [{ source: 'unifi', status: 'healthy', lastSeenAt: null }, { source: 'unifi', status: 'healthy', lastSeenAt: null }] }
+    const html = inv()
+    expect(html).toContain('Waiting for the first sync… (UniFi configured)')
+    expect(html).not.toContain('configure UniFi')
+  })
   it('shows the error banner with retry and keeps last data', () => {
     h.swr.error = new Error('boom')
     h.swr.data = { assets: [{ id: 'a1', name: 'nas', kind: 'nas', state: 'up', primaryIp: '10.0.0.5', primaryMac: null, vlan: null, lastSeen: null, known: false }], networks: [], sources: [] }
