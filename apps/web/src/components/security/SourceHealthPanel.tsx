@@ -33,6 +33,8 @@ const SOURCE_ICONS: Record<string, React.ElementType> = {
   unifi: Wifi,
   power_probe: Wifi,
   bmc: Wifi,
+  containers: Wifi,
+  vault_seal: Wifi,
   flows_edge: Wifi,
   flows_cluster: Wifi,
 }
@@ -47,6 +49,8 @@ const SOURCE_LABELS: Record<string, string> = {
   unifi: 'UniFi',
   power_probe: 'Power Probe',
   bmc: 'BMC (Redfish)',
+  containers: 'Expected Containers',
+  vault_seal: 'Vault Seal',
   flows_edge: 'Edge Flows',
   dns: 'DNS (CoreDNS)',
   udm_ids: 'Gateway IDS',

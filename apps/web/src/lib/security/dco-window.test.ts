@@ -44,6 +44,12 @@ describe('window events', () => {
     for (const bad of [null, {}, { event: 'x', window: 'w' }, { event: 'open' }, { event: 'open', window: 'w', expectedOffAt: 'soon' }, { event: 'close', window: 'w', reason: 'x'.repeat(201) }]) expect(typeof parseWindowEvent(bad)).toBe('string')
   })
 
+  it('expectedOffAt must be a strict ISO-8601 timestamp with a time zone: Date.parse leniency is refused', () => {
+    const ok = (expectedOffAt: unknown) => typeof parseWindowEvent({ event: 'open', window: 'w', expectedOffAt }) !== 'string'
+    for (const good of ['2026-11-28T06:00:00Z', '2026-11-28T06:00Z', '2026-11-28T06:00:00.123+01:00', '2028-02-29T00:00:00-05:30']) expect(ok(good)).toBe(true)
+    for (const bad of ['Nov 28 2026', '1', '2026', '2026-11-28', '2026-11-28T06:00:00', '2026-11-28 06:00:00Z', '2026-02-31T06:00:00Z', '2026-13-01T06:00:00Z', '2026-11-28T25:00:00Z', 'Sat, 28 Nov 2026 06:00:00 GMT', '2026-11-28T06:00:00Z\n', 20261128, null, '']) expect(ok(bad)).toBe(false)
+  })
+
   it('bearerOk accepts only the exact token', () => {
     expect(bearerOk('Bearer s3cret', 's3cret')).toBe(true)
     for (const [hdr, tok] of [['Bearer s3cre', 's3cret'], ['Bearer s3cret!', 's3cret'], ['s3cret', 's3cret'], [null, 's3cret'], ['Bearer x', '']] as const) expect(bearerOk(hdr, tok)).toBe(false)

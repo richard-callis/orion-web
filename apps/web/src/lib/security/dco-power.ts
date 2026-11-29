@@ -2,7 +2,7 @@
  * DCO power and host state (docs/design/dco-visibility.md §5.3, §9): TCP and Redfish probes feed one
  * per-asset state machine; planned power windows (reported by a host-side timer) are checked for
  * overdue / orphaned runs; a `scheduled` asset that is up with no open window raises `unplanned_up`.
- * Titles carry nothing a device, the BMC or a window reporter sends; only the operator-defined window name, when it is a short slug without "scan" (titleWindow).
+ * Titles carry nothing a device, the BMC or a window reporter sends; only the operator-defined window name, when it is a short slug without "scan" (titleSlug).
  */
 import net from 'node:net'
 import { prisma } from '@/lib/db'
@@ -87,8 +87,8 @@ async function checkUnplanned(a: AssetRow, upSince: Date, now: Date, base: objec
   await emit('dco.power.unplanned_up', 'power_probe', 60, 'Host is on outside any planned power window', `dco.power.unplanned_up:${a.id}:${new Date(since).toISOString()}`, { ...base, upSince, lastWindowClosedAt: since > upSince.getTime() ? new Date(since) : null }, now, a.environmentId)
 }
 
-/** The window name joins a title only when it is a short slug that cannot trip a title-matching rule (port_scan matches "scan"). */
-const titleWindow = (name: string) => /^[a-z0-9._-]{1,64}$/.test(name) && !/scan/.test(name) ? `: ${name}` : ''
+/** An operator-defined name (power window, container service) joins a title only when it is a short slug that cannot trip a title-matching rule (port_scan matches "scan"). */
+export const titleSlug = (name: string) => /^[a-z0-9._-]{1,64}$/.test(name) && !/scan/.test(name) ? `: ${name}` : ''
 
 /** Open runs: orphaned = no owner heartbeat for 3 intervals, overdue = past min(expectedOffAt, maxDuration) + grace. One escalating event per run. */
 export async function checkWindows(now: Date) {
@@ -111,11 +111,11 @@ export async function checkWindows(now: Date) {
     if (status === 'open') {
       // Heartbeats resumed on a run that had alerted: retitle its event once, as host recovery does.
       if (prev !== 'open' && await prisma.securityEvent.findFirst({ where: { dedupKey: key, source: 'power_probe' }, select: { id: true } })) {
-        await emit('dco.power.window', 'power_probe', 50, `Power window ${prev === 'orphaned' ? 'orphaned (heartbeat resumed)' : 'overdue (recovered)'}${titleWindow(w.name)}`, key, { ...raw, resumedAt: now }, now, a.environmentId)
+        await emit('dco.power.window', 'power_probe', 50, `Power window ${prev === 'orphaned' ? 'orphaned (heartbeat resumed)' : 'overdue (recovered)'}${titleSlug(w.name)}`, key, { ...raw, resumedAt: now }, now, a.environmentId)
       }
       continue
     }
     const title = overdue ? `Power window overdue${orphaned ? ' · owner heartbeat lost' : ''}` : 'Power window orphaned · owner heartbeat lost'
-    await emit('dco.power.window', 'power_probe', 50, title + titleWindow(w.name), key, raw, now, a.environmentId)
+    await emit('dco.power.window', 'power_probe', 50, title + titleSlug(w.name), key, raw, now, a.environmentId)
   }
 }
