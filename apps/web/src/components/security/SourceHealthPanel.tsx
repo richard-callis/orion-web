@@ -56,6 +56,7 @@ const SOURCE_LABELS: Record<string, string> = {
   dns: 'DNS (CoreDNS)',
   udm_ids: 'Gateway IDS',
   udm_fw: 'Gateway Firewall Log',
+  discord: 'Discord Bot',
   k8s_inventory: 'K8s Inventory',
   longhorn_backups: 'Longhorn Backups',
   flows_cluster: 'Cluster Flows',

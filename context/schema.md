@@ -4,11 +4,11 @@
 > Migration workflow: `apps/web/prisma/MIGRATIONS.md`.
 > Referenced by: [[web-call-graph]], [[api-routes]]
 
-107 models, 8 enums.
+112 models, 8 enums.
 
 ## Index
 
-[Conversation](#conversation) · [Message](#message) · [ClaudeInvocation](#claudeinvocation) · [Memory](#memory) · [Agent](#agent) · [AgentTokenUsage](#agenttokenusage) · [Environment](#environment) · [EnvironmentGitCredential](#environmentgitcredential) · [GitOpsPR](#gitopspr) · [McpTool](#mcptool) · [AgentEnvironment](#agentenvironment) · [EnvironmentJoinToken](#environmentjointoken) · [AgentMessage](#agentmessage) · [Epic](#epic) · [Feature](#feature) · [Task](#task) · [FederatedDispatch](#federateddispatch) · [TaskEvent](#taskevent) · [AuditLog](#auditlog) · [SavedView](#savedview) · [SystemSetting](#systemsetting) · [SystemPrompt](#systemprompt) · [Note](#note) · [NoteEmbedding](#noteembedding) · [SemanticConnection](#semanticconnection) · [User](#user) · [ApiKey](#apikey) · [Session](#session) · [VerificationToken](#verificationtoken) · [Bug](#bug) · [ExternalModel](#externalmodel) · [OIDCProvider](#oidcprovider) · [ToolGroup](#toolgroup) · [ToolGroupTool](#toolgrouptool) · [AgentGroup](#agentgroup) · [AgentGroupMember](#agentgroupmember) · [AgentGroupToolAccess](#agentgrouptoolaccess) · [ToolAgentRestriction](#toolagentrestriction) · [EnvironmentUserTier](#environmentusertier) · [ToolApprovalRequest](#toolapprovalrequest) · [ToolExecutionGrant](#toolexecutiongrant) · [Domain](#domain) · [DnsRecord](#dnsrecord) · [IngressPoint](#ingresspoint) · [IngressRoute](#ingressroute) · [BackgroundJob](#backgroundjob) · [IngressMiddleware](#ingressmiddleware) · [Nova](#nova) · [NovaDeployment](#novadeployment) · [NovaRevision](#novarevision) · [ChatRoom](#chatroom) · [RoomGoal](#roomgoal) · [ChatRoomMember](#chatroommember) · [ChatMessage](#chatmessage) · [ManagedSecret](#managedsecret) · [SecurityEvent](#securityevent) · [SecurityConfig](#securityconfig) · [Incident](#incident) · [ContainmentRequest](#containmentrequest) · [ActionAudit](#actionaudit) · [ActionPolicy](#actionpolicy) · [CorrelationRule](#correlationrule) · [SourceHealth](#sourcehealth) · [EnvironmentSourceHealth](#environmentsourcehealth) · [VulnerabilityFinding](#vulnerabilityfinding) · [VulnerabilityScan](#vulnerabilityscan) · [Suppression](#suppression) · [AgentProfile](#agentprofile) · [RoomKnowledge](#roomknowledge) · [AgentKnowledge](#agentknowledge) · [NovaDefinition](#novadefinition) · [NebulaInstance](#nebulainstance) · [NebulaEmbedding](#nebulaembedding) · [HookExecutionLog](#hookexecutionlog) · [SkillExecutionLog](#skillexecutionlog) · [AgentTrace](#agenttrace) · [Eval](#eval) · [Ruleset](#ruleset) · [Nebula](#nebula) · [AgentScore](#agentscore) · [Investigation](#investigation) · [InvestigationNote](#investigationnote) · [InvestigationObservable](#investigationobservable) · [InvestigationTimeline](#investigationtimeline) · [InvestigationAudit](#investigationaudit) · [TaskCheckpoint](#taskcheckpoint) · [ToolExecution](#toolexecution) · [EvalSuite](#evalsuite) · [EvalCase](#evalcase) · [EvalRun](#evalrun) · [EvalCaseResult](#evalcaseresult) · [DriftReport](#driftreport) · [ScheduledTask](#scheduledtask) · [WebhookTrigger](#webhooktrigger) · [WebhookDelivery](#webhookdelivery) · [JobRun](#jobrun) · [NotificationChannel](#notificationchannel) · [Asset](#asset) · [AssetAddress](#assetaddress) · [WorkloadAddress](#workloadaddress) · [AssetStateChange](#assetstatechange) · [PowerWindow](#powerwindow) · [PowerWindowRun](#powerwindowrun) · [BackupJob](#backupjob) · [ExpectedContainer](#expectedcontainer) · [FlowRollup](#flowrollup) · [FlowBatchSeen](#flowbatchseen)
+[Conversation](#conversation) · [Message](#message) · [ClaudeInvocation](#claudeinvocation) · [Memory](#memory) · [Agent](#agent) · [AgentTokenUsage](#agenttokenusage) · [Environment](#environment) · [EnvironmentGitCredential](#environmentgitcredential) · [GitOpsPR](#gitopspr) · [McpTool](#mcptool) · [AgentEnvironment](#agentenvironment) · [EnvironmentJoinToken](#environmentjointoken) · [AgentMessage](#agentmessage) · [Epic](#epic) · [Feature](#feature) · [Task](#task) · [FederatedDispatch](#federateddispatch) · [TaskEvent](#taskevent) · [AuditLog](#auditlog) · [SavedView](#savedview) · [SystemSetting](#systemsetting) · [SystemPrompt](#systemprompt) · [Note](#note) · [NoteEmbedding](#noteembedding) · [SemanticConnection](#semanticconnection) · [User](#user) · [ApiKey](#apikey) · [Session](#session) · [VerificationToken](#verificationtoken) · [Bug](#bug) · [ExternalModel](#externalmodel) · [OIDCProvider](#oidcprovider) · [ToolGroup](#toolgroup) · [ToolGroupTool](#toolgrouptool) · [AgentGroup](#agentgroup) · [AgentGroupMember](#agentgroupmember) · [AgentGroupToolAccess](#agentgrouptoolaccess) · [ToolAgentRestriction](#toolagentrestriction) · [EnvironmentUserTier](#environmentusertier) · [ToolApprovalRequest](#toolapprovalrequest) · [ToolExecutionGrant](#toolexecutiongrant) · [Domain](#domain) · [DnsRecord](#dnsrecord) · [IngressPoint](#ingresspoint) · [IngressRoute](#ingressroute) · [BackgroundJob](#backgroundjob) · [IngressMiddleware](#ingressmiddleware) · [Nova](#nova) · [NovaDeployment](#novadeployment) · [NovaRevision](#novarevision) · [ChatRoom](#chatroom) · [RoomGoal](#roomgoal) · [ChatRoomMember](#chatroommember) · [ChatMessage](#chatmessage) · [ManagedSecret](#managedsecret) · [SecurityEvent](#securityevent) · [SecurityConfig](#securityconfig) · [Incident](#incident) · [ContainmentRequest](#containmentrequest) · [ActionAudit](#actionaudit) · [ActionPolicy](#actionpolicy) · [CorrelationRule](#correlationrule) · [SourceHealth](#sourcehealth) · [EnvironmentSourceHealth](#environmentsourcehealth) · [VulnerabilityFinding](#vulnerabilityfinding) · [VulnerabilityScan](#vulnerabilityscan) · [Suppression](#suppression) · [AgentProfile](#agentprofile) · [RoomKnowledge](#roomknowledge) · [AgentKnowledge](#agentknowledge) · [NovaDefinition](#novadefinition) · [NebulaInstance](#nebulainstance) · [NebulaEmbedding](#nebulaembedding) · [HookExecutionLog](#hookexecutionlog) · [SkillExecutionLog](#skillexecutionlog) · [AgentTrace](#agenttrace) · [Eval](#eval) · [Ruleset](#ruleset) · [Nebula](#nebula) · [AgentScore](#agentscore) · [Investigation](#investigation) · [InvestigationNote](#investigationnote) · [InvestigationObservable](#investigationobservable) · [InvestigationTimeline](#investigationtimeline) · [InvestigationAudit](#investigationaudit) · [TaskCheckpoint](#taskcheckpoint) · [ToolExecution](#toolexecution) · [EvalSuite](#evalsuite) · [EvalCase](#evalcase) · [EvalRun](#evalrun) · [EvalCaseResult](#evalcaseresult) · [DriftReport](#driftreport) · [ScheduledTask](#scheduledtask) · [WebhookTrigger](#webhooktrigger) · [WebhookDelivery](#webhookdelivery) · [JobRun](#jobrun) · [NotificationChannel](#notificationchannel) · [Asset](#asset) · [AssetAddress](#assetaddress) · [WorkloadAddress](#workloadaddress) · [AssetStateChange](#assetstatechange) · [PowerWindow](#powerwindow) · [PowerWindowRun](#powerwindowrun) · [BackupJob](#backupjob) · [ExpectedContainer](#expectedcontainer) · [DiscordIdentity](#discordidentity) · [DiscordChannel](#discordchannel) · [DiscordChannelAccess](#discordchannelaccess) · [DiscordRoute](#discordroute) · [DiscordAlertMessage](#discordalertmessage) · [FlowRollup](#flowrollup) · [FlowBatchSeen](#flowbatchseen)
 
 ## Models
 
@@ -530,6 +530,7 @@
 | notes | → Note[] | `@relation("NoteCreator")` |  |
 | agentsCreated | → Agent[] | `@relation("AgentCreator")` |  |
 | environmentsCreated | → Environment[] | `@relation("EnvironmentCreator")` |  |
+| discordIdentity | → DiscordIdentity? |  |  |
 | tasksCreated | → Task[] | `@relation("TaskCreator")` |  |
 
 ### ApiKey — table `api_keys`
@@ -2003,6 +2004,78 @@
 | createdAt | DateTime | `@default(now())` |  |
 
 `@@unique([assetId, project, service])`
+
+### DiscordIdentity
+
+| Field | Type | Attributes | Notes |
+|---|---|---|---|
+| id | String | `@id @default(uuid())` |  |
+| discordUserId | String | `@unique` |  |
+| userId | String | `@unique` |  |
+| user | → User | `@relation(fields: [userId], references: [id], onDelete: Cascade)` |  |
+| linkedAt | DateTime | `@default(now())` |  |
+
+### DiscordChannel
+
+| Field | Type | Attributes | Notes |
+|---|---|---|---|
+| id | String | `@id @default(uuid())` |  |
+| discordChannelId | String | `@unique` |  |
+| purposeKey | String | `@unique` | alerts \| events \| ops \| agents \| heartbeat \| ... |
+| name | String |  |  |
+| direction | String | `@default("egress")` | egress \| ingress \| both |
+| status | String | `@default("active")` | active \| archived \| blocked |
+| verifiedPrivateAt | DateTime? |  |  |
+| createdAt | DateTime | `@default(now())` |  |
+| updatedAt | DateTime | `@updatedAt` |  |
+| access | → DiscordChannelAccess[] |  |  |
+| routes | → DiscordRoute[] |  |  |
+| messages | → DiscordAlertMessage[] |  |  |
+
+### DiscordChannelAccess
+
+| Field | Type | Attributes | Notes |
+|---|---|---|---|
+| id | String | `@id @default(uuid())` |  |
+| channelId | String |  |  |
+| channel | → DiscordChannel | `@relation(fields: [channelId], references: [id], onDelete: Cascade)` |  |
+| kind | String |  | role \| user |
+| discordId | String |  |  |
+
+`@@unique([channelId, kind, discordId])`
+
+### DiscordRoute
+
+| Field | Type | Attributes | Notes |
+|---|---|---|---|
+| id | String | `@id @default(uuid())` |  |
+| eventType | String |  | glob |
+| minSeverity | String |  |  |
+| source | String? |  |  |
+| channelId | String |  |  |
+| channel | → DiscordChannel | `@relation(fields: [channelId], references: [id], onDelete: Cascade)` |  |
+| pingMinSeverity | String? |  |  |
+| pingRole | String? |  |  |
+| position | Int | `@default(0)` |  |
+| createdAt | DateTime | `@default(now())` |  |
+| updatedAt | DateTime | `@updatedAt` |  |
+
+`@@index([channelId])`
+
+### DiscordAlertMessage
+
+| Field | Type | Attributes | Notes |
+|---|---|---|---|
+| id | String | `@id @default(uuid())` |  |
+| dedupKey | String |  |  |
+| channelId | String |  |  |
+| channel | → DiscordChannel | `@relation(fields: [channelId], references: [id], onDelete: Cascade)` |  |
+| messageId | String? |  |  |
+| outcome | String |  | sent \| dropped_quiet_hours |
+| severity | Int? |  | severity at the last post or edit; drives the ping-once rule (§4.6) |
+| createdAt | DateTime | `@default(now())` |  |
+
+`@@unique([dedupKey, channelId])` · `@@unique([channelId, messageId])` · `@@index([createdAt])`
 
 ### FlowRollup
 

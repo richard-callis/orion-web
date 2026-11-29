@@ -544,6 +544,7 @@ model User {
   notes            Note[]                @relation("NoteCreator")
   agentsCreated    Agent[]               @relation("AgentCreator")
   environmentsCreated Environment[]      @relation("EnvironmentCreator")
+  discordIdentity  DiscordIdentity?
   tasksCreated     Task[]                @relation("TaskCreator")
 }
 
@@ -2271,6 +2272,87 @@ model ExpectedContainer {
   createdAt     DateTime  @default(now())
 
   @@unique([assetId, project, service])
+}
+
+// ── Discord integration (docs/design/discord-integration.md §10) ─────────────
+// Secrets never live here: the bot token and webhook URLs are in Vault only.
+// Discord ids are public snowflakes, not credentials.
+
+// One Discord account <-> one Orion user, made from the Orion side (§3.1). Never matched by name.
+model DiscordIdentity {
+  id            String   @id @default(uuid())
+  discordUserId String   @unique
+  userId        String   @unique
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  linkedAt      DateTime @default(now())
+}
+
+// A channel Orion manages. Every bot channel action must match a row (§4.4, §10). Never deleted, only archived (§4.2).
+// purposeKey is unique, so archiving must release it (e.g. rewrite to 'archived:<id>') before the purpose can be recreated.
+model DiscordChannel {
+  id                String    @id @default(uuid())
+  discordChannelId  String    @unique
+  purposeKey        String    @unique // alerts | events | ops | agents | heartbeat | ...
+  name              String
+  direction         String    @default("egress") // egress | ingress | both
+  status            String    @default("active") // active | archived | blocked
+  verifiedPrivateAt DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  access   DiscordChannelAccess[]
+  routes   DiscordRoute[]
+  messages DiscordAlertMessage[]
+}
+
+// The allow-list the private-channel guard and Reconcile compare Discord's overwrites against (§4.1).
+// The Orion admins mention role is never listed here (§4.6).
+model DiscordChannelAccess {
+  id        String         @id @default(uuid())
+  channelId String
+  channel   DiscordChannel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  kind      String // role | user
+  discordId String
+
+  @@unique([channelId, kind, discordId])
+}
+
+// Event type + severity -> channel, with the ping policy (§4.3, §4.6). Severities are band names
+// resolved through `alerting.severityBands`; pingRole is a role key or guild role id, null = no mention;
+// pingMinSeverity null = no ping. Routes are evaluated in ascending `position`, ties by `createdAt` then `id` (§4.3).
+model DiscordRoute {
+  id              String         @id @default(uuid())
+  eventType       String // glob
+  minSeverity     String
+  source          String?
+  channelId       String
+  channel         DiscordChannel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  pingMinSeverity String?
+  pingRole        String?
+  position        Int            @default(0)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@index([channelId])
+}
+
+// One row per alert per channel; button authority and the delivery outbox come from it (§4.6, §10).
+// messageId is null for an alert dropped in quiet hours; Postgres lets unique indexes repeat NULLs,
+// so (channelId, messageId) constrains sent rows only. Pruned by the D11 job after discord.alertMessages.retentionDays
+// (default 30).
+model DiscordAlertMessage {
+  id        String         @id @default(uuid())
+  dedupKey  String
+  channelId String
+  channel   DiscordChannel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  messageId String?
+  outcome   String // sent | dropped_quiet_hours
+  severity  Int? // severity at the last post or edit; drives the ping-once rule (§4.6)
+  createdAt DateTime       @default(now())
+
+  @@unique([dedupKey, channelId])
+  @@unique([channelId, messageId])
+  @@index([createdAt])
 }
 
 // DCO slice 3a: flow rollups (docs/design/dco-visibility.md §6/§7). Rollups only, never raw records.
