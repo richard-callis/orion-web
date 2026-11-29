@@ -13,6 +13,7 @@ import { runElkPollerAll } from '@/jobs/security-poll-elk'
 import { runNtopngPollerAll } from '@/jobs/security-poll-ntopng'
 import { runK8sInventorySync, runUnifiSync } from '@/jobs/dco-inventory-sync'
 import { runPowerProbe } from '@/jobs/dco-power-probe'
+import { runDcoHealth } from '@/jobs/dco-health-poll'
 import { runEventTriggeredScan } from '@/jobs/security-scan-vulns'
 import { runGoalHeartbeat } from '@/jobs/goal-heartbeat'
 import { detectGitOpsDrift } from '@/jobs/gitops-drift'
@@ -74,6 +75,8 @@ export function workerJobs(): ScheduledJob[] {
     { name: 'DCO k8s inventory sync',       intervalMs: MINUTE, fn: runK8sInventorySync },
     // Power probes (TCP, Redfish) and power-window checks (§5.3); writes nothing until an asset has a probe or a window is open.
     { name: 'DCO power probe',              intervalMs: MINUTE, fn: () => runPowerProbe() },
+    // Expected containers (docker-read-proxy) and Vault seal state (§7, §9); writes nothing until a host is tagged docker_read.
+    { name: 'DCO container and Vault health', intervalMs: MINUTE, fn: runDcoHealth },
     // Application-layer CrowdSec blocklist. Independent of the pollers so a slow
     // LAPI doesn't block event ingestion; has its own internal debounce.
     { name: 'CrowdSec sync',                intervalMs: 30_000, fn: syncCrowdSecDecisions },

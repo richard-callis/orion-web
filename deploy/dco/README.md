@@ -93,3 +93,62 @@ curl -fsS --max-time 10 -H @"$CREDENTIALS_DIRECTORY/orion-window" -H 'Content-Ty
 Do not send `close` from `ExecStopPost`: it runs on every stop, including a reboot of the timer host or a failed
 run. Do not close the window if the host was not shut down: an interrupted run stays open and Orion reports it as
 orphaned (and overdue when it runs over).
+
+# Container, Vault and host-heartbeat health (slice 1d-b)
+
+Three checks that cover the failures of 2026-11-27/28 (Orion's Postgres container removed with no alert for 3.5 days; a sealed
+Vault). Everything is read-only; no new credentials.
+
+## Expected containers
+
+The worker reads the Orion host's containers through **docker-read-proxy** (`DOCKER_READ_URL`, set in `docker-compose.yml`; the
+worker is in the proxy's `ALLOWED_CLIENTS`). Nothing is checked until you tag the host asset `docker_read` and list what must run
+(a source with no host or no rows writes no health row). `project` is the compose project (`docker compose ls`), `service` the
+compose service name, which survives a recreate:
+
+```sql
+INSERT INTO "Asset" (id, key, kind, name, tags, "expectedPower") VALUES (gen_random_uuid()::text, 'host:orion', 'host', 'orion-host', ARRAY['docker_read'], 'always_on');
+INSERT INTO "ExpectedContainer" (id, "assetId", project, service)
+SELECT gen_random_uuid()::text, a.id, 'deploy', s FROM "Asset" a, unnest(ARRAY['postgres', 'orion', 'orion-worker', 'vault']) AS s WHERE a.key = 'host:orion';
+-- A service that is meant to be off: expectedState 'stopped' never alerts. Mute one row: enabled = false. Mute the host: Asset.muteUntil.
+```
+
+| Event (source `containers`) | Raised when | Severity |
+|---|---|---|
+| `dco.container.missing` | no container of the service exists, for 2 min | 70 |
+| `dco.container.exited` | exited, dead, created or paused, for 2 min | 70 |
+| `dco.container.restarting` | restarting, or `restartCount` rising, on 3 one-minute polls in a row (one quiet poll in between is tolerated) | 70 |
+| `dco.container.unhealthy` | the Docker health check reports `unhealthy`, for 2 min | 50 |
+
+Sev 70: a service that must run and does not is the Postgres incident. Sev 50: still answering but failing its own check. One event per
+container and outage (the key holds the start of the state); when the container is healthy again the same event is retitled
+"(recovered)". Titles are static; only a service name that is a short slug without "scan" joins one. The `containers` source health row goes stale when the
+proxy cannot be read, which is the "watcher is blind" signal, not "missing".
+
+## Vault seal state
+
+`dco.vault.sealed` (source `vault_seal`, **sev 90**) while `sys/seal-status` reports `sealed: true`: a sealed Vault stops every secret read and
+every ExternalSecret sync, as on 2026-11-27. One event per seal, retitled "(unsealed after N min)". Nothing is raised when Vault is
+unreachable. Needs no configuration. The unsealer also depends on Orion, hence the heartbeat below.
+
+## Host heartbeat (outside Orion)
+
+`orion-heartbeat.sh` runs from a systemd timer every minute, on the host, outside every container. It checks `GET /api/health` and
+`pg_isready` in the Postgres container, and after **3 failed runs in a row** (about 3 min) it notifies: once, then a reminder every
+360 failed runs (6 h), and one "recovered" message. The installer (`bootstrap.sh`, as root, with systemd) installs the script, the unit and the timer
+and enables the timer; otherwise it prints a NOTE.
+
+**Channel.** Always the journal (`journalctl -u orion-heartbeat`, priority `err`). Out of the box nothing else exists in the installer, so
+set one in `/etc/orion/heartbeat.env` (created once, root-only; edit it, then no restart is needed):
+
+```sh
+NTFY_URL=https://ntfy.example.com   # same names as Orion's notification service; bootstrap copies them from deploy/.env when set
+NTFY_TOPIC=orion-soc
+NOTIFY_CMD=/usr/local/bin/page-me   # optional executable, called as: page-me "<subject>" "<message>" (mail, SMS gateway, ...)
+FAIL_AFTER=3                        # failed runs before the first alert
+```
+
+Messages hold the host name and a fixed reason ("Orion /api/health is failing", "Orion's Postgres is not ready"): no URL or credential.
+A failing channel is logged and does not stop the others or the count. An unconfigured ntfy/`NOTIFY_CMD` means the journal only: someone has to read it,
+which is why the channel is an open question for the owner. The check cannot tell "Orion is down" from "the host is down"; a host that is off needs an
+external prober (design §7 option 3), which this does not replace.
