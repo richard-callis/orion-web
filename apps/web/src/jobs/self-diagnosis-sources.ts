@@ -5,6 +5,7 @@
  */
 import { prisma } from '@/lib/db'
 import { computeSourceStatus } from '@/lib/security/source-health-utils'
+import { INTEGRATION_SOURCES, INTEGRATION_SOURCE_NAMES } from '@/lib/security/dco-integrations'
 import { makeSignal, type Signal } from './self-diagnosis-text'
 
 export const MAX_SIGNALS = 500
@@ -69,7 +70,7 @@ export const staleSources: SignalSource = async (_since, until) => {
   const rows = [
     ...global.map(r => ({ ...r, env: r.environmentId ?? 'global' })),
     ...perEnv.map(r => ({ ...r, env: r.environmentId })),
-  ].filter(r => r.lastSeenAt && !EVENT_DRIVEN.has(r.source)
+  ].filter(r => r.lastSeenAt && !EVENT_DRIVEN.has(r.source) && !INTEGRATION_SOURCE_NAMES.has(r.source) // those have integrationFailures, with the diagnosis
     && computeSourceStatus(r.lastSeenAt.getTime(), until.getTime(), r.staleAfterMs) === 'down')
   const bySource = new Map<string, typeof rows>()
   for (const r of rows) bySource.set(r.source, [...(bySource.get(r.source) ?? []), r])
@@ -86,8 +87,37 @@ export const staleSources: SignalSource = async (_since, until) => {
   return { signals, truncated: false }
 }
 
+/** An integration event is refreshed every minute while its check fails; one not refreshed for this long has recovered or its check stopped. */
+const INTEGRATION_ACTIVE_MS = 5 * 60_000
+
+/**
+ * ORION's own integration checks (lib/security/dco-integrations.ts) that are failing now: one signal per outage, high
+ * severity, carrying the event's structured diagnosis so the agent that picks the Bug up starts from the evidence.
+ * An ExternalSecret check that only reports "gateway unreachable" is left to the gateway's own Bug.
+ */
+export const integrationFailures: SignalSource = async (_since, until) => {
+  const rows = await prisma.securityEvent.findMany({
+    where: { type: 'dco.integration.down', source: { in: [...INTEGRATION_SOURCES] }, lastSeen: { gte: new Date(until.getTime() - INTEGRATION_ACTIVE_MS) } },
+    orderBy: { lastSeen: 'desc' },
+    take: MAX_SIGNALS + 1,
+  })
+  const truncated = rows.length > MAX_SIGNALS
+  const signals = rows.slice(0, MAX_SIGNALS).flatMap(ev => {
+    const raw = (ev.rawEvent ?? {}) as Record<string, unknown>
+    if (raw.recoveredAt || raw.cause === 'gateway_unreachable') return []
+    return [makeSignal({
+      kind: `integration:${ev.source}:${ev.environmentId ?? 'global'}`, area: ev.source, ref: `integration:${ev.dedupKey}`,
+      at: until, windowed: false, high: true,
+      text: `ORION's own check ${ev.source} is failing`,
+      excerpt: `${ev.title}. Investigate from this diagnosis and propose a fix; change nothing in the running system.\n${JSON.stringify(raw)}`,
+    })]
+  })
+  return { signals, truncated }
+}
+
 export const SIGNAL_SOURCES: Array<{ name: string; windowed: boolean; read: SignalSource }> = [
   { name: 'failedBackgroundJobs', windowed: true, read: failedBackgroundJobs },
   { name: 'failedJobRuns', windowed: true, read: failedJobRuns },
   { name: 'staleSources', windowed: false, read: staleSources },
+  { name: 'integrationFailures', windowed: false, read: integrationFailures },
 ]

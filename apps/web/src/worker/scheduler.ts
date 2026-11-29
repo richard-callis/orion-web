@@ -11,6 +11,7 @@ import { runK8sPollerAll } from '@/jobs/security-poll-k8s'
 import { runFalcoHealthPollAll } from '@/jobs/falco-health-poll'
 import { runElkPollerAll } from '@/jobs/security-poll-elk'
 import { runNtopngPollerAll } from '@/jobs/security-poll-ntopng'
+import { runIntegrationHealth } from '@/jobs/dco-integration-health'
 import { runK8sInventorySync, runUnifiSync } from '@/jobs/dco-inventory-sync'
 import { runPowerProbe } from '@/jobs/dco-power-probe'
 import { runEventTriggeredScan } from '@/jobs/security-scan-vulns'
@@ -69,6 +70,8 @@ export function workerJobs(): ScheduledJob[] {
     // No-ops if ELK_URL / NTOPNG_URL are not set.
     { name: 'ELK poller',                   intervalMs: 15_000, fn: runElkPollerAll },
     { name: 'ntopng poller',                intervalMs: 30_000, fn: runNtopngPollerAll },
+    // ORION → gateway / Vault / dispatcher / Git reachability and ExternalSecret sync health (§7); a failure raises an event with a diagnosis.
+    { name: 'DCO integration health',       intervalMs: MINUTE, fn: () => runIntegrationHealth() },
     // DCO inventory (design §5.1). Returns before any write when UniFi is not configured.
     { name: 'DCO UniFi sync',               intervalMs: 2 * MINUTE, fn: runUnifiSync },
     { name: 'DCO k8s inventory sync',       intervalMs: MINUTE, fn: runK8sInventorySync },

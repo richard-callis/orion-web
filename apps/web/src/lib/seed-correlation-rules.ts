@@ -311,6 +311,14 @@ const DEFAULT_RULES = [
     enabledByDefault: false,
   },
 
+  // Slice 1d-c: ORION cannot reach an integration (gateway, Vault, dispatcher, Git) or ExternalSecrets fail to sync. Type match only.
+  {
+    name: 'dco_integration_down',
+    ruleType: 'pattern',
+    params: { type: 'pattern', regex: '^dco\\.integration\\.down$', field: 'type', window: 0, sourceFilter: ['gateway_inbound', 'eso_sync', 'vault_reach', 'dispatcher_reach', 'gitea_reach'], minSeverity: 40 },
+    severity: 60,
+    window: 0,
+  },
   // ── DCO power and host rules (docs/design/dco-visibility.md §9). Pattern rules on the event `type`, scoped to the
   // DCO source names; titles are never matched. Pattern incidents are always sev 60, minSeverity only filters events.
   {
