@@ -93,8 +93,8 @@ const INTEGRATION_ACTIVE_MS = 5 * 60_000
 const INTEGRATION_MIN_DOWN_MS = 10 * 60_000
 
 /**
- * ORION's own integration checks (lib/security/dco-integrations.ts) that are failing now: one signal per outage, high
- * severity, carrying the event's structured diagnosis so the agent that picks the Bug up starts from the evidence.
+ * ORION's own integration checks (lib/security/dco-integrations.ts) that have been failing for 10 minutes or more: one signal
+ * per check, environment and hour (so a long outage keeps its Bug fresh), high severity except the dispatcher check, carrying the event's structured diagnosis so the agent that picks the Bug up starts from the evidence.
  * An ExternalSecret check that only reports "gateway unreachable" is left to the gateway's own Bug.
  */
 export const integrationFailures: SignalSource = async (_since, until) => {
@@ -108,7 +108,7 @@ export const integrationFailures: SignalSource = async (_since, until) => {
     const raw = (ev.rawEvent ?? {}) as Record<string, unknown>
     if (raw.recoveredAt || raw.cause === 'gateway_unreachable' || !(Number(raw.downForMs) >= INTEGRATION_MIN_DOWN_MS)) return []
     return [makeSignal({
-      kind: `integration:${ev.source}:${ev.environmentId ?? 'global'}`, area: ev.source, ref: `integration:${ev.dedupKey}:${until.toISOString().slice(0, 13)}`, // per hour: a continuing outage keeps its Bug's lastSeenAt fresh
+      kind: `integration:${ev.source}:${ev.environmentId ?? 'global'}`, area: ev.source, ref: ev.source === 'dispatcher_reach' ? `integration:${ev.dedupKey}` : `integration:${ev.dedupKey}:${until.toISOString().slice(0, 13)}`, // per hour: a continuing outage keeps its Bug's lastSeenAt fresh; the dispatcher check stays one occurrence per outage, or it would reach the dispatcher as a Bug to fix
       at: until, windowed: false, high: ev.source !== 'dispatcher_reach', // the dispatcher cannot be asked to fix its own outage
       text: `ORION's own check ${ev.source} is failing (${String(raw.environment ?? 'global')})`,
       excerpt: `${ev.title}. Investigate from this diagnosis and propose a fix; change nothing in the running system.\n${JSON.stringify(raw)}`,

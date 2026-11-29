@@ -2,8 +2,9 @@
  * DCO integration health (docs/design/dco-visibility.md §7, slice 1d-c). Every minute, read-only:
  *  - ORION → gateway of every connected environment (GET /tools, which needs the gateway token, so a wrong token is an
  *    `auth` failure), recorded apart from the
- *    gateway → ORION heartbeat (Environment.lastSeen). Failing while that heartbeat is fresh is the asymmetric case;
- *    the environment's status then becomes `error` so "connected" cannot hide it (heartbeats keep it, see sync-status).
+ *    gateway → ORION heartbeat (Environment.lastSeen). Failing while that heartbeat is fresh is the asymmetric case (its own title).
+ *    Any gateway outage past the grace sets the environment's status to `error`, so "connected" cannot hide it (heartbeats and
+ *    re-joins keep it; the check clears it).
  *  - Vault, the dispatcher and the Git server, when configured.
  *  - ExternalSecret / ClusterSecretStore Ready conditions, read through the gateway's kubectl_get. A gateway that
  *    cannot be reached is reported as the cause instead of leaving the check silent.
@@ -17,6 +18,7 @@ import { VAULT_ADDR, vaultFetch } from '@/lib/vault'
 import { classifyError, diagnose, esoProblems, HEARTBEAT_FRESH_MS, INTEGRATION_SOURCES, probe, record, resolve, type Check, type ProbeResult } from '@/lib/security/dco-integrations'
 
 type Env = { id: string; name: string; type: string; status: string; gatewayUrl: string | null; gatewayToken: string | null; lastSeen: Date | null }
+const ESO_STOPPED_ABSENT = 'ExternalSecret check stopped: ExternalSecrets not installed'
 const ESO_ABSENT = /doesn't have a resource type|server could not find the requested resource/
 
 const gatewayCheck = (id: string): Check => ({ key: `gateway:${id}`, source: 'gateway_inbound', environmentId: id, severity: 70, up: 'Gateway reachable from ORION again' })
@@ -46,7 +48,7 @@ async function checkEso(env: Env, gw: ProbeResult, now: Date): Promise<void> {
   const [es, stores] = await Promise.allSettled([read('externalsecrets'), read('clustersecretstores')])
   if (es.status === 'rejected') {
     if (ESO_ABSENT.test(es.reason instanceof Error ? es.reason.message : '')) { // no ESO here: not configured
-      await resolve(c, now); await resolve(unknown, now)
+      await resolve(c, now, ESO_STOPPED_ABSENT); await resolve(unknown, now, ESO_STOPPED_ABSENT)
       await prisma.environmentSourceHealth.deleteMany({ where: { environmentId: env.id, source: 'eso_sync' } })
     } else await cannotTell('read_failed', 'read failed', classifyError(es.reason)) // the message is not kept: it can name API servers
     return
@@ -68,7 +70,7 @@ async function checkGlobal(now: Date): Promise<void> {
     { c: { key: 'gitea', source: 'gitea_reach', severity: 50, up: 'Git server reachable from ORION again' } as const, name: 'Git server', url: gitea && `${gitea}/api/v1/version`, headers: {}, fetchFn: fetch },
   ]
   await Promise.all(targets.map(async t => {
-    if (!t.url) { await resolve({ ...t.c, environmentId: null }, now); await prisma.sourceHealth.deleteMany({ where: { source: t.c.source } }); return }
+    if (!t.url) { await resolve({ ...t.c, environmentId: null }, now, `${t.name} check stopped: no longer configured`); await prisma.sourceHealth.deleteMany({ where: { source: t.c.source } }); return }
     const r = await probe(t.url, t.headers, t.fetchFn)
     await record({ ...t.c, environmentId: null }, r.ok, `${t.name} unreachable from ORION`, diagnose(t.name.toLowerCase(), t.url, r), now)
   }))
@@ -78,7 +80,8 @@ async function checkGlobal(now: Date): Promise<void> {
 async function dropUnchecked(checkedIds: string[], now: Date): Promise<void> {
   const rows = await prisma.environmentSourceHealth.findMany({ where: { source: { in: [...INTEGRATION_SOURCES] }, environmentId: { notIn: checkedIds } }, select: { environmentId: true, source: true } })
   for (const r of rows) {
-    for (const c of r.source === 'gateway_inbound' ? [gatewayCheck(r.environmentId)] : [esoCheck(r.environmentId), esoUnknownCheck(r.environmentId)]) await resolve(c, now)
+    const gw = r.source === 'gateway_inbound'
+    for (const c of gw ? [gatewayCheck(r.environmentId)] : [esoCheck(r.environmentId), esoUnknownCheck(r.environmentId)]) await resolve(c, now, `${gw ? 'Gateway' : 'ExternalSecret'} check stopped: environment no longer connected`)
     await prisma.environmentSourceHealth.deleteMany({ where: { environmentId: r.environmentId, source: r.source } })
   }
 }

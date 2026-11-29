@@ -146,7 +146,7 @@ describe('gateway reachability', () => {
     await tick(1); await tick(2)
     env().status = 'disconnected'
     await tick(3)
-    expect(gwEvents()[0].title).toBe('Gateway reachable from ORION again')
+    expect(gwEvents()[0].title).toBe('Gateway check stopped: environment no longer connected')
     expect(h.health.has('e:env1:gateway_inbound')).toBe(false)
     expect(h.health.has('e:env1:eso_sync')).toBe(false)
   })
@@ -240,7 +240,7 @@ describe('ExternalSecret / ClusterSecretStore sync health', () => {
     net.tools = () => json({ error: "the server doesn't have a resource type \"externalsecrets\"" }, 500)
     await tick(3)
     expect(h.health.has('e:env1:eso_sync')).toBe(false)
-    expect(events().find(x => x.source === 'eso_sync')!.title).toBe('ExternalSecret sync health readable again')
+    expect(events().find(x => x.source === 'eso_sync')!.title).toBe('ExternalSecret check stopped: ExternalSecrets not installed')
   })
 
   it('a cluster without ExternalSecrets has no health row', async () => {
@@ -261,7 +261,7 @@ describe('other outbound dependencies', () => {
     expect((fetch as any).mock.calls.some((c: any[]) => String(c[0]) === 'https://git.example.com/api/v1/version')).toBe(true)
     vi.stubEnv('GITEA_URL', '')
     await tick(3)
-    expect(events().find(x => x.source === 'gitea_reach')!.title).toBe('Git server reachable from ORION again')
+    expect(events().find(x => x.source === 'gitea_reach')!.title).toBe('Git server check stopped: no longer configured')
     expect(h.health.has('g:gitea_reach')).toBe(false)
   })
 

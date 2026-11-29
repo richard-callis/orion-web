@@ -82,14 +82,14 @@ const healthRow = (c: Check): Promise<HealthRow> => (c.environmentId
 /** The outage's key: the last success before it, or (never succeeded) the row's creation, which is also when its grace starts. */
 const outageKey = (c: Check, row: HealthRow, now: Date) => `dco.integration.down:${c.key}:${(row?.lastSeenAt ?? row?.createdAt ?? now).toISOString()}`
 
-async function retitle(c: Check, row: HealthRow, key: string, now: Date): Promise<void> {
+async function retitle(c: Check, row: HealthRow, key: string, now: Date, title: string): Promise<void> {
   const ev = row && await prisma.securityEvent.findFirst({ where: { dedupKey: key, source: c.source } })
   const raw = ev?.rawEvent as Record<string, unknown> | null | undefined
-  if (ev && raw && !raw.recoveredAt) await emit('dco.integration.down', c.source, c.severity, c.up, key, { ...raw, recoveredAt: now }, now, c.environmentId)
+  if (ev && raw && !raw.recoveredAt) await emit('dco.integration.down', c.source, c.severity, title, key, { ...raw, recoveredAt: now }, now, c.environmentId)
 }
 
-/** Retitle the check's open outage event as recovered (before its health row is deleted: the check no longer applies). */
-export async function resolve(c: Check, now: Date): Promise<void> { const row = await healthRow(c); await retitle(c, row, outageKey(c, row, now), now) }
+/** Retitle the check's open outage event (before its health row is deleted: the check no longer applies). `title` says why; it is not a recovery. */
+export async function resolve(c: Check, now: Date, title = c.up): Promise<void> { const row = await healthRow(c); await retitle(c, row, outageKey(c, row, now), now, title) }
 
 /**
  * Record one check: refresh its health row (lastSeenAt = last success, null until the first one; createdAt starts the grace
@@ -103,7 +103,7 @@ export async function record(c: Check, ok: boolean, down: string, diag: Record<s
   const data = { update: ok ? { lastSeenAt: now } : {}, create: { source: c.source, lastSeenAt: ok ? now : null, createdAt: now, staleAfterMs: STALE_AFTER_MS } }
   if (c.environmentId) await prisma.environmentSourceHealth.upsert({ where: { environmentId_source: { environmentId: c.environmentId, source: c.source } }, update: data.update, create: { ...data.create, environmentId: c.environmentId } })
   else await prisma.sourceHealth.upsert({ where: { source: c.source }, ...data })
-  if (ok) { await retitle(c, row, key, now); return false }
+  if (ok) { await retitle(c, row, key, now, c.up); return false }
   if (now.getTime() - lastOk.getTime() < FAIL_GRACE_MS) return false
   await emit('dco.integration.down', c.source, c.severity, down, key, { ...diag, checkedAt: now, downForMs: now.getTime() - lastOk.getTime(), lastSuccessAt: row?.lastSeenAt ?? null }, now, c.environmentId)
   return true

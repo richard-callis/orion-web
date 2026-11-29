@@ -106,6 +106,17 @@ describe('integration failures → Bug → dispatcher request', () => {
     expect(db.bugs[0].occurrences).toBeGreaterThan(1)
   })
 
+  it('a dispatcher outage seen in 3 consecutive hours stays one occurrence at low', async () => {
+    db.events = [ev({ source: 'dispatcher_reach', environmentId: null, dedupKey: 'disp', rawEvent: { downForMs: 900_000 } })]
+    for (const h of [0, 1, 2]) {
+      const at = new Date(NOW.getTime() + h * 3_600_000)
+      db.events[0].lastSeen = new Date(at.getTime() - 60_000)
+      await runSelfDiagnosis(at)
+    }
+    expect(db.bugs).toHaveLength(1)
+    expect(db.bugs[0]).toMatchObject({ area: 'dispatcher_reach', severity: 'low', occurrences: 1 })
+  })
+
   it('a failing ExternalSecret check gets its own Bug, and its health row does not also file a stale-source Bug', async () => {
     db.events = [ev({ source: 'eso_sync', dedupKey: 'eso2', title: 'ExternalSecret or ClusterSecretStore sync failing', rawEvent: { problems: [{ kind: 'ExternalSecret', name: 'x', reason: 'SecretSyncedError' }], downForMs: 900_000 } })]
     await runSelfDiagnosis(NOW)

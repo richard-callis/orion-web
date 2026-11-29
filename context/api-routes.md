@@ -117,7 +117,7 @@ lib/k8s.ts internal state:
 | GET/PUT/DELETE | `/environments/[id]` | standard CRUD | — | Environment |
 | POST | `/environments/[id]/join-token` | `environmentJoinToken.create()` | — | Token |
 | POST | `/environments/[id]/bootstrap` | various creates | gateway bootstrap calls | Bootstrap result |
-| GET | `/environments/[id]/infrastructure` | `environment.findUnique()`, `environmentSourceHealth.findUnique()` (`gateway_inbound`, only when the gateway call fails to connect) | gateway `kubectl_get` nodes + `nodes.metrics.k8s.io`, `kubectl_get_pods` | `{ nodes, pods, metrics, metricsError? }`; 502 `{ error, detail }`, plus `diagnosis: { failureClass, errorCode }` when ORION could not connect (class, target, last success, heartbeat age) |
+| GET | `/environments/[id]/infrastructure` | `environment.findUnique()`, `environmentSourceHealth.findUnique()` (`gateway_inbound`, only when the gateway call fails to connect) | gateway `kubectl_get` nodes + `nodes.metrics.k8s.io`, `kubectl_get_pods` | `{ nodes, pods, metrics, metricsError? }`; 502 `{ error }` (gateway answered with an error), or 502 `{ error, detail, diagnosis: { failureClass, errorCode } }` when ORION could not connect or timed out (class, target, last success, heartbeat age) |
 | POST | `/environments/[id]/metrics-server` | `environment.findUnique()` | gateway `kubectl_apply_manifest` (falls back to stored kubeconfig) | MetricsServerResult (502 on error) |
 
 ### `/api/admin`
