@@ -1,15 +1,14 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
-import { existsSync } from 'fs'
+import { claudeAuthSource } from '@/lib/claude-token'
 
 export const dynamic = 'force-dynamic'
 
-function claudeAvailable(): boolean {
+async function claudeAvailable(): Promise<boolean> {
   if (process.env.ANTHROPIC_API_KEY) return true
-  // OAuth via orion-claude sidecar — check credentials file on shared volume
-  const credPath = process.env.CLAUDE_CREDENTIALS_PATH ?? '/claude-creds/.credentials.json'
-  return existsSync(/*turbopackIgnore: true*/ credPath)
+  // OAuth via orion-claude sidecar — Vault token, else the credentials file on the shared volume
+  return (await claudeAuthSource()) !== 'none'
 }
 
 export interface AppModel {
@@ -48,7 +47,7 @@ export async function GET() {
   const isDefault = (id: string) => id === defaultModelId
 
   const builtIns: AppModel[] = [
-    ...(claudeAvailable()           ? CLAUDE_MODELS(isDefault) : []),
+    ...((await claudeAvailable()) ? CLAUDE_MODELS(isDefault) : []),
     ...(process.env.GEMINI_API_KEY  ? GEMINI_MODELS(isDefault) : []),
   ]
 

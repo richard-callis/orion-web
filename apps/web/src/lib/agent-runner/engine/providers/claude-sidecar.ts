@@ -15,6 +15,7 @@
  * older sidecar that doesn't know the structured fields still works.
  */
 import { runSignal } from '../../abort'
+import { getClaudeOAuthToken } from '../../../claude-token'
 
 export const SIDECAR_URL = process.env.ORION_CLAUDE_URL ?? 'http://orion-claude:3100'
 
@@ -86,6 +87,12 @@ export function buildSidecarBody(req: SidecarRequest): Record<string, unknown> {
   }
 }
 
+/** Request body plus the shared Claude token from Vault (omitted → the sidecar uses its credentials file). */
+async function sidecarPayload(req: SidecarRequest): Promise<string> {
+  const oauthToken = await getClaudeOAuthToken()
+  return JSON.stringify({ ...buildSidecarBody(req), ...(oauthToken && { oauthToken }) })
+}
+
 export interface SidecarUsage {
   inputTokens?: number
   outputTokens?: number
@@ -124,7 +131,7 @@ export async function sidecarCollect(
   const res = await fetch(`${SIDECAR_URL}/run/collect`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(buildSidecarBody(req)),
+    body: await sidecarPayload(req),
     signal: runSignal(opts.signal, opts.timeoutMs),
   })
   if (!res.ok) {
@@ -188,7 +195,7 @@ export async function* sidecarStream(
   const res = await fetch(`${SIDECAR_URL}/run`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(buildSidecarBody(req)),
+    body: await sidecarPayload(req),
     // A caller-supplied signal replaces the default timeout (chat runs are
     // bounded by the client connection, not a fixed deadline).
     signal: opts.signal ?? AbortSignal.timeout(opts.timeoutMs),
