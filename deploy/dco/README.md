@@ -207,7 +207,7 @@ Setup, as root, after creating the webhook (Discord: channel â†’ Integrations â†
 install -m 755 /opt/orion/deploy/dco/notify-discord.sh /usr/local/bin/orion-notify-discord   # unless bootstrap.sh ran as root (see Manual install)
 read -r -s -p 'Webhook URL: ' u; echo
 ( umask 077; printf '%s\n' "$u" > /etc/orion/discord-heartbeat ); unset u
-echo 'NOTIFY_CMD=/usr/local/bin/orion-notify-discord' >> /etc/orion/heartbeat.env   # skip if a deploy already added it
+grep -q '^NOTIFY_CMD=' /etc/orion/heartbeat.env || printf '\nNOTIFY_CMD=/usr/local/bin/orion-notify-discord\n' >> /etc/orion/heartbeat.env   # NOTIFY_CMD takes one command: if another is set, Discord is not wired
 ```
 
 A later `bootstrap.sh` run as root adds the `NOTIFY_CMD` line itself once the file exists (never over a `NOTIFY_CMD` you set; `NOTIFY_CMD` takes a single command, so another one there means Discord is not wired, and bootstrap prints a NOTE). Test it: `( set -a; . /etc/orion/heartbeat.env; /usr/local/bin/orion-notify-discord Test 'Heartbeat test' ); echo $?` and watch the channel; the exit status is 0 on success.
