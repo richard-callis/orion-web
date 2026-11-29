@@ -84,6 +84,8 @@ x-orion-env: &orion-env
     ORION_MCP_TOKEN: ${ORION_MCP_TOKEN:-}
     # Host-agent webhook secret — must match the value passed to the vector service
     HOST_AGENT_WEBHOOK_SECRET: ${HOST_AGENT_WEBHOOK_SECRET:-}
+    # DCO flow webhook secret (Vector → /api/monitoring/security/webhooks/dco)
+    FLOW_WEBHOOK_SECRET: ${FLOW_WEBHOOK_SECRET:-}
     # Loki — log query proxy
     LOKI_URL: http://loki:3100
     # Read-only container view for the DCO container-health check (worker only; deploy/dco/README.md).
@@ -801,6 +803,7 @@ services:
       - "5514:5514/udp"
     environment:
       HOST_AGENT_WEBHOOK_SECRET: "${HOST_AGENT_WEBHOOK_SECRET:-}"
+      FLOW_WEBHOOK_SECRET: "${FLOW_WEBHOOK_SECRET:-}"
     volumes:
       - /var/log/journal:/var/log/journal:ro
       - vault-audit:/vault/audit:ro

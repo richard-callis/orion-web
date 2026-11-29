@@ -112,6 +112,21 @@ prisma.securityConfig.upsert({
 " 2>/dev/null || echo "NOTE: Could not seed SecurityConfig (app may not be running yet — run bootstrap.sh again after first start)."
 fi
 
+# ── Auto-generate FLOW_WEBHOOK_SECRET if missing (DCO: Vector → /webhooks/dco HMAC) ──
+if ! grep -q "^FLOW_WEBHOOK_SECRET=" "$DEPLOY_DIR/.env" || \
+   grep -q "^FLOW_WEBHOOK_SECRET=$" "$DEPLOY_DIR/.env"; then
+  TOKEN=$(openssl rand -hex 32)
+  sed -i '/^FLOW_WEBHOOK_SECRET=/d' "$DEPLOY_DIR/.env"
+  echo "FLOW_WEBHOOK_SECRET=${TOKEN}" >> "$DEPLOY_DIR/.env"
+  echo "Generated FLOW_WEBHOOK_SECRET."
+  # Same Vault reference copy as the host-agent secret
+  if [[ -n "${VAULT_TOKEN:-}" ]]; then
+    $COMPOSE exec -T vault vault kv put secret/orion/dco-flows \
+      webhook_secret="${TOKEN}" >/dev/null 2>&1 || \
+      echo "NOTE: Could not write DCO flow secret to Vault (Vault may not be unsealed yet)."
+  fi
+fi
+
 # ── Auto-generate GATEWAY_AUDIT_SECRET if missing ──────────────────────────
 if ! grep -q "^GATEWAY_AUDIT_SECRET=" "$DEPLOY_DIR/.env" || \
    grep -q "^GATEWAY_AUDIT_SECRET=$" "$DEPLOY_DIR/.env"; then

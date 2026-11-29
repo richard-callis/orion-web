@@ -2271,3 +2271,34 @@ model ExpectedContainer {
 
   @@unique([assetId, project, service])
 }
+
+// DCO slice 3a: flow rollups (docs/design/dco-visibility.md §6/§7). Rollups only, never raw records.
+// `scope` is part of the key (not in the sketch): the folded `other` row is per scope, so the LAN/WAN split survives top-N folding.
+model FlowRollup {
+  bucketStart DateTime
+  bucketSec   Int // 300 | 3600
+  srcAssetId  String?
+  srcWorkload String? // "ns/owner"
+  srcIp       String
+  dstIp       String
+  dstAssetId  String?
+  dstName     String?
+  dstPort     Int
+  proto       String
+  scope       String // lan | wan | cluster | intervlan
+  bytesOut    BigInt
+  bytesIn     BigInt
+  packets     BigInt
+  flows       Int
+  exporter    String
+
+  @@id([bucketStart, bucketSec, srcIp, dstIp, dstPort, proto, exporter, scope])
+  @@index([srcAssetId, bucketStart])
+  @@index([scope, bucketStart])
+}
+
+// Replay dedup for /webhooks/dco; pruned by security-retention-daily.
+model FlowBatchSeen {
+  batchId    String   @id
+  receivedAt DateTime
+}

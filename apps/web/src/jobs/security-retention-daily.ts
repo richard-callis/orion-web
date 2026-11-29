@@ -22,6 +22,7 @@ import type { ScheduledTask } from 'node-cron'
 import { prisma } from '@/lib/db'
 import { startJob, startJobOnce, utcDateKey } from '@/lib/job-runner'
 import type { JobLogger } from '@/lib/job-runner'
+import { purgeFlowData } from '@/lib/security/dco-flows'
 
 // ── Configuration ─────────────────────────────────────────────────────────────
 
@@ -148,6 +149,14 @@ export async function runSecurityRetentionJob(log: JobLogger): Promise<void> {
     await purgeOperationalData(log)
   } catch (err) {
     await log(`Operational retention failed: ${err instanceof Error ? err.message : String(err)}`)
+  }
+
+  // 6. DCO flow rollups and batch-dedup rows (windows from SystemSetting dco.flows.*)
+  try {
+    const p = await purgeFlowData(now)
+    await log(`Flow data purged: ${p.rollups5m} 5-min rollups, ${p.rollups1h} 1-hour rollups, ${p.batches} batch ids`)
+  } catch (err) {
+    await log(`Flow retention failed: ${err instanceof Error ? err.message : String(err)}`)
   }
 }
 
