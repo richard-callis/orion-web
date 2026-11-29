@@ -6,6 +6,7 @@ vi.mock('@/lib/db', () => ({ get prisma() { return h.db.prisma } }))
 
 import { parseSnapshot, syncK8s, type K8sSnapshot } from './dco-k8s'
 import { syncUnifi } from './dco-inventory'
+import { observe } from './dco-power'
 
 const T0 = new Date('2026-11-28T10:00:00Z')
 const at = (min: number) => new Date(T0.getTime() + min * 60_000)
@@ -161,11 +162,55 @@ describe('k8s pods', () => {
   })
 })
 
+describe('event titles carry no kubelet-controlled string', () => {
+  it('a node InternalIP containing "scan" (or an IPv6 zone id) cannot change the ip_changed title; the raw value stays in rawEvent', async () => {
+    await syncK8s(ENV, snap([node('n1', '10.0.0.11')]), at(0))
+    for (const hostile of ['10.0.0.9 port_scan', 'fe80::1%scan', 'scan']) {
+      await syncK8s(ENV, snap([node('n1', hostile)]), at(1))
+      const e = events('dco.asset.ip_changed').find((x: any) => x.rawEvent.src_ip === hostile)
+      expect(e.title).toBe('Kubernetes node IP changed: 10.0.0.11 → unknown address')
+      expect(e.title).not.toMatch(/scan/)
+      expect(e.rawEvent).toMatchObject({ src_ip: hostile, previousIp: '10.0.0.11' })
+      await syncK8s(ENV, snap([node('n1', '10.0.0.11')]), at(2))
+    }
+    await syncK8s(ENV, snap([node('n1', '10.0.0.99')]), at(3))
+    expect(events('dco.asset.ip_changed').find((x: any) => x.rawEvent.src_ip === '10.0.0.99').title).toBe('Kubernetes node IP changed: 10.0.0.11 → 10.0.0.99')
+  })
+})
+
 describe('parseSnapshot', () => {
   it('accepts the gateway shape and rejects anything else', () => {
     expect(parseSnapshot('{"nodes":[],"pods":[],"longhorn":{"ok":true}}').nodes).toEqual([])
     expect(() => parseSnapshot('{"nodes":1}')).toThrow(/unexpected shape/)
     expect(() => parseSnapshot('not json')).toThrow()
     expect(() => parseSnapshot('null')).toThrow(/unexpected shape/)
+  })
+})
+
+describe('k8s node readiness feeds the host state machine', () => {
+  const nodeAsset = () => h.db.t.asset.find((a: any) => a.kind === 'k8s_node')
+  const notReady = (min: number) => syncK8s(ENV, snap([{ ...node('n1', '10.0.0.11'), ready: 'False' }]), at(min))
+
+  it('a node NotReady for 3 consecutive syncs raises one dco.host.down; Ready again retitles it as recovered', async () => {
+    await syncK8s(ENV, snap([node('n1', '10.0.0.11')]), at(0))
+    await notReady(1); await notReady(2)
+    expect(events('dco.host.down')).toEqual([])
+    await notReady(3); await notReady(4)
+    expect(events('dco.host.down')).toHaveLength(1)
+    expect(events('dco.host.down')[0]).toMatchObject({ title: 'Host down', severity: 60, environmentId: ENV })
+    expect(nodeAsset().state).toBe('down')
+    await syncK8s(ENV, snap([node('n1', '10.0.0.11')]), at(10))
+    expect(events('dco.host.down')).toHaveLength(1)
+    expect(events('dco.host.down')[0].title).toMatch(/^Host down \(recovered after/)
+    expect(nodeAsset().state).toBe('up')
+  })
+
+  it('a node with a failing probe that is also NotReady still gives one event', async () => {
+    await syncK8s(ENV, snap([node('n1', '10.0.0.11')]), at(0))
+    for (const m of [1, 2, 3, 4]) {
+      await observe({ ...nodeAsset() }, { reachable: false, power: null }, at(m)) // the power probe
+      await notReady(m)
+    }
+    expect(events('dco.host.down')).toHaveLength(1)
   })
 })

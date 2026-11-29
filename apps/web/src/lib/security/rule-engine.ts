@@ -337,6 +337,7 @@ async function runThresholdRule(
     where: {
       environmentId: envIdFilter(envId),
       createdAt: { gte: effectiveSince },
+      incidentId: null, // an event already in an incident is never matched again
       ...(params.sourceFilter?.length ? { source: { in: params.sourceFilter } } : {}),
       ...(params.typeFilter?.length ? { type: { in: params.typeFilter } } : {}),
     },
@@ -411,6 +412,7 @@ async function runPatternRule(
     where: {
       environmentId: envIdFilter(envId),
       createdAt: { gte: since },
+      incidentId: null, // an event already in an incident is never matched again
       ...(params.sourceFilter?.length ? { source: { in: params.sourceFilter } } : {}),
       ...(params.typeFilter?.length ? { type: { in: params.typeFilter } } : {}),
       ...(params.minSeverity != null ? { severity: { gte: params.minSeverity } } : {}),
@@ -436,8 +438,12 @@ async function runPatternRule(
 
   if (matched.length === 0) return null
 
+  // Display/linking only: the correlator's DB dedup keys on attackerKey, which pattern drafts do not set.
+  const assetId = (matched[0].rawEvent as { assetId?: unknown } | null)?.assetId
+
   return {
     severity: 60,
+    ...(typeof assetId === 'string' ? { hostKey: assetId } : {}),
     rootCauseSummary: `Pattern "${params.regex}" matched ${matched.length} events`,
     eventIds: matched.slice(0, 50).map(e => e.id), // cap at 50 events
     ruleName: `pattern_${params.regex}`,

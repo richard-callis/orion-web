@@ -324,6 +324,29 @@ describe('random-MAC exemptions and title hygiene (known gaps from #30)', () => 
     expect(find(R).macRandomised).toBe(true)
   })
 
+  it('a stale unifi row for an IP a live k8s node no longer has (replaced NIC) exempts nothing: a new random client there is sev 20', async () => {
+    await baseline(undefined, iot)
+    const n = await h.db.prisma.asset.create({ data: { key: 'k8s:e/n', kind: 'k8s_node', name: 'n', firstSeen: at(0) } })
+    await h.db.prisma.assetAddress.create({ data: { assetId: n.id, kind: 'k8s_node', value: 'e/n', source: 'k8s', firstSeen: at(0), lastSeen: at(30) } })
+    await h.db.prisma.assetAddress.create({ data: { assetId: n.id, kind: 'ipv4', value: '10.0.20.9', source: 'unifi:old-nic', firstSeen: at(0), lastSeen: at(0) } }) // old NIC, gone for 30 min
+    await h.db.prisma.assetAddress.create({ data: { assetId: n.id, kind: 'ipv4', value: '10.0.20.10', source: 'unifi:new-nic', firstSeen: at(0), lastSeen: at(30) } }) // current IP, refreshed
+    await syncUnifi(data([{ mac: C, ip: '10.0.0.99' }, { mac: R, ip: '10.0.20.9' }, { mac: 'd2:bb:cc:00:00:0b', ip: '10.0.20.10' }]), iot, none, at(31))
+    expect(find(R).macRandomised).toBe(true)
+    expect(events('dco.asset.new').find((e: any) => e.rawEvent.mac === R).severity).toBe(20)
+    expect(find('d2:bb:cc:00:00:0b').macRandomised).toBe(false) // a fresh binding on the live node still exempts
+  })
+
+  it('titles hold only validated MACs and IPs: hostile values cannot reach them, and stay in rawEvent', async () => {
+    const users = [{ mac: B, use_fixedip: true }]
+    await baseline()
+    for (const [i, ip] of ['10.0.0.6', 'fe80::1%scan', 'fe80::1%scan'].entries()) await syncUnifi(data([{ mac: B, ip }], { users }), [], none, at(i + 1))
+    const e = events('dco.asset.ip_changed')[0]
+    expect(e.title).toBe(`Static IP changed on ${B}: 10.0.0.6 → unknown address`)
+    expect(e.rawEvent.src_ip).toBe('fe80::1%scan')
+    await syncUnifi(data([{ mac: 'scan' as any, ip: '10.0.0.40' }]), [], none, at(5))
+    expect(events('dco.asset.new').find((x: any) => x.rawEvent.mac === 'scan').title).toBe('New device on the network: unknown MAC')
+  })
+
   it('remaining noise: a random MAC nothing explains is still flagged and sev 20', async () => {
     await baseline(undefined, iot)
     h.db.t.workloadAddress.push({ id: 'w1', environmentId: 'e', podUid: 'u', ip: '10.0.20.7', validTo: at(0) }) // a closed row explains nothing

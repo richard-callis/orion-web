@@ -474,6 +474,20 @@ else
   echo "Vault file audit device already enabled."
 fi
 
+# ── DCO power-window reporter token (Vault only, never in .env or argv) ─────────
+# Bearer token for POST /api/monitoring/security/webhooks/power-window; the operator copies it into the
+# reporter's root-only header file (deploy/dco/README.md). cas=0: created once, an existing token is never overwritten.
+if [[ -n "${VAULT_TOKEN:-}" ]]; then
+  printf '%s' "$VAULT_TOKEN" | $COMPOSE exec -T vault vault login - >/dev/null 2>&1 || true
+  if openssl rand -hex 32 | $COMPOSE exec -T vault vault kv put -cas=0 secret/orion/dco/window token=- >/dev/null 2>&1; then
+    echo "Generated the DCO power-window token (Vault: secret/orion/dco/window)."
+  else
+    echo "NOTE: DCO power-window token not written (it may already exist, or Vault is not unsealed yet)."
+  fi
+else
+  echo "NOTE: VAULT_TOKEN not set — DCO power-window token not created."
+fi
+
 # ── Authentik OIDC login (optional) ─────────────────────────────────────────
 # Runs only when AUTHENTIK_BOOTSTRAP_URL and AUTHENTIK_BOOTSTRAP_TOKEN_FILE (a root-only file
 # holding an Authentik API token; never put the token itself in .env) are set. Creates the
