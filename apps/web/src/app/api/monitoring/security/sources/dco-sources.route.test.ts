@@ -16,7 +16,7 @@ vi.mock('@/lib/db', () => ({
   prisma: {
     sourceHealth: { findMany: vi.fn(async () => h.global) },
     environmentSourceHealth: { findMany: vi.fn(async () => h.env) },
-    environment: { findMany: vi.fn(async () => h.envs) },
+    environment: { findMany: vi.fn(async (a?: any) => (a?.where?.type ? h.envs.filter((e: any) => e.type === a.where.type) : h.envs)) },
     securityEvent: { groupBy: vi.fn(async (): Promise<any[]> => []) },
   },
 }))
@@ -36,7 +36,7 @@ async function sources(): Promise<any[]> {
 beforeEach(() => {
   h.global = []
   h.env = []
-  h.envs = [{ id: 'envA', name: 'prod' }, { id: 'envB', name: 'lab' }]
+  h.envs = [{ id: 'envA', name: 'prod', type: 'cluster' }, { id: 'envB', name: 'lab', type: 'cluster' }]
 })
 
 describe('sources route: DCO catalog', () => {
@@ -56,7 +56,7 @@ describe('sources route: DCO catalog', () => {
   })
 
   it('env A stale + env B healthy shows both; an env without a row is not_configured', async () => {
-    h.envs.push({ id: 'envC', name: 'dev' })
+    h.envs.push({ id: 'envC', name: 'dev', type: 'cluster' })
     h.env = [row('k8s_inventory', 'envA', 5 * 60_000), row('k8s_inventory', 'envB', 1000)]
     const inv = (await sources()).filter(s => s.source === 'k8s_inventory')
     const by = Object.fromEntries(inv.map(s => [s.environmentId, s]))
@@ -82,7 +82,7 @@ describe('sources route: DCO catalog', () => {
   })
 
   it('gateway_inbound rows stay per environment (one fresh, one stale), with names and their own status', async () => {
-    h.envs = [{ id: 'envA', name: 'prod' }, { id: 'envB', name: 'lab' }]
+    h.envs = [{ id: 'envA', name: 'prod', type: 'cluster' }, { id: 'envB', name: 'lab', type: 'docker' }]
     h.env = [row('gateway_inbound', 'envA', 1000, 180_000), row('gateway_inbound', 'envB', 10 * 60_000, 180_000)]
     const gw = (await sources()).filter(s => s.source === 'gateway_inbound')
     const by = Object.fromEntries(gw.map(s => [s.environmentId, s]))
