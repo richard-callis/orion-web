@@ -18,6 +18,7 @@
 import cron from 'node-cron'
 import type { ScheduledTask } from 'node-cron'
 import { prisma } from '@/lib/db'
+import { INTEGRATION_SOURCE_NAMES } from '@/lib/security/dco-integrations'
 import { startJob, startJobOnce, periodKey } from '@/lib/job-runner'
 import type { JobLogger } from '@/lib/job-runner'
 
@@ -76,8 +77,9 @@ export async function runSecurityStaleCheckJob(log: JobLogger): Promise<void> {
     return now - ts > staleAfterMs
   }
 
-  const staleGlobal = globalRows.filter(r => isStale(r.lastSeenAt, r.staleAfterMs))
-  const staleEnv = envRows.filter(r => isStale(r.lastSeenAt, r.staleAfterMs))
+  // Integration checks keep their last success while failing: their own dco.integration.down event is the alert.
+  const staleGlobal = globalRows.filter(r => !INTEGRATION_SOURCE_NAMES.has(r.source) && isStale(r.lastSeenAt, r.staleAfterMs))
+  const staleEnv = envRows.filter(r => !INTEGRATION_SOURCE_NAMES.has(r.source) && isStale(r.lastSeenAt, r.staleAfterMs))
 
   let created = 0
 

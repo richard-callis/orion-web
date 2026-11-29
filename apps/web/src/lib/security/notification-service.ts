@@ -4,11 +4,16 @@
  * Channels (configurable in SecurityConfig):
  *  - ntfy topic push (primary — homelab native)
  *  - Slack webhook (optional)
+ *  - Discord: enabled NotificationChannel rows (type discord) subscribed to `security_alert`
+ *    whose minSeverity <= the alert's severity
  *
  * Respects quiet hours if configured in SystemSetting.
  */
 
 import { prisma } from '@/lib/db'
+import { resolveWebhookUrl, validateWebhookUrl } from '@/lib/notification-secrets'
+import { isPrivateUrl } from '@/lib/ssrf-guard'
+import { buildAlertPayload, postDiscordWebhook } from './discord-alert'
 
 // ── Types ────────────────────────────────────────────────────────────────────────
 
@@ -18,7 +23,14 @@ export interface NotificationPayload {
   priority?: number // 1-5, ntfy priority
   tags?: string[]
   actions?: string[]
+  severity?: number // 0-100; derived from priority when omitted
+  source?: string // e.g. 'correlator', 'dco' (shown in Discord)
+  link?: string // path inside Orion, e.g. /security/incidents/<id>
 }
+
+/** Alerts at or above this severity bypass quiet hours on Discord. */
+const QUIET_BYPASS_SEVERITY = 90
+const PRIORITY_SEVERITY: Record<number, number> = { 1: 10, 2: 25, 3: 50, 4: 75, 5: 95 }
 
 // ── Quiet hours ──────────────────────────────────────────────────────────────────
 
@@ -107,23 +119,54 @@ async function sendSlack(payload: NotificationPayload): Promise<boolean> {
   }
 }
 
+// ── Discord ────────────────────────────────────────────────────────────────────
+
+async function sendDiscord(payload: NotificationPayload, severity: number): Promise<void> {
+  try {
+    const channels = await prisma.notificationChannel.findMany({ where: { enabled: true, type: 'discord' } })
+    const base = (process.env.ORION_PUBLIC_URL || process.env.NEXTAUTH_URL || '').replace(/\/$/, '')
+    const link = base ? `${base}${payload.link ?? '/security'}` : undefined
+    const embed = buildAlertPayload({
+      title: payload.title, body: payload.body, severity, source: payload.source ?? 'orion-soc', link,
+    })
+    await Promise.allSettled(channels.map(async ch => {
+      let events: unknown
+      try { events = JSON.parse(ch.events) } catch { return }
+      if (!Array.isArray(events) || !events.includes('security_alert')) return
+      if (severity < (ch.minSeverity ?? 0)) return
+      const url = await resolveWebhookUrl(ch)
+      if (!url) { console.warn(`[notifications] No webhook URL available for channel ${ch.id}`); return }
+      if (await validateWebhookUrl('discord', url) || await isPrivateUrl(url)) {
+        console.warn(`[notifications] Refusing to post to a non-Discord or internal URL for channel ${ch.id}`)
+        return
+      }
+      const res = await postDiscordWebhook(url, embed)
+      if (!res.ok) console.warn(`[notifications] Discord delivery failed for channel ${ch.id}: ${res.error}`)
+    }))
+  } catch (e) {
+    console.error('[notifications] Discord dispatch error:', e)
+  }
+}
+
 // ── Send notification ──────────────────────────────────────────────────────────
 
 /**
  * Send a notification via all configured channels.
- * Respects quiet hours (silent unless priority >= 4).
- * Fire-and-forget — does not block the caller.
+ * Respects quiet hours (silent unless priority >= 4; Discord also passes at severity >= 90).
+ * Resolves once every channel has finished (Discord can take ~30 s with a 429 retry), so callers on
+ * a hot path (the correlator loop) must not await it: use `void sendNotification(...)`. Never rejects.
  */
 export async function sendNotification(
   payload: NotificationPayload,
   options: { urgent?: boolean } = {},
 ): Promise<void> {
-  const quiet = await isQuietHours()
-  if (quiet && !options.urgent && (payload.priority ?? 3) < 4) return
+  const suppressed = (await isQuietHours()) && !options.urgent && (payload.priority ?? 3) < 4
+  const severity = payload.severity ?? PRIORITY_SEVERITY[payload.priority ?? 3] ?? 50
 
   await Promise.allSettled([
-    sendNtfy(payload),
-    sendSlack(payload),
+    suppressed ? undefined : sendNtfy(payload),
+    suppressed ? undefined : sendSlack(payload),
+    !suppressed || severity >= QUIET_BYPASS_SEVERITY ? sendDiscord(payload, severity) : undefined,
   ])
 }
 
@@ -136,12 +179,16 @@ export async function notifyIncidentLinked(
   incidentId: string,
   investigationId: string,
   reason: string,
+  severity?: number,
 ): Promise<void> {
   await sendNotification({
     title: `Incident auto-linked to investigation`,
+    severity,
     body: `Incident ${incidentId.slice(0, 8)} linked to investigation ${investigationId.slice(0, 8)}\nReason: ${reason}`,
     priority: 3,
     tags: ['link'],
+    source: 'correlator',
+    link: `/security/incidents/${incidentId}`,
   })
 }
 
@@ -159,6 +206,7 @@ export async function notifyStatusChanged(
     body: `Investigation ${investigationId.slice(0, 8)} status changed from ${from} to ${to} by ${actor}`,
     priority: to === 'active' ? 4 : 3,
     tags: ['status'],
+    link: `/security/investigations/${investigationId}`,
   })
 }
 
@@ -176,6 +224,7 @@ export async function notifyMaliciousObservable(
     body: `${category}: ${observable} (confidence: ${confidence}%)\nInvestigation: ${investigationId.slice(0, 8)}`,
     priority: 5,
     tags: ['warning', 'malware'],
+    link: `/security/investigations/${investigationId}`,
   }, { urgent: true })
 }
 
@@ -191,5 +240,6 @@ export async function notifyWardenNote(
     body: `Investigation ${investigationId.slice(0, 8)}: ${content.slice(0, 200)}`,
     priority: 3,
     tags: ['memo'],
+    link: `/security/investigations/${investigationId}`,
   })
 }

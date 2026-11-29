@@ -14,6 +14,8 @@ x-orion-env: &orion-env
     AUTHENTIK_OIDC_CLIENT_SECRET: ${AUTHENTIK_OIDC_CLIENT_SECRET:-}
     AUTHENTIK_OIDC_LINK_BY_EMAIL: ${AUTHENTIK_OIDC_LINK_BY_EMAIL:-}
     AUTHENTIK_OIDC_VAULT_PATH: ${AUTHENTIK_OIDC_VAULT_PATH:-}
+    NOTIFICATION_VAULT_PREFIX: ${NOTIFICATION_VAULT_PREFIX:-orion/notification-channels}
+    ORION_PUBLIC_URL: ${ORION_PUBLIC_URL:-}
     ORION_ENCRYPTION_KEY: ${ORION_ENCRYPTION_KEY}
     ORION_UNSEALER_TOKEN: ${ORION_UNSEALER_TOKEN}
     VAULT_ADDR: https://vault-proxy:8200
@@ -86,6 +88,8 @@ x-orion-env: &orion-env
     CLAUDE_TOKEN_VAULT_PATH: ${CLAUDE_TOKEN_VAULT_PATH:-claude/oauth-token}
     # Host-agent webhook secret — must match the value passed to the vector service
     HOST_AGENT_WEBHOOK_SECRET: ${HOST_AGENT_WEBHOOK_SECRET:-}
+    # DCO flow webhook secret (Vector → /api/monitoring/security/webhooks/dco)
+    FLOW_WEBHOOK_SECRET: ${FLOW_WEBHOOK_SECRET:-}
     # Loki — log query proxy
     LOKI_URL: http://loki:3100
     # Read-only container view for the DCO container-health check (worker only; deploy/dco/README.md).
@@ -809,6 +813,7 @@ services:
       - "5514:5514/udp"
     environment:
       HOST_AGENT_WEBHOOK_SECRET: "${HOST_AGENT_WEBHOOK_SECRET:-}"
+      FLOW_WEBHOOK_SECRET: "${FLOW_WEBHOOK_SECRET:-}"
     volumes:
       - /var/log/journal:/var/log/journal:ro
       - vault-audit:/vault/audit:ro

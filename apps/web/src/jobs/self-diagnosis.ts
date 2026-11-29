@@ -7,7 +7,7 @@
  * groups them by fingerprint (source kind + normalized message, see
  * self-diagnosis-text.ts) and upserts one Bug per fingerprint.
  *
- * Severity (fixed rule, see severityFor): stale security source → high;
+ * Severity (fixed rule, see severityFor): stale security source or a failing integration check → high;
  * otherwise 3+ occurrences → medium; otherwise low. Severity is only ever
  * raised, never lowered, and never touched on a Bug a human has triaged.
  *

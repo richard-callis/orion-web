@@ -194,7 +194,7 @@ async function queryElk(since: Date, index: string, size: number): Promise<ElkEv
 export async function runElkPollerAll(): Promise<PollResult[]> {
   if (!ELK_URL) return []
   const envs = await prisma.environment.findMany({
-    where: { type: 'localhost', status: 'connected' },
+    where: { type: 'localhost', status: { in: ['connected', 'error'] } }, // `error`: ORION cannot call the gateway, but this source is read directly
     select: { id: true },
   })
   return Promise.all(envs.map((env) => runElkPoller(env.id)))
