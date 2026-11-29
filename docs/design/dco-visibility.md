@@ -307,7 +307,7 @@ A host timer plus a dead-man's switch is probably the minimum combination. Optio
 
 | Surface | Loading | Empty | Error | Stale / partial |
 |---|---|---|---|---|
-| Inventory | Skeleton rows | "No assets yet: configure UniFi or connect a cluster" + links | Banner with retry; keep last data (SWR) | Banner per stale source ("UniFi last data 2 h ago") |
+| Inventory | Skeleton rows | "No assets yet: configure UniFi or connect a cluster" + links; with a source enabled but no assets: "Waiting for the first sync… (UniFi configured)" (or "first sync … has not succeeded" when the source is stale) + Security sources link | Banner with retry; keep last data (SWR) | Banner per stale source ("UniFi last data 2 h ago") |
 | Host page | Per-panel skeletons; panels load independently | Traffic: "no traffic source configured" vs "no traffic in range"; Power: "no BMC / no window" | 404 "asset not found"; a merged id redirects | Each panel shows its source's age; LAN/WAN shows "lower bound" until phase 3 |
 | Flows | Existing spinner | "Flow collection not configured" vs "no flows match" | Backend message, filters kept | "Edge exporter stale" chip |
 | Source Health | Existing spinner | All DCO sources listed as not configured | Error banner with retry (new; today a failed fetch renders the empty state) | Existing stale/down badges |
