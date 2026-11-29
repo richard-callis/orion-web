@@ -38,6 +38,19 @@ describe('ArgoCDWatcher', () => {
     run.mockResolvedValue({ stdout: JSON.stringify({ items: [item('Failed')] }), stderr: '' })
     await w.poll()
     expect(report).toHaveBeenCalledTimes(2)
+    expect(report).toHaveBeenLastCalledWith(expect.anything(), { refresh: true }) // a rollout step is not a sync/health change: it must not close GitOps PRs
+    run.mockResolvedValue({ stdout: JSON.stringify({ items: [{ ...item('Failed'), status: { ...item('Failed').status, health: { status: 'Healthy' } } }] }), stderr: '' })
+    await w.poll()
+    expect(report).toHaveBeenLastCalledWith(expect.anything()) // a health change is
+  })
+
+  it('keeps every image of a large app (not just the first 20)', async () => {
+    const report = vi.fn(async () => {})
+    const images = Array.from({ length: 50 }, (_, i) => `ghcr.io/example/s${i}:1`)
+    run.mockResolvedValue({ stdout: JSON.stringify({ items: [{ ...app(), status: { ...app().status, summary: { images } } }] }), stderr: '' })
+    await new ArgoCDWatcher(report).poll()
+    const [[apps]] = report.mock.calls as unknown as [[Array<Record<string, any>>]]
+    expect(apps[0].images).toEqual(images)
   })
 
   it('reports a change at once, then re-sends unchanged state as a refresh', async () => {
@@ -99,7 +112,7 @@ describe('ArgoCDWatcher', () => {
     expect(report).toHaveBeenCalledTimes(3) // polls 0, 4 and 8
   })
 
-  it('drops a removed app on the next refresh, and sends nothing for an empty list', async () => {
+  it('drops a removed app on the next refresh, and reports an empty list once', async () => {
     const report = vi.fn(async () => {})
     const w = new ArgoCDWatcher(report)
     const two = { ...app(), metadata: { name: 'b', namespace: 'argocd' } }
@@ -112,7 +125,11 @@ describe('ArgoCDWatcher', () => {
     run.mockResolvedValue({ stdout: JSON.stringify({ items: [] }), stderr: '' })
     vi.advanceTimersByTime(REPORT_REFRESH_MS)
     await w.poll()
-    expect(report).toHaveBeenCalledTimes(2)
+    expect(report).toHaveBeenCalledTimes(3)
+    expect(report).toHaveBeenLastCalledWith([])
+    vi.advanceTimersByTime(REPORT_REFRESH_MS)
+    await w.poll()
+    expect(report).toHaveBeenCalledTimes(3)
   })
 
   it('reports nothing when ArgoCD cannot be read, so the state does go stale', async () => {

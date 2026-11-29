@@ -5,7 +5,7 @@ import type { ArgoApp } from './security/argocd-alerts'
 const NOW = new Date('2026-11-28T10:00:00Z')
 const SHA = 'abc1234def5678'
 const base: ArgoApp = { name: 'web', syncStatus: 'Synced', healthStatus: 'Healthy', revision: SHA, images: ['ghcr.io/example/web:abc1234'], operation: { phase: 'Succeeded', revision: SHA } }
-const env = (apps: ArgoApp[], ageSec = 30) => ({ id: 'e1', name: 'prod', metadata: { argocd: { reportedAt: new Date(NOW.getTime() - ageSec * 1000).toISOString(), applications: apps } } })
+const env = (apps: ArgoApp[], ageSec = 30, type = 'cluster') => ({ id: 'e1', name: 'prod', type, metadata: { argocd: { reportedAt: new Date(NOW.getTime() - ageSec * 1000).toISOString(), applications: apps } } })
 const v = (a: Partial<ArgoApp>, want = {}, ageSec = 30): Verdict => deploymentStatus(env([{ ...base, ...a }], ageSec), 'web', want, NOW).verdict
 
 describe('deployment_status verdict matrix', () => {
@@ -27,12 +27,27 @@ describe('deployment_status verdict matrix', () => {
     ['expected image not yet in the app', {}, { image: 'ghcr.io/example/web:new' }, 'pending'],
     ['expected image rolled out but degraded', { healthStatus: 'Degraded' }, { image: 'ghcr.io/example/web:abc1234' }, 'degraded'],
     ['an older failed sync is not the awaited revision', { syncStatus: 'OutOfSync', operation: { phase: 'Failed', revision: 'old1234' } }, { revision: 'fff9999' }, 'pending'],
-    ['short expected revision is refused', {}, { revision: 'abc' }, 'pending'],
+    ['out of sync but the expected image runs healthy', { syncStatus: 'OutOfSync', operation: { phase: 'Succeeded', revision: SHA } }, { image: 'ghcr.io/example/web:abc1234' }, 'healthy'],
+    ['out of sync and healthy without an expectation', { syncStatus: 'OutOfSync', operation: { phase: 'Succeeded', revision: SHA } }, {}, 'pending'],
+    ['comparison error (sync Unknown with a message)', { syncStatus: 'Unknown', message: 'ComparisonError: manifest generation failed' }, {}, 'failed'],
+    ['an older failed sync (before since) is not ours', { syncStatus: 'OutOfSync', operation: { phase: 'Failed', finishedAt: '2026-11-28T09:00:00Z' } }, { image: 'ghcr.io/example/web:new', since: '2026-11-28T09:30:00Z' }, 'pending'],
+    ['a failed sync after since is ours', { syncStatus: 'OutOfSync', operation: { phase: 'Failed', finishedAt: '2026-11-28T09:45:00Z' } }, { image: 'ghcr.io/example/web:new', since: '2026-11-28T09:30:00Z' }, 'failed'],
   ])('%s', (_n, app, want, expected) => { expect(v(app, want)).toBe(expected) })
 
   it('old data is stale whatever the app says', () => {
     expect(v({}, {}, 11 * 60)).toBe('stale')
-    expect(deploymentStatus({ id: 'e', name: 'n', metadata: {} }, 'web', {}, NOW)).toMatchObject({ verdict: 'stale', reportedAt: null })
+    expect(deploymentStatus({ id: 'e', name: 'n', type: 'cluster', metadata: {} }, 'web', {}, NOW)).toMatchObject({ verdict: 'stale', reportedAt: null, reason: expect.stringContaining('no Argo CD data') })
+  })
+
+  it('a Docker environment is not an Argo CD environment, whatever its metadata holds', () => {
+    expect(deploymentStatus(env([{ ...base, healthStatus: 'Degraded' }], 30, 'docker'), 'web', {}, NOW)).toMatchObject({ verdict: 'stale', reason: 'not an Argo CD (cluster) environment' })
+  })
+
+  it('matches expectedImage against every stored image, but shows only the first 20', () => {
+    const images = [...Array.from({ length: 150 }, (_, i) => `ghcr.io/example/s${i}:1`), 'ghcr.io/example/mine:2']
+    const r = deploymentStatus(env([{ ...base, images }]), 'web', { image: 'ghcr.io/example/mine:2' }, NOW)
+    expect(r).toMatchObject({ verdict: 'healthy', expected: { image: { matched: true } } })
+    expect(r.images).toHaveLength(20)
   })
 
   it('an unknown app is pending and lists the known apps', () => {
@@ -45,7 +60,7 @@ describe('deployment_status verdict matrix', () => {
     const r = deploymentStatus(env([{ ...base, syncStatus: 'OutOfSync', revision: 'new5678', resources: [{ kind: 'Deployment', name: 'web', status: 'OutOfSync', health: 'Progressing' }] }]), 'web', { image: 'ghcr.io/example/web:abc1234', revision: 'new5678' }, NOW)
     expect(r).toMatchObject({
       sync: { status: 'OutOfSync', desiredRevision: 'new5678', syncedRevision: SHA }, ageSec: 30,
-      expected: { image: 'ghcr.io/example/web:abc1234', matched: true, revision: 'new5678' },
+      expected: { image: { value: 'ghcr.io/example/web:abc1234', matched: true }, revision: { value: 'new5678', matched: false } },
       resources: [{ kind: 'Deployment', name: 'web', sync: 'OutOfSync', health: 'Progressing', workload: true }],
     })
   })

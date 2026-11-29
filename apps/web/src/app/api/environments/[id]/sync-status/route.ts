@@ -52,7 +52,8 @@ export async function POST(
   const currentMeta = (env.metadata as Record<string, unknown>) ?? {}
   const newMeta = JSON.parse(JSON.stringify({
     ...currentMeta,
-    argocd: {
+    // No Applications left: drop the stored state so the environment goes back to "no Argo CD data".
+    argocd: applications.length === 0 ? undefined : {
       applications,
       reportedAt: new Date().toISOString(),
       overallHealth,

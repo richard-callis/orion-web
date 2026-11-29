@@ -5,7 +5,7 @@ import { MANAGEMENT_TOOL_DEFS } from '@/lib/management-tools'
 // type from its title/description and inject only the relevant groups plus core
 // always-available tools. Falls back to the full inventory when no type matches.
 const TOOL_GROUPS: Record<string, string[]> = {
-  deployment:    ['gitops_propose', 'gitops_ls', 'gitea_merge_pr', 'validate_manifest', 'orion_cluster_health', 'get_deployment_template', 'list_deployment_templates'],
+  deployment:    ['gitops_propose', 'gitops_ls', 'gitea_merge_pr', 'validate_manifest', 'orion_cluster_health', 'get_deployment_template', 'list_deployment_templates', 'deployment_status'],
   investigation: ['knowledge_search', 'orion_get_environment', 'spawn_agent'],
   incident:      ['security_propose_action', 'observable_add', 'observable_set_verdict', 'investigation_create', 'investigation_update'],
   coordination:  ['orion_create_task', 'orion_assign_task', 'orion_escalate_task', 'orion_close_task', 'spawn_agent'],

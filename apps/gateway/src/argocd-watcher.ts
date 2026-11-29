@@ -32,7 +32,7 @@ export interface ArgoCDApp {
 export interface ArgoCDResource { kind: string; name: string; namespace: string; status: string; health: string; message: string }
 
 const MAX_RESOURCES = 20
-const MAX_IMAGES = 20
+const MAX_IMAGES = 200 // an app-of-apps (or a recursive root app) can run every service's image; each is clipped to 300 chars
 const WORKLOADS = new Set(['Deployment', 'StatefulSet', 'DaemonSet', 'Rollout'])
 const clip = (v: unknown, n = 300) => (typeof v === 'string' ? v.slice(0, n) : '')
 
@@ -52,6 +52,7 @@ export const REPORT_REFRESH_MS = 3.5 * 60_000
 export class ArgoCDWatcher {
   private timer?: ReturnType<typeof setInterval>
   private lastState: Map<string, string> = new Map() // name → JSON snapshot for change detection
+  private lastKeys: Map<string, string> = new Map() // name → sync/health/revision: only a change here is a report without `refresh`
   private lastReportAt = 0
 
   constructor(
@@ -104,14 +105,17 @@ export class ArgoCDWatcher {
     const apps: ArgoCDApp[] = items.map((item: unknown) => parseApp(item))
     const changed: ArgoCDApp[] = []
 
-    const pendingUpdates: Array<{ key: string; snapshot: string }> = []
+    const pendingUpdates: Array<{ key: string; snapshot: string; reportKey: string }> = []
+    let syncChanged = false
     for (const app of apps) {
       const key = app.name
+      const reportKey = `${app.syncStatus}:${app.healthStatus}:${app.revision}`
       // The operation phase and each resource's state are part of it: a rollout moving along must reach ORION within a poll.
-      const snapshot = `${app.syncStatus}:${app.healthStatus}:${app.revision}:${app.operation?.phase ?? ''}:${(app.resources ?? []).map(r => `${r.kind}/${r.name}=${r.status}/${r.health}`).join(',')}:${(app.images ?? []).join(',')}`
+      const snapshot = `${reportKey}:${app.operation?.phase ?? ''}:${(app.resources ?? []).map(r => `${r.kind}/${r.name}=${r.status}/${r.health}`).join(',')}:${(app.images ?? []).join(',')}`
       if (this.lastState.get(key) !== snapshot) {
-        pendingUpdates.push({ key, snapshot })
+        pendingUpdates.push({ key, snapshot, reportKey })
         changed.push(app)
+        if (this.lastKeys.get(key) !== reportKey) syncChanged = true
       }
     }
 
@@ -120,10 +124,19 @@ export class ArgoCDWatcher {
       console.log(`[argocd-watcher] ${isFirstPoll ? 'Initial state' : 'State changed'}: ${changed.map(a => `${a.name}=${a.syncStatus}/${a.healthStatus}`).join(', ')}`)
       // M5 fix: commit state AFTER a successful onChanged so a failed report
       // is retried on the next poll instead of being silently lost.
-      await this.onChanged(apps) // send full state, not just changed apps
-      for (const { key, snapshot } of pendingUpdates) {
+      // Only a sync/health/revision change may close GitOps PRs; a rollout step (operation, resources, images) is a refresh.
+      if (syncChanged) await this.onChanged(apps) // send full state, not just changed apps
+      else await this.onChanged(apps, { refresh: true })
+      for (const { key, snapshot, reportKey } of pendingUpdates) {
         this.lastState.set(key, snapshot)
+        this.lastKeys.set(key, reportKey)
       }
+      this.lastReportAt = startedAt
+    } else if (apps.length === 0 && this.lastState.size > 0) {
+      // The last Application is gone: say so once, so ORION stops showing it and the source returns to not configured.
+      await this.onChanged([])
+      this.lastState.clear()
+      this.lastKeys.clear()
       this.lastReportAt = startedAt
     } else if (apps.length > 0 && startedAt - this.lastReportAt >= this.refreshMs) {
       await this.onChanged(apps, { refresh: true })

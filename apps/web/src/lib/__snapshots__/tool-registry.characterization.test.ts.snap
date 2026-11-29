@@ -1878,7 +1878,7 @@ Use this after completing or investigating any task. Structure content for maxim
   {
     "availableIn": "both",
     "category": "gitops",
-    "description": "Watch a deployment end-to-end: status of one Argo CD Application from the gateway's cached state (desired vs synced revision, sync status, last operation, health, images, resources) and one verdict: pending | syncing | progressing | healthy | degraded | failed | stale. Pass expectedImage (or expectedRevision) to know whether YOUR change is what is running. Read-only and cheap: poll every 30-60 s; data is at most ~3.5 min old (see ageSec). Never triggers a sync.",
+    "description": "Watch a deployment end-to-end: status of one Argo CD Application from the gateway's cached state (desired vs synced revision, sync status, last operation, health, images, resources) and one verdict: pending | syncing | progressing | healthy | degraded | failed | stale. Pass expectedImage (or expectedRevision) to know whether YOUR change is what is running, and since (ISO time your pin PR merged) to ignore an older failed sync. Read-only and cheap, but Argo CD refreshes about every 3 min: if it returns pending/syncing/progressing, do other verification first and call again, at most ~6 times. Changes arrive within ~1 min; unchanged state is re-sent about every 4 min; stale after 10 min (see ageSec). Replica counts, per-workload images and Kubernetes warning events are not collected; use kubectl_get / kubectl_describe for those. Never triggers a sync.",
     "hasHandler": true,
     "inputSchema": {
       "properties": {
@@ -1895,7 +1895,11 @@ Use this after completing or investigating any task. Structure content for maxim
           "type": "string",
         },
         "expectedRevision": {
-          "description": "Git commit SHA (7+ chars) that must be synced",
+          "description": "GitOps repo commit SHA (7+ hex chars) that must be synced",
+          "type": "string",
+        },
+        "since": {
+          "description": "ISO time the change was merged; a failed sync that finished before it is ignored",
           "type": "string",
         },
       },

@@ -53,9 +53,28 @@ describe('Argo CD alert states', () => {
   })
 
   it('the grace period is configurable', async () => {
-    h.db.t.securityConfig.push({ id: 'c1', environmentId: null, key: 'argocd.graceMin', value: JSON.stringify({ degraded: 1 }) })
+    h.db.t.securityConfig.push({ id: 'c1', environmentId: null, key: 'dco.argocd.graceMin', value: JSON.stringify({ degraded: 1 }) })
     await tick(0, [app({ healthStatus: 'Degraded' })]); expect(events()).toEqual([])
     await tick(1, [app({ healthStatus: 'Degraded' })]); expect(events()).toHaveLength(1)
+  })
+
+  it('an invalid grace value is ignored: the default applies', async () => {
+    h.db.t.securityConfig.push({ id: 'c1', environmentId: null, key: 'dco.argocd.graceMin', value: JSON.stringify({ degraded: 'x', missing: -1, bogus: 1 }) })
+    for (let m = 0; m < 5; m++) await tick(m, [app({ healthStatus: 'Degraded' })])
+    expect(events()).toEqual([])
+    await tick(5, [app({ healthStatus: 'Degraded' })])
+    expect(events()).toHaveLength(1)
+  })
+
+  it('a retry of a failed sync is the same episode: Failed -> Running -> Failed raises one event and no recovery', async () => {
+    const failed = (finishedAt: string) => app({ syncStatus: 'OutOfSync', operation: { phase: 'Failed', finishedAt } })
+    await tick(0, [failed('2026-11-28T09:59:00Z')])
+    await tick(1, [app({ syncStatus: 'OutOfSync', operation: { phase: 'Running' } })])
+    await tick(2, [failed('2026-11-28T10:01:30Z')])
+    expect(events('argocd.app.sync_failed')).toHaveLength(1)
+    expect(events('argocd.app.sync_failed')[0].title).toBe('Argo CD sync operation failed')
+    await tick(3, [app({ operation: { phase: 'Succeeded' } })])
+    expect(events('argocd.app.sync_failed')[0].title).toBe('Argo CD sync operation failed (recovered)')
   })
 
   it('Suspended: informational, only when a known app becomes suspended', async () => {
@@ -66,10 +85,10 @@ describe('Argo CD alert states', () => {
     expect(events()).toMatchObject([{ type: 'argocd.app.suspended', severity: 20, title: 'Argo CD application suspended', rawEvent: { app: 'b' } }])
   })
 
-  it('an app that disappears resolves its open alert', async () => {
+  it('an app that disappears has its open alert retitled as removed, not recovered', async () => {
     for (let m = 0; m <= 5; m++) await tick(m, [app({ healthStatus: 'Degraded' })])
     await tick(6, [app({ name: 'other' })])
-    expect(events()[0]).toMatchObject({ title: 'Argo CD application degraded (recovered)', rawEvent: { removed: true } })
+    expect(events()[0]).toMatchObject({ title: 'Argo CD application degraded (removed)', rawEvent: { removed: true } })
   })
 
   it('stale data (the watcher stopped reporting) judges nothing and keeps the timers; no data is skipped', async () => {
@@ -86,9 +105,22 @@ describe('app-of-apps attribution', () => {
   const child = app({ name: 'child', healthStatus: 'Degraded', resources: [{ kind: 'Deployment', name: 'api', namespace: 'prod', status: 'Synced', health: 'Degraded', message: 'ProgressDeadlineExceeded' }, { kind: 'Service', name: 'api', status: 'Synced', health: 'Healthy' }] })
   const parent = app({ name: 'root', healthStatus: 'Degraded', resources: [{ kind: 'Application', name: 'child', namespace: 'argocd', status: 'Synced', health: 'Degraded' }, { kind: 'Application', name: 'fine', status: 'Synced', health: 'Healthy' }] })
 
-  it('names the child app and its unhealthy resource in rawEvent', async () => {
+  it('the parent raises no event of its own when only the degraded child explains it; the child does', async () => {
     for (let m = 0; m <= 5; m++) await tick(m, [parent, child])
-    expect(events()[0].rawEvent.causes).toEqual([expect.objectContaining({ kind: 'Application', name: 'child', child: expect.objectContaining({ app: 'child', healthStatus: 'Degraded', causes: [expect.objectContaining({ kind: 'Deployment', name: 'api', message: 'ProgressDeadlineExceeded' })] }) })])
+    expect(events()).toHaveLength(1)
+    expect(events()[0]).toMatchObject({ type: 'argocd.app.degraded', rawEvent: { app: 'child' } })
+  })
+
+  it('names the child app and its unhealthy resource in rawEvent when the parent has other causes too', async () => {
+    const mixed = { ...parent, resources: [...parent.resources!, { kind: 'Service', name: 'lb', status: 'Synced', health: 'Degraded' }] }
+    for (let m = 0; m <= 5; m++) await tick(m, [mixed, child])
+    const rootEvent = events().find((e: any) => e.rawEvent.app === 'root')
+    expect(rootEvent.rawEvent.causes).toEqual([expect.objectContaining({ kind: 'Application', name: 'child', child: expect.objectContaining({ app: 'child', healthStatus: 'Degraded', causes: [expect.objectContaining({ kind: 'Deployment', name: 'api', message: 'ProgressDeadlineExceeded' })] }) }), expect.objectContaining({ kind: 'Service', name: 'lb' })])
+  })
+
+  it('an app that lists itself is not expanded into itself', () => {
+    const self = app({ name: 'root', resources: [{ kind: 'Application', name: 'root', health: 'Degraded' }] })
+    expect(causesOf(self, new Map([['root', self]]))).toEqual([expect.not.objectContaining({ child: expect.anything() })])
   })
 
   it('terminates on an Application cycle and stays bounded', () => {

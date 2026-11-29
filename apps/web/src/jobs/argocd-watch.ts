@@ -10,7 +10,7 @@ import { DCO_ENV_SOURCES } from '@/lib/security/dco-sources'
 
 export async function runArgoCDWatch(now = new Date()): Promise<number> {
   const withData: string[] = []
-  for (const env of await prisma.environment.findMany({ select: { id: true, metadata: true } })) {
+  for (const env of await prisma.environment.findMany({ where: { type: 'cluster' }, select: { id: true, metadata: true } })) {
     const meta = ((env.metadata ?? {}) as { argocd?: ArgoMeta }).argocd
     const reportedAt = meta?.reportedAt ? new Date(meta.reportedAt) : null
     if (!reportedAt || Number.isNaN(reportedAt.getTime()) || !meta?.applications?.length) continue
