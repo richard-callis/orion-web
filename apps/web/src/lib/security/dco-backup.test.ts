@@ -4,6 +4,7 @@ import { fakeDb } from './dco-fake-db.testutil'
 const h = vi.hoisted(() => ({ db: null as any }))
 vi.mock('@/lib/db', () => ({ get prisma() { return h.db.prisma } }))
 
+import { setConfigJson } from './dco-config'
 import { estimate, msPerPercent, recordSample, runSummaries, stalled, syncBackups, type LonghornPart, type Sample } from './dco-backup'
 
 const T0 = new Date('2026-11-22T00:00:00Z').getTime(), MIN = 60_000, TB = 1e12
@@ -65,9 +66,10 @@ const lh = (backups: any[], extra: Partial<LonghornPart['items']> = {}): Longhor
 })
 const events = () => h.db.t.securityEvent
 
-beforeEach(() => {
+beforeEach(async () => {
   h.db = fakeDb()
   h.db.prisma.environmentSourceHealth = { upsert: vi.fn(async () => ({})), count: vi.fn(async () => 1) }
+  await setConfigJson('dco.k8s', { environmentIds: ['env', 'env2'] })
 })
 
 describe('syncBackups', () => {
@@ -195,7 +197,7 @@ describe('syncBackups: edge cases', () => {
     await syncBackups('env', lh([bk('b1', 'Error', 2)]), at(60))
     expect(events().map((e: any) => e.title).sort()).toEqual(['Backup failed', 'Backup stalled: no progress'])
 
-    h.db = fakeDb(); h.db.prisma.environmentSourceHealth = { upsert: vi.fn(async () => ({})), count: vi.fn(async () => 1) }
+    h.db = fakeDb(); h.db.prisma.environmentSourceHealth = { upsert: vi.fn(async () => ({})), count: vi.fn(async () => 1) }; await setConfigJson('dco.k8s', { environmentIds: ['env'] })
     for (const [m, p] of [[0, 0], [10, 1], [20, 2]]) await syncBackups('env', lh([bk('b1', 'InProgress', p)]), at(m))
     await syncBackups('env', lh([bk('b1', 'InProgress', 2)]), at(51))
     await syncBackups('env', lh([bk('b1', 'InProgress', 3)]), at(60))
@@ -216,6 +218,38 @@ describe('syncBackups: edge cases', () => {
     await syncBackups('env', two(2), at(121))
     await syncBackups('env', two(2), at(122))
     expect(over()).toEqual(['Backup will overrun its power window (back on schedule)'])
+  })
+
+  it('an overrun that did not happen is retitled when the backups finish inside the window', async () => {
+    await nas()
+    const over = () => events().filter((e: any) => e.type === 'dco.backup.window_overrun').map((e: any) => e.title)
+    for (const [m, p] of [[0, 0], [60, 1], [120, 2]]) await syncBackups('env', lh([bk('b1', 'InProgress', p)]), at(m))
+    expect(over()).toEqual(['Backup will overrun its power window'])
+    await syncBackups('env', lh([bk('b1', 'Completed', 100)]), at(200))
+    expect(over()).toEqual(['Backup will overrun its power window (back on schedule)'])
+  })
+
+  it('a disabled environment gets no rows back and its ETA no longer counts toward the overrun', async () => {
+    const { run } = await nas()
+    for (const [m, p] of [[0, 0], [60, 1], [120, 2]]) await syncBackups('env2', lh([bk('slow', 'InProgress', p)]), at(m))
+    expect(run.detail.backupsEtaAt).not.toBeNull()
+    await setConfigJson('dco.k8s', { environmentIds: ['env'] }) // env2 disabled
+    for (const [m, p] of [[121, 10], [122, 20], [123, 30]]) await syncBackups('env', lh([bk('fast', 'InProgress', p)]), at(m))
+    expect(Object.keys(run.detail.backups)).toEqual(['env'])
+    expect(run.detail.backupsEtaAt.getTime()).toBeLessThan(at(300).getTime())
+    h.db.prisma.environmentSourceHealth.count.mockResolvedValue(0)
+    const before = h.db.t.backupJob.length
+    await syncBackups('env2', lh([bk('slow', 'InProgress', 3)]), at(124))
+    expect(h.db.t.backupJob).toHaveLength(before)
+  })
+
+  it('an Error present at the baseline stays history after the rows are deleted and the baseline reset', async () => {
+    await syncBackups('env', lh([bk('old', 'Error', 0)]), at(0))
+    await syncBackups('env', lh([bk('old', 'Error', 0)]), at(1))
+    h.db.t.backupJob.length = 0 // the Sources PUT deleted the rows and reset the baseline
+    await setConfigJson('dco.backup.baselined.env', false)
+    await syncBackups('env', lh([bk('old', 'Error', 0)]), at(2))
+    expect(events()).toEqual([])
   })
 
   it('counts the volumes still to start, at the current rate, toward the overrun', async () => {
@@ -284,6 +318,12 @@ describe('runSummaries', () => {
     const running = { ...j('vol-b', 'InProgress', 20_000, null), etaAt: eta, rateBps: 1e6 }
     expect(runSummaries(it2, [running])).toEqual([{ job: 'bulk', done: 0, remaining: 2, endsAt: new Date(eta.getTime() + 1000 * 1000) }])
     expect(runSummaries(it2, [{ ...running, rateBps: null }])[0].endsAt).toBeNull()
+  })
+  it('does not queue a volume whose own backup is already running (concurrency > 1)', () => {
+    const items = lh([]).items
+    const it2 = { ...items, volumes: [{ name: 'vol-b', size: 1e12, actualSize: 1e12, recurringJobs: ['recurring-job-group.longhorn.io/media'] }, { name: 'vol-c', size: 5e12, actualSize: 5e12, recurringJobs: ['recurring-job-group.longhorn.io/media'] }] }
+    const eta = at(500), run = (volume: string) => ({ ...j(volume, 'InProgress', 20_000, null), etaAt: eta, rateBps: 1e6 })
+    expect(runSummaries(it2, [run('vol-b'), run('vol-c')])[0]).toMatchObject({ job: 'bulk', done: 0, remaining: 2, endsAt: eta })
   })
   it('on a start-time tie, the unfinished backup is the volume\'s latest', () => {
     expect(runSummaries(lh([]).items, [j('vol-a', 'InProgress', 5, null), j('vol-a', 'Completed', 5, 6)])).toEqual([{ job: 'weekly', done: 0, remaining: 1, endsAt: null }])

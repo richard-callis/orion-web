@@ -209,6 +209,12 @@ describe('k8s inventory toggle', () => {
     expect(JSON.parse(h.cfg.get('dco.k8s.status.e1')!)).toEqual({ lastOkAt: null, lastError: null, lastErrorAt: null })
   })
 
+  it('re-enabling an environment resets its backup baseline, so old failed backups are history again', async () => {
+    h.cfg.set('dco.backup.baselined.e1', 'true')
+    await put({ k8s: { environmentIds: ['e1'] } })
+    expect(JSON.parse(h.cfg.get('dco.backup.baselined.e1')!)).toBe(false)
+  })
+
   it('shows the last k8s status and back-off per environment', async () => {
     h.cfg.set('dco.k8s.status.e1', JSON.stringify({ lastOkAt: null, lastError: 'Unknown tool: dco_k8s_snapshot', lastErrorAt: 'y' }))
     expect((await (await GET()).json()).k8s.status.e1.lastError).toMatch(/Unknown tool/)

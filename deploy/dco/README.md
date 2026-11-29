@@ -98,7 +98,7 @@ orphaned (and overdue when it runs over).
 
 No new job or installer step: the existing "DCO k8s inventory sync" (every minute, per environment enabled under Sources → Kubernetes) mirrors the `longhorn` part of
 `dco_k8s_snapshot` into `BackupJob` (progress, rolling rate, ETA, state) and creates the `longhorn_backups` health row on the first successful read (until then it shows
-as not configured). Events: `dco.backup.stalled` (50: no progress for more than max(30 min, 3 × the observed time per 1 %), or 2 h before any progress was seen),
+as not configured). Events: `dco.backup.stalled` (50: no progress for more than max(30 min, 3 × the observed time per 1 %), or 2 h before a pace is known (until progress has moved twice since Orion first saw the backup)),
 `dco.backup.failed` (60), `dco.backup.window_overrun` (50). Rule: `dco_backup`.
 
 To link running backups to the NAS's window, flag that window (there is no form for it yet):

@@ -7,7 +7,7 @@
 import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { emit } from './dco-inventory'
-import { getConfigJson, setConfigJson } from './dco-config'
+import { getConfigJson, setConfigJson, type K8sSettings } from './dco-config'
 import { DCO_ENV_SOURCES } from './dco-sources'
 
 export interface LonghornPart {
@@ -79,7 +79,8 @@ export function runSummaries(lh: LonghornPart['items'], jobs: Array<{ volume: st
     }
     const done = run.filter(j => j.state === 'Completed').length
     // Volumes of a sequential run have no Backup CR until their turn: add their size at the current rate to the running ETA.
-    const queued = vols.filter(v => !run.some(j => j.volume === v.name)).reduce((n, v) => n + (v.actualSize ?? v.size ?? 0), 0)
+    // A volume whose own backup is still running (concurrency > 1) is not queued: its ETA is already counted on its own.
+    const queued = vols.filter(v => !run.some(j => j.volume === v.name) && TERMINAL.has(latest.get(v.name)?.state ?? 'Completed')).reduce((n, v) => n + (v.actualSize ?? v.size ?? 0), 0)
     const cur = run[0], endsAt = cur.etaAt && (queued === 0 ? cur.etaAt : cur.rateBps ? new Date(cur.etaAt.getTime() + queued / cur.rateBps * 1000) : null)
     return [{ job: r.name, done, remaining: vols.length - done, endsAt: endsAt ?? null }]
   })
@@ -91,6 +92,8 @@ const STALLED = 'Backup stalled: no progress', OVERRUN = 'Backup will overrun it
 
 export async function syncBackups(envId: string, lh: LonghornPart, now = new Date()) {
   const { backups, volumes } = lh.items
+  // An environment disabled mid-run (the Sources PUT deleted its rows) must not get its rows or window detail back.
+  if (!(await prisma.environmentSourceHealth.count({ where: { environmentId: envId, source: 'k8s_inventory' } }))) return
   const stKey = `dco.backup.status.${envId}`
   if (!lh.ok || !backups) { // a failed listing is not "no backups": keep the last state, let the health row go stale, say why
     await setConfigJson(stKey, { lastError: (lh.error ?? 'backups listing failed').slice(0, 300), lastErrorAt: now.toISOString() })
@@ -125,7 +128,7 @@ export async function syncBackups(envId: string, lh: LonghornPart, now = new Dat
     // One event per stall episode (keyed by when progress last moved), so a second stall of the same backup is a new event.
     const stallKey = (s: Sample[]) => `dco.backup.stalled:${envId}:${b.name}:${new Date(s[s.length - 1][0]).toISOString()}`
     if (!terminal && stalled(samples, now.getTime())) await emit('dco.backup.stalled', 'longhorn_backups', 50, STALLED, stallKey(samples), raw, now, envId)
-    else if (was && state !== 'Error' && os.length && (was.progress !== progress || state === 'Completed') && await prisma.securityEvent.findFirst({ where: { dedupKey: stallKey(os), source: 'longhorn_backups', title: STALLED }, select: { id: true } })) {
+    else if (was && state !== 'Error' && os.length && (was.progress !== progress || (state === 'Completed' && was.state !== 'Completed')) && await prisma.securityEvent.findFirst({ where: { dedupKey: stallKey(os), source: 'longhorn_backups', title: STALLED }, select: { id: true } })) {
       await emit('dco.backup.stalled', 'longhorn_backups', 50, 'Backup stalled (progress resumed)', stallKey(os), { ...raw, resumedAt: now }, now, envId)
     }
     // Only a change into Error alerts: backups that were already failed when Orion started watching are history.
@@ -163,7 +166,9 @@ async function openLinkedRun(): Promise<WindowRun | null> {
  */
 async function linkWindow(run: WindowRun, active: Array<{ name: string; etaAt: Date | null; progress: number }>, runs: ReturnType<typeof runSummaries>, now: Date, envId: string) {
   const prev = (run.detail as Record<string, unknown> | null) ?? {}
-  const at = (m: unknown) => (m && typeof m === 'object' && !Array.isArray(m) ? (m as Record<string, unknown>) : {})
+  // Only environments still enabled count: a disabled one's entry would keep a stale ETA on the run until it closes.
+  const enabled = new Set((await getConfigJson<K8sSettings>('dco.k8s'))?.environmentIds ?? [])
+  const at = (m: unknown) => (m && typeof m === 'object' && !Array.isArray(m) ? Object.fromEntries(Object.entries(m as Record<string, unknown>).filter(([k]) => enabled.has(k))) : {})
   if (!active.length && !(envId in at(prev.backups))) return
   const known = [...active.flatMap(j => j.etaAt ?? []), ...runs.flatMap(r => r.endsAt ?? [])]
   const lastEta = known.length ? new Date(Math.max(...known.map(d => d.getTime()))) : null
@@ -174,12 +179,15 @@ async function linkWindow(run: WindowRun, active: Array<{ name: string; etaAt: D
   const detail = { ...prev, backups: set(prev.backups, backups), etas, runs: set(prev.runs, runs), backupsEtaAt }
   // Guarded: an owner who closed the run meanwhile keeps their closeReason and the run stays free of backup detail.
   if (JSON.stringify(detail) !== JSON.stringify(run.detail)) await prisma.powerWindowRun.updateMany({ where: { id: run.id, closedAt: null }, data: { detail: detail as Prisma.InputJsonValue } })
-  if (!active.length || !backupsEtaAt) return
   const limit = Math.min(run.expectedOffAt?.getTime() ?? Infinity, run.openedAt.getTime() + run.maxDurationMin * MIN)
+  const key = `dco.backup.window_overrun:${run.id}`
+  // Every linked backup finished: a forecast overrun that did not happen is retitled, as for a resumed stall.
+  const finished = !active.length && !backupsEtaAt && now.getTime() <= limit
+  if (!finished && (!active.length || !backupsEtaAt)) return
   const asset = await prisma.asset.findUnique({ where: { id: run.assetId } })
   if (!asset) return
-  const key = `dco.backup.window_overrun:${run.id}`, raw = { environmentId: envId, assetId: asset.id, src_ip: asset.primaryIp, runId: run.id, backups, runs, etaAt: backupsEtaAt, windowOffAt: new Date(limit) }
-  if (backupsEtaAt.getTime() <= limit) {
+  const raw = { environmentId: envId, assetId: asset.id, src_ip: asset.primaryIp, runId: run.id, backups, runs, etaAt: backupsEtaAt, windowOffAt: new Date(limit) }
+  if (finished || (backupsEtaAt?.getTime() ?? 0) <= limit) {
     if (await prisma.securityEvent.findFirst({ where: { dedupKey: key, source: 'longhorn_backups', title: OVERRUN }, select: { id: true } })) {
       await emit('dco.backup.window_overrun', 'longhorn_backups', 50, `${OVERRUN} (back on schedule)`, key, { ...raw, resumedAt: now }, now, envId)
     }

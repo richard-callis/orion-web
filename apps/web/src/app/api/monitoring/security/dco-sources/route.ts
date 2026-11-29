@@ -116,6 +116,7 @@ export async function PUT(request: Request) {
       // A newly enabled environment starts without back-off; as for UniFi, only creation sets lastSeenAt.
       await setConfigJson(`dco.k8s.backoff.${id}`, { until: new Date(0).toISOString(), failures: 0 })
       await setConfigJson(`dco.k8s.status.${id}`, { lastOkAt: null, lastError: null, lastErrorAt: null })
+      await setConfigJson(`dco.backup.baselined.${id}`, false) // its backup rows are gone: the first sync is a fresh baseline
       await prisma.environmentSourceHealth.upsert({ where: { environmentId_source: { environmentId: id, source: 'k8s_inventory' } }, update: {}, create: { environmentId: id, source: 'k8s_inventory', lastSeenAt: new Date(), staleAfterMs: DCO_ENV_SOURCES.k8s_inventory } })
     }
     await prisma.environmentSourceHealth.deleteMany({ where: { source: { in: ['k8s_inventory', 'longhorn_backups'] }, environmentId: { notIn: k8sIds } } })
