@@ -1,0 +1,102 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { fakeDb } from '@/lib/security/dco-fake-db.testutil'
+
+const h = vi.hoisted(() => ({ db: null as any, audit: null as any, redis: null as any }))
+vi.mock('@/lib/db', () => ({ get prisma() { return h.db.prisma } }))
+vi.mock('@/lib/audit', () => ({ logAudit: (a: unknown) => h.audit(a) }))
+vi.mock('@/lib/rate-limit-redis', () => ({ getRedisClient: async () => h.redis }))
+
+const admin = { id: 'admin-1', role: 'admin' }
+let r: typeof import('./settings-registry')
+const sys = (key: string) => h.db.t.systemSetting.find((x: any) => x.key === key)
+const sec = (key: string) => h.db.t.securityConfig.find((x: any) => x.key === key)
+
+beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-01T00:00:00Z'))
+  const store: Record<string, number> = {}
+  h.db = fakeDb(); h.audit = vi.fn(async () => {})
+  h.redis = { get: async (k: string) => (k in store ? String(store[k]) : null), incr: async (k: string) => (store[k] = (store[k] ?? 0) + 1) }
+  vi.resetModules()
+  r = await import('./settings-registry')
+})
+afterEach(() => vi.useRealTimers())
+
+describe('seed', () => {
+  it('inserts every default in the right store, and never overwrites an edit', async () => {
+    expect((await r.seedSettings()).length).toBe(r.SETTINGS.length)
+    expect(sys('socQuietHours').value).toEqual({ start: '23:00', end: '07:00', enabled: false })
+    expect(JSON.parse(sec('dco.f.pvc.warnPct').value)).toBe(85)
+    await r.changeSetting('dco.f.pvc.warnPct', 70, admin)
+    await r.changeSetting('socQuietHours', { start: '22:00', end: '06:00', enabled: true }, admin)
+    expect(await r.seedSettings()).toEqual([])
+    expect(await r.getSetting('dco.f.pvc.warnPct', { cached: false })).toBe(70)
+    expect(sys('socQuietHours').value.enabled).toBe(true)
+  })
+  it('converts a string-encoded quiet-hours value once, keeping its content', async () => {
+    h.db.t.systemSetting.push({ key: 'socQuietHours', value: JSON.stringify({ start: '21:00', end: '05:00', enabled: true }) })
+    await r.seedSettings()
+    expect(sys('socQuietHours').value).toEqual({ start: '21:00', end: '05:00', enabled: true })
+  })
+})
+
+describe('read', () => {
+  it('reads a string-encoded value as enabled, and falls back to the default for an invalid stored value', async () => {
+    h.db.t.systemSetting.push({ key: 'socQuietHours', value: JSON.stringify({ start: '23:00', end: '07:00', enabled: true }) })
+    expect((await r.getSetting<{ enabled: boolean }>('socQuietHours', { cached: false })).enabled).toBe(true)
+    h.db.t.systemSetting[0].value = '{"start":"25:00","end":"07:00","enabled":true}'
+    expect(await r.getSetting('socQuietHours', { cached: false })).toEqual({ start: '23:00', end: '07:00', enabled: false })
+    h.db.t.securityConfig.push({ key: 'dco.f.pvc.warnPct', environmentId: null, value: '"high"' })
+    expect(await r.getSetting('dco.f.pvc.warnPct', { cached: false })).toBe(85)
+    h.db.t.securityConfig[0].value = 'not json'
+    expect(await r.getSetting('dco.f.pvc.warnPct', { cached: false })).toBe(85)
+  })
+})
+
+describe('write', () => {
+  it.each([['dco.f.pvc.warnPct', 0], ['dco.f.pvc.warnPct', 85.5], ['dco.f.pvc.warnPct', '90'], ['dco.f.pvc.warnPct', 101], ['dco.f.serviceOptOut', 'a'], ['dco.f.serviceOptOut', ['a b']], ['socQuietHours', { start: '9:00', end: '07:00', enabled: true }], ['socQuietHours', { start: '23:00', end: '07:00' }], ['nope.key', 1]])('rejects %s = %j: nothing stored, nothing audited', async (key, value) => {
+    expect((await r.changeSetting(key, value, admin)).ok).toBe(false)
+    expect(h.db.t.systemSetting).toHaveLength(0)
+    expect(h.db.t.securityConfig).toHaveLength(0)
+    expect(h.audit).not.toHaveBeenCalled()
+  })
+  it('refuses a non-admin actor', async () => {
+    expect(await r.changeSetting('dco.f.pvc.warnPct', 70, { id: 'u', role: 'user' })).toMatchObject({ ok: false, status: 403 })
+    expect(h.audit).not.toHaveBeenCalled()
+  })
+  it('audits before, after and actor: dco.setting.change for dco.f.*, discord.setting.change otherwise; reset restores the default', async () => {
+    await r.changeSetting('dco.f.pvc.warnPct', 70, admin)
+    expect(h.audit).toHaveBeenLastCalledWith(expect.objectContaining({ userId: 'admin-1', action: 'dco.setting.change', target: 'setting:dco.f.pvc.warnPct', detail: { key: 'dco.f.pvc.warnPct', before: 85, after: 70 } }))
+    await r.changeSetting('socQuietHours', { start: '22:00', end: '06:00', enabled: true }, admin)
+    expect(h.audit).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'discord.setting.change' }))
+    expect(await r.resetSetting('dco.f.pvc.warnPct', admin)).toMatchObject({ ok: true, before: 70, after: 85 })
+    expect(h.audit).toHaveBeenLastCalledWith(expect.objectContaining({ detail: { key: 'dco.f.pvc.warnPct', before: 70, after: 85, reset: true } }))
+    expect(await r.getSetting('dco.f.pvc.warnPct')).toBe(85)
+  })
+})
+
+describe('revision', () => {
+  it('a reader in another process sees a change after the revision bump, without a restart', async () => {
+    expect(await r.getSetting('dco.f.pvc.warnPct')).toBe(85) // cached
+    // Another process writes and bumps the revision; this process's cache has not been told.
+    await h.db.prisma.securityConfig.create({ data: { key: 'dco.f.pvc.warnPct', environmentId: null, value: '60' } })
+    expect(await r.getSetting('dco.f.pvc.warnPct')).toBe(85)
+    vi.setSystemTime(Date.now() + r.REV_CHECK_MS + 1)
+    expect(await r.getSetting('dco.f.pvc.warnPct')).toBe(85) // revision unchanged, cache still valid
+    await h.redis.incr('orion:settings:rev')
+    vi.setSystemTime(Date.now() + r.REV_CHECK_MS + 1)
+    expect(await r.getSetting('dco.f.pvc.warnPct')).toBe(60)
+  })
+  it('re-reads on every interval when Redis is unavailable', async () => {
+    h.redis = null
+    expect(await r.getSetting('dco.f.pvc.warnPct')).toBe(85)
+    await h.db.prisma.securityConfig.create({ data: { key: 'dco.f.pvc.warnPct', environmentId: null, value: '60' } })
+    vi.setSystemTime(Date.now() + r.REV_CHECK_MS + 1)
+    expect(await r.getSetting('dco.f.pvc.warnPct')).toBe(60)
+  })
+})
+
+describe('ownership', () => {
+  it.each(['discord.enabled', 'alerting.severityBands', 'dco.f.pvc.warnPct', 'socQuietHours'])('%s is a registry key', k => expect(r.isRegistryKey(k)).toBe(true))
+  it.each(['dco.flows.topN', 'site.name', 'discordish', 'dco.fx'])('%s is not', k => expect(r.isRegistryKey(k)).toBe(false))
+})

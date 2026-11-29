@@ -17,11 +17,6 @@ const DEFAULT_SOURCES: Array<{ key: string; value: string }> = [
   { key: 'WAZUH_API', value: 'https://wazuh-manager.security:55000' },
 ]
 
-// Default notification configuration
-const DEFAULT_SETTINGS: Array<{ key: string; value: string }> = [
-  { key: 'socQuietHours', value: JSON.stringify({ start: '23:00', end: '07:00', enabled: false }) },
-]
-
 export async function ensureSocConfig(): Promise<void> {
   // Seed source URLs (only if env variable is set — skip if not configured)
   for (const src of DEFAULT_SOURCES) {
@@ -57,14 +52,5 @@ export async function ensureSocConfig(): Promise<void> {
         })
       })
     }
-  }
-
-  // Seed system settings (quiet hours, etc.)
-  for (const setting of DEFAULT_SETTINGS) {
-    await prisma.systemSetting.upsert({
-      where: { key: setting.key },
-      update: {},
-      create: { key: setting.key, value: setting.value },
-    }).catch(() => {})
   }
 }

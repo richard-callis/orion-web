@@ -5,6 +5,7 @@ import { prisma } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { invalidateAll } from '@/lib/system-cache'
 import { EMBEDDING_MODEL_ERROR, isRefusedDefault } from '@/lib/embedding-models'
+import { isRegistryKey, REGISTRY_KEY_ERROR } from '@/lib/settings-registry'
 
 /**
  * Upsert an array of SystemSetting key-value pairs in a single transaction,
@@ -14,6 +15,7 @@ export async function saveSettings(entries: Array<{ key: string; value: string }
   await requireAdmin()
 
   for (const { key, value } of entries) {
+    if (isRegistryKey(key)) return { error: REGISTRY_KEY_ERROR(key) }
     // Returned, not thrown: Next.js hides thrown messages in production.
     if (await isRefusedDefault(key, value)) return { error: `${key}: that ${EMBEDDING_MODEL_ERROR}` }
   }

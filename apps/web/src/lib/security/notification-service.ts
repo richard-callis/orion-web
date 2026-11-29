@@ -13,6 +13,7 @@
 import { prisma } from '@/lib/db'
 import { resolveWebhookUrl, validateWebhookUrl } from '@/lib/notification-secrets'
 import { isPrivateUrl } from '@/lib/ssrf-guard'
+import { getSetting } from '@/lib/settings-registry'
 import { buildAlertPayload, postDiscordWebhook } from './discord-alert'
 
 // ── Types ────────────────────────────────────────────────────────────────────────
@@ -36,17 +37,12 @@ const PRIORITY_SEVERITY: Record<number, number> = { 1: 10, 2: 25, 3: 50, 4: 75, 
 
 /**
  * Check if the current time falls within quiet hours.
- * Quiet hours are configured in SystemSetting key 'socQuietHours' as JSON:
+ * Quiet hours are the registry setting 'socQuietHours' (read validated, with the seeded default as fallback):
  * { start: '23:00', end: '07:00', enabled: true }
  */
 async function isQuietHours(): Promise<boolean> {
   try {
-    const setting = await prisma.systemSetting.findUnique({
-      where: { key: 'socQuietHours' },
-    })
-    if (!setting) return false
-
-    const config = setting.value as { start: string; end: string; enabled: boolean }
+    const config = await getSetting<{ start: string; end: string; enabled: boolean }>('socQuietHours')
     if (!config.enabled) return false
 
     const now = new Date()

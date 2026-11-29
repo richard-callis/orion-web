@@ -98,6 +98,8 @@ export type AuditAction =
   | 'sso_config_update'
   | 'admin_action'
   | 'settings_update'
+  | 'discord.setting.change'
+  | 'dco.setting.change'
   | 'vault_unseal'
   | 'vault_reseal'
   | 'password_reset'

@@ -5,6 +5,7 @@ import { logAudit, getClientIp, getUserAgent } from '@/lib/audit'
 import { parseBodyOrError, UpdateSettingsSchema } from '@/lib/validate'
 import { encrypt } from '@/lib/encryption'
 import { EMBEDDING_MODEL_ERROR, isRefusedDefault } from '@/lib/embedding-models'
+import { isRegistryKey, REGISTRY_KEY_ERROR } from '@/lib/settings-registry'
 
 // Keys matching these substrings are sensitive: encrypted at rest and redacted in GET responses.
 const SENSITIVE_KEY_PATTERNS = ['token', 'secret', 'password', 'apikey', 'api_key', 'key', 'credential']
@@ -28,6 +29,9 @@ export async function PATCH(req: NextRequest) {
   const result = await parseBodyOrError(req, UpdateSettingsSchema)
   if ('error' in result) return result.error
   const { data } = result
+
+  // Registry keys are validated, audited and revision-bumped by /api/admin/registry-settings only.
+  if (isRegistryKey(data.key)) return NextResponse.json({ error: REGISTRY_KEY_ERROR(data.key) }, { status: 400 })
 
   if (await isRefusedDefault(data.key, data.value)) {
     return NextResponse.json({ error: `${data.key}: that ${EMBEDDING_MODEL_ERROR}` }, { status: 400 })

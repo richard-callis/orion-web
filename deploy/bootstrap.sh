@@ -360,6 +360,14 @@ for i in $(seq 1 6); do
   sleep 5
 done
 
+# ── Seed the settings registry (idempotent: adds missing defaults, never overwrites an edit) ──
+# The orion container runs the migrations before it starts; retry while it comes up.
+for i in 1 2 3 4 5 6; do
+  $COMPOSE exec -T orion node prisma/seed/seed-settings.mjs && break
+  [[ "$i" -eq 6 ]] && echo "NOTE: Could not seed the settings registry (the app seeds it on start; run bootstrap.sh again to retry)."
+  sleep 5
+done
+
 # ── Create Gitea admin user + pre-generate API token (bundled profile only) ───
 if [[ "${GIT_PROVIDER:-gitea-bundled}" == "gitea-bundled" ]]; then
   echo ""
