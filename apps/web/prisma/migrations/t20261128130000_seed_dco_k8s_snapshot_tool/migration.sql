@@ -1,4 +1,4 @@
--- Seed the builtIn dco_k8s_snapshot tool into existing cluster and localhost environments
+-- Seed the builtIn dco_k8s_snapshot tool into existing cluster environments
 -- (new environments get it from default-tools.ts). Data only, no schema change.
 -- Idempotent: skips environments that already have the tool.
 INSERT INTO "McpTool" (
@@ -21,7 +21,7 @@ SELECT
   NOW(),
   NOW()
 FROM "Environment" e
-WHERE e."type" IN ('cluster', 'localhost')
+WHERE e."type" = 'cluster'
   AND NOT EXISTS (
     SELECT 1 FROM "McpTool" t
     WHERE t."environmentId" = e."id"

@@ -51,6 +51,11 @@ describe('DcoSourcesForm', () => {
     expect(html).toContain('Self-signed controller')
   })
 
+  it('a saved CA certificate is rendered in the textarea', () => {
+    h.swr.data = data({ unifi: { enabled: true, host: 'h', site: 'default', verifyTls: true, hasCredentials: true, caPem: 'PEM-SAVED-VALUE' } })
+    expect(render()).toContain('PEM-SAVED-VALUE')
+  })
+
   it('a k8s tool error says how to fix it; a back-off without an error has no trailing colon', () => {
     const until = new Date(Date.now() + 3_600_000).toISOString()
     h.swr.data = data({ k8s: { environmentIds: ['e1'], environments: [{ id: 'e1', name: 'prod' }], status: { e1: { lastOkAt: null, lastError: 'Unknown tool: dco_k8s_snapshot', lastErrorAt: 'x' } }, backoff: { e1: null } } })

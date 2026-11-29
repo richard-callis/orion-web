@@ -315,6 +315,14 @@ describe('random-MAC exemptions and title hygiene (known gaps from #30)', () => 
     expect(find(other).macRandomised).toBe(false)
   })
 
+  it('an upgraded node that left the snapshot no longer exempts a random MAC on its IP (its unifi-sourced row is not k8s-owned)', async () => {
+    await baseline(undefined, iot)
+    const n = await h.db.prisma.asset.create({ data: { key: 'mac:aa:bb:cc:00:00:99', kind: 'k8s_node', name: 'n', firstSeen: at(0) } })
+    await h.db.prisma.assetAddress.create({ data: { assetId: n.id, kind: 'ipv4', value: '10.0.20.9', source: 'unifi', firstSeen: at(0), lastSeen: at(0) } })
+    await later([{ mac: R, ip: '10.0.20.9' }])
+    expect(find(R).macRandomised).toBe(true)
+  })
+
   it('remaining noise: a random MAC nothing explains is still flagged and sev 20', async () => {
     await baseline(undefined, iot)
     h.db.t.workloadAddress.push({ id: 'w1', environmentId: 'e', podUid: 'u', ip: '10.0.20.7', validTo: at(0) }) // a closed row explains nothing

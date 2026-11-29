@@ -9,7 +9,7 @@ import type { Vlan } from '@/lib/security/dco-inventory'
 interface Status { lastOkAt: string | null; lastError: string | null; lastErrorAt: string | null }
 interface Backoff { until: string; failures: number }
 interface Data {
-  unifi: { enabled: boolean; host: string; site: string; verifyTls: boolean; hasCredentials: boolean | null; vaultError?: boolean }
+  unifi: { enabled: boolean; host: string; site: string; verifyTls: boolean; caPem?: string; hasCredentials: boolean | null; vaultError?: boolean }
   vlans: Vlan[]
   k8s: { environmentIds: string[]; environments: Array<{ id: string; name: string }>; status: Record<string, Status | null>; backoff: Record<string, Backoff | null> }
   status: Status | null
@@ -59,7 +59,7 @@ export default function DcoSourcesForm() {
     const creds = draft.username && draft.password ? { username: draft.username, password: draft.password } : {}
     // Only what changed is sent: a k8s-only or VLAN-only save must not depend on Vault or the UniFi settings.
     const unifiDirty = draft.enabled !== undefined || draft.host !== undefined || draft.site !== undefined || draft.verifyTls !== undefined || draft.caPem !== undefined || !!draft.username
-    const unifi = { enabled, host, site: site.trim() || 'default', verifyTls, ...(draft.caPem ? { caPem: draft.caPem } : {}), ...creds }
+    const unifi = { enabled, host, site: site.trim() || 'default', verifyTls, ...(draft.caPem !== undefined ? { caPem: draft.caPem.trim() } : {}), ...creds }
     setSaving(true); setMsg(null)
     try {
       const res = await fetch('/api/monitoring/security/dco-sources', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...(unifiDirty ? { unifi } : {}), ...(vlans ? { vlans } : {}), ...(draft.envs ? { k8s: { environmentIds: envs } } : {}) }) })
@@ -86,7 +86,7 @@ export default function DcoSourcesForm() {
         </div>
         <label className="flex items-center gap-2 text-xs text-text-muted"><input type="checkbox" checked={verifyTls} onChange={e => setDraft({ ...draft, verifyTls: e.target.checked })} className="accent-accent" /> Verify the controller's TLS certificate</label>
         <p className="text-xs text-text-muted">Self-signed controller: paste its certificate instead of disabling verification.</p>
-        <textarea aria-label="Controller CA certificate (PEM)" rows={3} placeholder="Controller CA certificate (PEM), optional" value={draft.caPem ?? ''} onChange={e => setDraft({ ...draft, caPem: e.target.value })} className={field} />
+        <textarea aria-label="Controller CA certificate (PEM)" rows={3} placeholder="Controller CA certificate (PEM), optional" value={draft.caPem ?? u.caPem ?? ''} onChange={e => setDraft({ ...draft, caPem: e.target.value })} className={field} />
         {u.vaultError && <p role="alert" className="text-xs text-status-error">Vault is unreachable: saved credentials cannot be checked.</p>}
         {u.enabled && (u.hasCredentials === false ? <p role="alert" className="text-xs text-status-warning">Credentials missing in Vault</p> : <Health status={data.status} backoff={data.backoff} />)}
       </section>

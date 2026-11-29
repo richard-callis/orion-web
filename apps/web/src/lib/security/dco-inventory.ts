@@ -87,7 +87,7 @@ export async function syncUnifi(d: UnifiData, vlans: Vlan[], vips: ReadonlySet<s
   const payloadIps = [...new Set(seen.flatMap(s => (s.ip ? [s.ip] : [])))]
   const k8sIps = new Set([
     ...(await prisma.workloadAddress.findMany({ where: { validTo: null, ip: { in: payloadIps } }, select: { ip: true } })).map(w => w.ip),
-    ...(await prisma.assetAddress.findMany({ where: { kind: 'ipv4', validTo: null, value: { in: payloadIps }, asset: { kind: 'k8s_node' } }, select: { value: true } })).map(a => a.value),
+    ...(await prisma.assetAddress.findMany({ where: { kind: 'ipv4', source: 'k8s', validTo: null, value: { in: payloadIps }, asset: { kind: 'k8s_node' } }, select: { value: true } })).map(a => a.value),
   ])
   const explained = (s: Seen) => adoptedMacs.has(s.mac) || (!!s.ip && k8sIps.has(s.ip))
   for (const s of seen) {

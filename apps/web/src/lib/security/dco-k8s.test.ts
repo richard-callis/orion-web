@@ -78,17 +78,31 @@ describe('k8s node bindings', () => {
     expect(events('dco.asset.ip_changed')).toEqual([])
   })
 
-  it('a node that leaves the snapshot has its alias and IP bindings closed; it reopens when the node comes back', async () => {
+  it('a node that leaves the snapshot has its IP bindings closed and keeps its alias; it reopens when the node comes back', async () => {
     await syncK8s(ENV, snap([node('n1', '10.0.0.11'), node('n2', '10.0.0.12')]), at(0))
     await syncK8s(ENV, snap([node('n1', '10.0.0.11')]), at(1))
     const openOf = (name: string) => h.db.t.assetAddress.filter((x: any) => !x.validTo && (x.value === name || x.value === `${ENV}/${name}`))
     expect(openOf('10.0.0.12')).toEqual([])
-    expect(openOf('n2')).toEqual([])
+    expect(openOf('n2')).toHaveLength(1)
     expect(openOf('10.0.0.11')).toHaveLength(1)
     expect(openOf('n1')).toHaveLength(1)
     await syncK8s(ENV, snap([node('n1', '10.0.0.11'), node('n2', '10.0.0.12')]), at(2))
     expect(openOf('10.0.0.12')).toHaveLength(1)
     expect(h.db.t.asset).toHaveLength(2)
+  })
+
+  it('an upgraded node that leaves and rejoins is still found: no duplicate asset, one open IP row, no new event', async () => {
+    const uni = (m: number) => syncUnifi({ clients: [{ mac: 'aa:bb:cc:00:00:12', ip: '10.0.0.11', hostname: 'n1' }], users: [], devices: [], networks: [] }, [], new Set(), at(m))
+    await uni(0)
+    const both = snap([node('n1', '10.0.0.11'), node('n2', '10.0.0.12')])
+    await syncK8s(ENV, both, at(1))
+    await syncK8s(ENV, snap([node('n2', '10.0.0.12')]), at(2))
+    await syncK8s(ENV, both, at(3))
+    for (const m of [4, 6]) { await uni(m); await syncK8s(ENV, both, at(m + 1)) }
+    expect(h.db.t.asset).toHaveLength(2)
+    expect(h.db.t.asset.find((a: any) => a.k8sNodeName === 'n1').key).toBe('mac:aa:bb:cc:00:00:12')
+    expect(h.db.t.assetAddress.filter((x: any) => x.kind === 'ipv4' && x.value === '10.0.0.11' && !x.validTo)).toHaveLength(1)
+    expect(events('dco.asset.new')).toEqual([])
   })
 })
 
