@@ -2237,7 +2237,7 @@ model BackupJob {
   state         String
   progress      Int       @default(0)
   sizeBytes     BigInt?
-  rateBps       BigInt?
+  rateBps       BigInt? // bytes/s; only meaningful for a full backup (progress of an incremental one counts changed blocks, the size here is the volume's)
   etaAt         DateTime?
   startedAt     DateTime?
   completedAt   DateTime?

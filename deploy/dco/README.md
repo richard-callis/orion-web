@@ -101,5 +101,20 @@ No new job or installer step: the existing "DCO k8s inventory sync" (every minut
 as not configured). Events: `dco.backup.stalled` (50: no progress for more than max(30 min, 3 × the observed time per 1 %), or 2 h before any progress was seen),
 `dco.backup.failed` (60), `dco.backup.window_overrun` (50). Rule: `dco_backup`.
 
-To link running backups to the NAS's window, set `linkBackups = true` on that `PowerWindow`: the open run's `detail.backups` then lists the running backups and the last ETA,
-and an ETA past the run's expected-off (or `maxDurationMin`) raises the overrun event. Every backup in the environment is assumed to target that NAS.
+To link running backups to the NAS's window, flag that window (there is no form for it yet):
+
+```sql
+UPDATE "PowerWindow" SET "linkBackups" = true WHERE name = 'nas-backup';
+```
+
+The open run's `detail` then records, per environment, the running backups (`backups`), their latest ETA (`etas`, and `backupsEtaAt` across environments) and the
+done/remaining volumes of each recurring-job run (`runs`); all of it is cleared once no backup is running. The ETA is the latest known one plus, for a sequential
+run, the size of the volumes still to start at the current rate. An ETA past the run's expected-off (or `maxDurationMin`) raises `dco.backup.window_overrun`
+(retitled "back on schedule" if it recovers). The `dco.power.window` event carries the same fields (`backups`, `backupsEtaAt`, `backupRuns`) in its raw event.
+Every backup Orion sees (all k8s-enabled environments) is assumed to target that NAS. The same per-job done/remaining summary is stored in the config key
+`dco.backup.runs.<environmentId>`, and a failed Longhorn listing is recorded in `dco.backup.status.<environmentId>`.
+
+`rateBps` is meaningful for a full backup only: for an incremental one the progress counts changed blocks while the size comes from the volume, so the rate is overstated
+(the ETA, which comes from the pace of the percentage, is not).
+
+Follow-up: the "kept on by backup X, ETA Y" line on the host page needs the host page itself (not built yet); until then the data is in the run's `detail` and the alerts above.

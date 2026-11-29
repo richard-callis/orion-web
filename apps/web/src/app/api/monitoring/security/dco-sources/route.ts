@@ -119,6 +119,7 @@ export async function PUT(request: Request) {
       await prisma.environmentSourceHealth.upsert({ where: { environmentId_source: { environmentId: id, source: 'k8s_inventory' } }, update: {}, create: { environmentId: id, source: 'k8s_inventory', lastSeenAt: new Date(), staleAfterMs: DCO_ENV_SOURCES.k8s_inventory } })
     }
     await prisma.environmentSourceHealth.deleteMany({ where: { source: { in: ['k8s_inventory', 'longhorn_backups'] }, environmentId: { notIn: k8sIds } } })
+    await prisma.backupJob.deleteMany({ where: { environmentId: { notIn: k8sIds } } })
   }
   return GET()
 }

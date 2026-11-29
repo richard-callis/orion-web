@@ -4,6 +4,7 @@
  * samples, stalled / failed events, and the link from a running backup to the open power window that keeps its
  * NAS on. Read-only. Titles are static: backup, volume and error text only reach rawEvent.
  */
+import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { emit } from './dco-inventory'
 import { getConfigJson, setConfigJson } from './dco-config'
@@ -11,6 +12,7 @@ import { DCO_ENV_SOURCES } from './dco-sources'
 
 export interface LonghornPart {
   ok: boolean
+  error?: string
   items: {
     backups: Array<{ name: string; state: string | null; progress: number | null; volume: string | null; size: number | null; createdAt: string | null; error: string | null }> | null
     volumes: Array<{ name: string; size: number | null; actualSize: number | null; recurringJobs: string[] }> | null
@@ -37,9 +39,10 @@ export function recordSample(samples: Sample[], now: number, progress: number): 
   return progress === last[1] ? samples : [...samples, [now, progress] as Sample].slice(-MAX_SAMPLES)
 }
 
-/** Time per 1 % over the sample window (null until progress has moved between two samples). */
+/** Time per 1 % over the sample window. samples[0] is when Orion first saw the backup, not when it reached that value, so
+ *  the pace starts at the first observed change (null until progress has moved twice). */
 export function msPerPercent(samples: Sample[]): number | null {
-  const a = samples[0], b = samples[samples.length - 1]
+  const a = samples.length >= 3 ? samples[1] : null, b = samples[samples.length - 1]
   return a && b && b[1] > a[1] ? (b[0] - a[0]) / (b[1] - a[1]) : null
 }
 
@@ -57,9 +60,12 @@ export function stalled(samples: Sample[], now: number): boolean {
 }
 
 /** Volumes of each backup recurring job, split into done / remaining for the run in progress (none when nothing is running). */
-export function runSummaries(lh: LonghornPart['items'], jobs: Array<{ volume: string; state: string; startedAt: Date | null; completedAt: Date | null }>) {
+export function runSummaries(lh: LonghornPart['items'], jobs: Array<{ volume: string; state: string; startedAt: Date | null; completedAt: Date | null; etaAt?: Date | null; rateBps?: number | null }>) {
   const latest = new Map<string, (typeof jobs)[number]>()
-  for (const j of jobs) { const c = latest.get(j.volume); if (!c || (j.startedAt?.getTime() ?? 0) > (c.startedAt?.getTime() ?? 0)) latest.set(j.volume, j) }
+  for (const j of jobs) {
+    const c = latest.get(j.volume), t = j.startedAt?.getTime() ?? 0, ct = c?.startedAt?.getTime() ?? 0
+    if (!c || t > ct || (t === ct && !TERMINAL.has(j.state))) latest.set(j.volume, j)
+  }
   return (lh.recurringJobs ?? []).filter(r => r.task === 'backup').flatMap(r => {
     const vols = (lh.volumes ?? []).filter(v => v.recurringJobs.includes(`recurring-job.longhorn.io/${r.name}`) || r.groups.some(g => v.recurringJobs.includes(`recurring-job-group.longhorn.io/${g}`)))
     const mine = vols.flatMap(v => latest.get(v.name) ?? []).sort((a, b) => (b.startedAt?.getTime() ?? 0) - (a.startedAt?.getTime() ?? 0))
@@ -72,51 +78,71 @@ export function runSummaries(lh: LonghornPart['items'], jobs: Array<{ volume: st
       run.push(j)
     }
     const done = run.filter(j => j.state === 'Completed').length
-    return [{ job: r.name, done, remaining: vols.length - done }]
+    // Volumes of a sequential run have no Backup CR until their turn: add their size at the current rate to the running ETA.
+    const queued = vols.filter(v => !run.some(j => j.volume === v.name)).reduce((n, v) => n + (v.actualSize ?? v.size ?? 0), 0)
+    const cur = run[0], endsAt = cur.etaAt && (queued === 0 ? cur.etaAt : cur.rateBps ? new Date(cur.etaAt.getTime() + queued / cur.rateBps * 1000) : null)
+    return [{ job: r.name, done, remaining: vols.length - done, endsAt: endsAt ?? null }]
   })
 }
 
 const toBig = (v: number | null) => (v == null ? null : BigInt(Math.round(v)))
+const sameAt = (a: Date | null | undefined, b: Date | null) => (a?.getTime() ?? null) === (b?.getTime() ?? null)
+const STALLED = 'Backup stalled: no progress', OVERRUN = 'Backup will overrun its power window'
 
 export async function syncBackups(envId: string, lh: LonghornPart, now = new Date()) {
   const { backups, volumes } = lh.items
-  if (!lh.ok || !backups) return // a failed listing is not "no backups": keep the last state, let the health row go stale
+  const stKey = `dco.backup.status.${envId}`
+  if (!lh.ok || !backups) { // a failed listing is not "no backups": keep the last state, let the health row go stale, say why
+    await setConfigJson(stKey, { lastError: (lh.error ?? 'backups listing failed').slice(0, 300), lastErrorAt: now.toISOString() })
+    return
+  }
+  if ((await getConfigJson<{ lastError: string | null }>(stKey))?.lastError) await setConfigJson(stKey, { lastError: null, lastErrorAt: null })
   const baseKey = `dco.backup.baselined.${envId}`
   const baselined = (await getConfigJson<boolean>(baseKey)) === true
   const vol = new Map((volumes ?? []).map(v => [v.name, v]))
   const prior = new Map((await prisma.backupJob.findMany({ where: { environmentId: envId } })).map(r => [r.name, r]))
   const windowRun = await openLinkedRun()
-  const live: Array<{ name: string; volume: string; state: string; startedAt: Date | null; completedAt: Date | null; etaAt: Date | null; progress: number }> = []
+  const live: Array<{ name: string; volume: string; state: string; startedAt: Date | null; completedAt: Date | null; etaAt: Date | null; rateBps: number | null; progress: number }> = []
   for (const b of backups) {
     const old = prior.get(b.name), was = old && { progress: old.progress, state: old.state }
     const state = b.state || 'Unknown', progress = b.progress ?? 0
     const terminal = TERMINAL.has(state)
-    const samples = terminal ? ((old?.samples as Sample[] | null) ?? []) : recordSample((old?.samples as Sample[] | null) ?? [], now.getTime(), progress)
+    const os = (old?.samples as Sample[] | null) ?? []
+    const samples = terminal ? os : recordSample(os, now.getTime(), progress)
     const v = vol.get(b.volume ?? '')
     const { rateBps, etaAt } = terminal ? { rateBps: null, etaAt: null } : estimate(samples, b.size || v?.actualSize || v?.size || null)
-    const completedAt = state === 'Completed' ? old?.completedAt ?? now : null
-    const startedAt = old?.startedAt ?? now
-    const running = !terminal
-    const data = { volume: b.volume ?? '', state, progress, sizeBytes: toBig(b.size || v?.actualSize || v?.size || null), rateBps: toBig(rateBps), etaAt, startedAt, completedAt, samples, windowRunId: running && windowRun ? windowRun.id : null }
-    if (old) await prisma.backupJob.update({ where: { id: old.id }, data }); else await prisma.backupJob.create({ data: { environmentId: envId, name: b.name, ...data } })
-    live.push({ name: b.name, volume: data.volume, state, startedAt, completedAt, etaAt, progress })
+    // A row first seen already finished keeps Longhorn's own time, so history does not look like it all happened now.
+    const created = b.createdAt && !isNaN(Date.parse(b.createdAt)) ? new Date(b.createdAt) : now
+    const completedAt = state === 'Completed' ? old?.completedAt ?? (old ? now : created) : null
+    const startedAt = old ? old.startedAt : terminal ? null : now
+    const data = { volume: b.volume ?? '', state, progress, sizeBytes: toBig(b.size || v?.actualSize || v?.size || null), rateBps: toBig(rateBps), etaAt, startedAt, completedAt, samples, windowRunId: !terminal && windowRun ? windowRun.id : null }
+    const unchanged = old && old.volume === data.volume && old.state === state && old.progress === progress && os.length === samples.length && os[os.length - 1]?.[0] === samples[samples.length - 1]?.[0] &&
+      old.windowRunId === data.windowRunId && sameAt(old.etaAt, etaAt) && old.sizeBytes === data.sizeBytes && old.rateBps === data.rateBps && sameAt(old.startedAt, startedAt) && sameAt(old.completedAt, completedAt)
+    if (old) { if (!unchanged) await prisma.backupJob.update({ where: { id: old.id }, data }) } else await prisma.backupJob.create({ data: { environmentId: envId, name: b.name, ...data } })
+    live.push({ name: b.name, volume: data.volume, state, startedAt, completedAt, etaAt, rateBps, progress })
 
     const raw = { environmentId: envId, backup: b.name, volume: b.volume, state, progress, rateBps, etaAt, startedAt, lastProgressAt: samples.length ? new Date(samples[samples.length - 1][0]) : null, assetId: windowRun?.assetId ?? null, error: b.error }
-    const isStalled = state === 'InProgress' && stalled(samples, now.getTime())
-    const key = (t: string) => `dco.backup.${t}:${envId}:${b.name}`
-    if (isStalled) await emit('dco.backup.stalled', 'longhorn_backups', 50, 'Backup stalled: no progress', key('stalled'), raw, now, envId)
-    else if (was && (was.progress !== progress || (TERMINAL.has(state) && !TERMINAL.has(was.state))) && await prisma.securityEvent.findFirst({ where: { dedupKey: key('stalled'), source: 'longhorn_backups' }, select: { id: true } })) {
-      await emit('dco.backup.stalled', 'longhorn_backups', 50, 'Backup stalled (progress resumed)', key('stalled'), { ...raw, resumedAt: now }, now, envId)
+    // One event per stall episode (keyed by when progress last moved), so a second stall of the same backup is a new event.
+    const stallKey = (s: Sample[]) => `dco.backup.stalled:${envId}:${b.name}:${new Date(s[s.length - 1][0]).toISOString()}`
+    if (!terminal && stalled(samples, now.getTime())) await emit('dco.backup.stalled', 'longhorn_backups', 50, STALLED, stallKey(samples), raw, now, envId)
+    else if (was && state !== 'Error' && os.length && (was.progress !== progress || state === 'Completed') && await prisma.securityEvent.findFirst({ where: { dedupKey: stallKey(os), source: 'longhorn_backups', title: STALLED }, select: { id: true } })) {
+      await emit('dco.backup.stalled', 'longhorn_backups', 50, 'Backup stalled (progress resumed)', stallKey(os), { ...raw, resumedAt: now }, now, envId)
     }
-    if (state === 'Error' && baselined) await emit('dco.backup.failed', 'longhorn_backups', 60, 'Backup failed', key('failed'), raw, now, envId)
+    // Only a change into Error alerts: backups that were already failed when Orion started watching are history.
+    if (state === 'Error' && baselined && (!was || was.state !== 'Error')) await emit('dco.backup.failed', 'longhorn_backups', 60, 'Backup failed', `dco.backup.failed:${envId}:${b.name}`, raw, now, envId)
   }
-  // A backup that left the listing (deleted, or pruned by retention) while running is gone, not still running.
-  const names = new Set(backups.map(b => b.name))
-  await prisma.backupJob.updateMany({ where: { environmentId: envId, state: { notIn: ['Completed', 'Error', 'Gone'] }, name: { notIn: [...names] } }, data: { state: 'Gone', etaAt: null, rateBps: null, windowRunId: null } })
+  const names = [...new Set(backups.map(b => b.name))]
+  // Finished backups that left the listing (Longhorn retention) are dropped; one that left while running is gone, not still running.
+  await prisma.backupJob.deleteMany({ where: { environmentId: envId, state: { in: ['Completed', 'Error', 'Gone'] }, name: { notIn: names } } })
+  await prisma.backupJob.updateMany({ where: { environmentId: envId, state: { notIn: ['Completed', 'Error', 'Gone'] }, name: { notIn: names } }, data: { state: 'Gone', etaAt: null, rateBps: null, windowRunId: null } })
 
-  await setConfigJson(`dco.backup.runs.${envId}`, runSummaries(lh.items, live))
-  if (windowRun) await linkWindow(windowRun, live.filter(j => !TERMINAL.has(j.state)), now, envId)
-  await prisma.environmentSourceHealth.upsert({ where: { environmentId_source: { environmentId: envId, source: 'longhorn_backups' } }, update: { lastSeenAt: now }, create: { environmentId: envId, source: 'longhorn_backups', lastSeenAt: now, staleAfterMs: DCO_ENV_SOURCES.longhorn_backups } })
+  const runs = runSummaries(lh.items, live)
+  await setConfigJson(`dco.backup.runs.${envId}`, runs)
+  if (windowRun) await linkWindow(windowRun, live.filter(j => !TERMINAL.has(j.state)), runs, now, envId)
+  // update-only unless k8s_inventory still has its row: an environment disabled mid-run must not get its health row back
+  if (await prisma.environmentSourceHealth.count({ where: { environmentId: envId, source: 'k8s_inventory' } })) {
+    await prisma.environmentSourceHealth.upsert({ where: { environmentId_source: { environmentId: envId, source: 'longhorn_backups' } }, update: { lastSeenAt: now }, create: { environmentId: envId, source: 'longhorn_backups', lastSeenAt: now, staleAfterMs: DCO_ENV_SOURCES.longhorn_backups } })
+  }
   if (!baselined) await setConfigJson(baseKey, true)
 }
 
@@ -130,15 +156,35 @@ async function openLinkedRun(): Promise<WindowRun | null> {
   return r && w ? { id: r.id, assetId: w.assetId, openedAt: r.openedAt, expectedOffAt: r.expectedOffAt, maxDurationMin: w.maxDurationMin, detail: r.detail } : null
 }
 
-/** Record "kept on by backup X, ETA Y" on the run, and raise one `window_overrun` event when the last ETA is past the run's expected-off. */
-async function linkWindow(run: WindowRun, active: Array<{ name: string; etaAt: Date | null; progress: number }>, now: Date, envId: string) {
-  if (!active.length) return
-  const lastEta = active.every(j => j.etaAt) ? new Date(Math.max(...active.map(j => j.etaAt!.getTime()))) : null // unknown while any ETA is
+/**
+ * Record "kept on by backup X, ETA Y" on the run (per environment: `detail.backups|etas|runs[envId]`, `backupsEtaAt` = the latest ETA of
+ * all of them) and raise one `window_overrun` event when that ETA is past the run's expected-off. The ETA is the latest known one,
+ * plus, per recurring-job run, the volumes still to start at the current rate. Cleared once an environment has no active backup.
+ */
+async function linkWindow(run: WindowRun, active: Array<{ name: string; etaAt: Date | null; progress: number }>, runs: ReturnType<typeof runSummaries>, now: Date, envId: string) {
+  const prev = (run.detail as Record<string, unknown> | null) ?? {}
+  const at = (m: unknown) => (m && typeof m === 'object' && !Array.isArray(m) ? (m as Record<string, unknown>) : {})
+  if (!active.length && !(envId in at(prev.backups))) return
+  const known = [...active.flatMap(j => j.etaAt ?? []), ...runs.flatMap(r => r.endsAt ?? [])]
+  const lastEta = known.length ? new Date(Math.max(...known.map(d => d.getTime()))) : null
+  const set = (m: unknown, v: unknown) => { const o = { ...at(m) }; if (active.length) o[envId] = v; else delete o[envId]; return o }
   const backups = active.map(j => ({ name: j.name, progress: j.progress, etaAt: j.etaAt }))
-  const detail = { ...((run.detail as object | null) ?? {}), backups, backupsEtaAt: lastEta }
-  if (JSON.stringify(detail) !== JSON.stringify(run.detail)) await prisma.powerWindowRun.update({ where: { id: run.id }, data: { detail } })
+  const etas = set(prev.etas, lastEta), all = Object.values(etas).flatMap(e => (e ? [new Date(e as string).getTime()] : []))
+  const backupsEtaAt = all.length ? new Date(Math.max(...all)) : null
+  const detail = { ...prev, backups: set(prev.backups, backups), etas, runs: set(prev.runs, runs), backupsEtaAt }
+  // Guarded: an owner who closed the run meanwhile keeps their closeReason and the run stays free of backup detail.
+  if (JSON.stringify(detail) !== JSON.stringify(run.detail)) await prisma.powerWindowRun.updateMany({ where: { id: run.id, closedAt: null }, data: { detail: detail as Prisma.InputJsonValue } })
+  if (!active.length || !backupsEtaAt) return
   const limit = Math.min(run.expectedOffAt?.getTime() ?? Infinity, run.openedAt.getTime() + run.maxDurationMin * MIN)
   const asset = await prisma.asset.findUnique({ where: { id: run.assetId } })
-  if (!lastEta || lastEta.getTime() <= limit || !asset || (asset.muteUntil && asset.muteUntil > now)) return
-  await emit('dco.backup.window_overrun', 'longhorn_backups', 50, 'Backup will overrun its power window', `dco.backup.window_overrun:${run.id}`, { environmentId: envId, assetId: asset.id, src_ip: asset.primaryIp, runId: run.id, backups, etaAt: lastEta, windowOffAt: new Date(limit) }, now, envId)
+  if (!asset) return
+  const key = `dco.backup.window_overrun:${run.id}`, raw = { environmentId: envId, assetId: asset.id, src_ip: asset.primaryIp, runId: run.id, backups, runs, etaAt: backupsEtaAt, windowOffAt: new Date(limit) }
+  if (backupsEtaAt.getTime() <= limit) {
+    if (await prisma.securityEvent.findFirst({ where: { dedupKey: key, source: 'longhorn_backups', title: OVERRUN }, select: { id: true } })) {
+      await emit('dco.backup.window_overrun', 'longhorn_backups', 50, `${OVERRUN} (back on schedule)`, key, { ...raw, resumedAt: now }, now, envId)
+    }
+    return
+  }
+  if (asset.muteUntil && asset.muteUntil > now) return
+  await emit('dco.backup.window_overrun', 'longhorn_backups', 50, OVERRUN, key, raw, now, envId)
 }

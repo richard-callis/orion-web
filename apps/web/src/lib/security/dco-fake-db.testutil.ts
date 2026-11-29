@@ -42,6 +42,7 @@ export function fakeDb() {
       const n = { id: `${name}-${++seq}`, validTo: null, ...create }; t[name].push(n); return n
     },
     update: async ({ where, data }: Row) => { const r = t[name].find(x => match(name, x, where))!; Object.assign(r, data); return r },
+    deleteMany: async ({ where }: Row = {}) => { const n = t[name].length; t[name] = t[name].filter(r => !match(name, r, where)); return { count: n - t[name].length } },
     updateMany: async ({ where, data }: Row) => { const rs = t[name].filter(r => match(name, r, where)); rs.forEach(r => Object.assign(r, data)); return { count: rs.length } },
   })
   const prisma = {
