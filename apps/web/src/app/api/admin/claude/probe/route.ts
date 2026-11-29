@@ -7,13 +7,18 @@
  */
 import { NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/auth'
+import { getClaudeOAuthToken } from '@/lib/claude-token'
 
 const CLAUDE_URL = process.env.ORION_CLAUDE_URL ?? 'http://orion-claude:3100'
 
 export async function GET() {
   await requireAdmin()
   try {
-    const res = await fetch(`${CLAUDE_URL}/auth/probe`, { signal: AbortSignal.timeout(40000) })
+    const token = await getClaudeOAuthToken()
+    const res = await fetch(`${CLAUDE_URL}/auth/probe`, {
+      headers: token ? { 'x-claude-oauth-token': token } : undefined,
+      signal: AbortSignal.timeout(40000),
+    })
     const data = await res.json()
     return NextResponse.json(data)
   } catch {

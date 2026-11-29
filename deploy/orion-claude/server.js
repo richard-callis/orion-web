@@ -13,6 +13,9 @@
  *   GET  /auth/poll          — poll login output + status
  *   POST /auth/cancel        — kill any running login process
  *   POST /auth/credentials   — store pasted credentials directly
+ *   POST /auth/setup-token[/code|/cancel|/take] + GET /auth/setup-token/poll
+ *                            — `claude setup-token` flow; poll is redacted, only
+ *                              /take (x-mcp-token gated) returns the token
  *   POST /run                — execute a query(), stream SDK events as NDJSON
  *   POST /run/collect        — execute a query(), return full text (+ usage) as JSON
  *
@@ -29,6 +32,8 @@ const path       = require('path')
 const pty        = require('node-pty')
 const { execFile, execFileSync } = require('child_process')
 const { resolvePrompt, toolArgs, mcpTokenFor, parseUsage } = require('./prompt')
+const { SetupTokenFlow } = require('./setup-token')
+const { timingSafeEqual } = require('crypto')
 
 const PORT        = parseInt(process.env.PORT || '3100', 10)
 const CLAUDE_HOME = process.env.CLAUDE_HOME || '/root/.claude'
@@ -47,6 +52,18 @@ function resetLogin() {
   loginProc   = null
   loginOutput = ''
   loginStatus = 'idle'
+}
+
+// `claude setup-token`: long-lived token, handed to the web container, which stores it in Vault
+const setupFlow = new SetupTokenFlow((args) => pty.spawn('claude', args, {
+  name: 'xterm-color', cols: 1000, rows: 30,
+  env: { ...process.env, HOME: '/root', TERM: 'xterm-color' },
+}))
+
+function isWebCaller(req) {
+  const given = Buffer.from(String(req.headers['x-mcp-token'] || ''))
+  const want  = Buffer.from(MCP_TOKEN)
+  return MCP_TOKEN !== '' && given.length === want.length && timingSafeEqual(given, want)
 }
 
 // Strip ANSI escape sequences from PTY output for clean URL extraction
@@ -120,7 +137,7 @@ function cliSupports(flag) {
  * ORION tools natively via MCP. roomId is optional (chat rooms only).
  * Resolves with the CLI's JSON stdout.
  */
-function runClaude(prompt, { systemPrompt, model, maxTurns = 20, timeout = 120000, agentId, roomId, allowedTools, mcpToken } = {}) {
+function runClaude(prompt, { systemPrompt, model, maxTurns = 20, timeout = 120000, agentId, roomId, allowedTools, mcpToken, oauthToken } = {}) {
   return new Promise((resolve, reject) => {
     const safeModel       = sanitizeModel(model)
     const useMcp          = !!agentId
@@ -138,6 +155,9 @@ function runClaude(prompt, { systemPrompt, model, maxTurns = 20, timeout = 12000
     const env = Object.fromEntries(
       Object.entries(process.env).filter(([k]) => k !== 'ANTHROPIC_API_KEY' && k !== 'CLAUDECODE')
     )
+    // The shared long-lived token (from Vault, via the web container) wins; without one the
+    // CLI falls back to the credentials file under CLAUDE_HOME.
+    if (/^sk-ant-[A-Za-z0-9_-]{20,}$/.test(oauthToken || '')) env.CLAUDE_CODE_OAUTH_TOKEN = oauthToken
 
     // Per-request MCP dir: claude picks up .mcp.json from cwd
     let tmpDir = null
@@ -193,13 +213,13 @@ const PROBE_TTL_MS = 5 * 60 * 1000
 
 let _probeInFlight = null  // single-flight: deduplicate concurrent probe calls
 
-async function runLiveProbe() {
+async function runLiveProbe(oauthToken) {
   const now = Date.now()
   if (_probeCache && (now - _probeCache.checkedAt) < PROBE_TTL_MS) return _probeCache
   if (_probeInFlight) return _probeInFlight
   _probeInFlight = (async () => {
     try {
-      const stdout = await runClaude('Reply with exactly: OK', { maxTurns: 1, timeout: 30000 })
+      const stdout = await runClaude('Reply with exactly: OK', { maxTurns: 1, timeout: 30000, oauthToken })
       let text = stdout.trim()
       try { const p = JSON.parse(stdout); text = p?.result ?? p?.text ?? text } catch {}
       _probeCache = { ok: !!text, checkedAt: Date.now() }
@@ -392,6 +412,33 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true })
     }
 
+    // ── setup-token flow ─────────────────────────────────────────────────────
+    if (url.startsWith('/auth/setup-token')) {
+      const sub = url.slice('/auth/setup-token'.length)
+      if (method === 'POST' && sub === '') {
+        console.log('[orion-claude] Starting claude setup-token (PTY)...')
+        const out = setupFlow.start()
+        for (let i = 0; i < 25 && out.status === 'starting'; i++) { await new Promise(r => setTimeout(r, 200)); Object.assign(out, setupFlow.poll()) }
+        return json(res, 200, out)
+      }
+      if (method === 'GET' && sub === '/poll') return json(res, 200, setupFlow.poll())
+      if (method === 'POST' && sub === '/code') {
+        const { code } = JSON.parse((await readBody(req)) || '{}')
+        const r = setupFlow.code(code)
+        if (r.error) return json(res, r.status, { error: r.error })
+        await new Promise(r2 => setTimeout(r2, 1000))
+        return json(res, 200, setupFlow.poll())
+      }
+      if (method === 'POST' && sub === '/cancel') { setupFlow.reset(); return json(res, 200, { ok: true }) }
+      if (method === 'POST' && sub === '/take') {
+        if (!isWebCaller(req)) return json(res, 403, { error: 'Forbidden' })
+        const token = setupFlow.take()
+        if (!token) return json(res, 404, { error: 'No token captured' })
+        _probeCache = null  // the next probe should use the new token
+        return json(res, 200, { token })
+      }
+    }
+
     // ── GET /auth/probe ──────────────────────────────────────────────────────
     // Live end-to-end test: actually invokes the claude CLI and checks it succeeds.
     // Result is cached for 5 min so repeated calls don't burn credits.
@@ -399,7 +446,7 @@ const server = http.createServer(async (req, res) => {
       if (!isBinaryAvailable()) {
         return json(res, 200, { ok: false, error: 'claude binary not found in PATH', checkedAt: Date.now() })
       }
-      const result = await runLiveProbe()
+      const result = await runLiveProbe(req.headers['x-claude-oauth-token'])
       return json(res, 200, result)
     }
 
@@ -440,6 +487,7 @@ const server = http.createServer(async (req, res) => {
           model:        opts.model,
           maxTurns:     opts.maxTurns ?? 20,
           allowedTools: opts.allowedTools,
+          oauthToken:   opts.oauthToken,
         })
         // Parse JSON output from claude --output-format json and re-emit as NDJSON events
         try {
@@ -477,6 +525,7 @@ const server = http.createServer(async (req, res) => {
           roomId:       opts.roomId,
           allowedTools: opts.allowedTools,
           mcpToken:     mcpTokenFor(opts, ''),
+          oauthToken:   opts.oauthToken,
         })
         let text = stdout.trim()
         let usage

@@ -121,6 +121,20 @@ if ! grep -q "^GATEWAY_AUDIT_SECRET=" "$DEPLOY_DIR/.env" || \
   echo "Generated GATEWAY_AUDIT_SECRET."
 fi
 
+# ── Auto-generate ORION_MCP_TOKEN if missing/placeholder ────────────────────
+# Authenticates orion-claude to ORION (MCP) and ORION to orion-claude's token
+# hand-off (/auth/setup-token/take, fail-closed on an empty value).
+if ! grep -q "^ORION_MCP_TOKEN=" "$DEPLOY_DIR/.env" || \
+   grep -Eq "^ORION_MCP_TOKEN=(change-me.*)?$" "$DEPLOY_DIR/.env"; then
+  TOKEN=$(openssl rand -hex 32)
+  sed -i '/^ORION_MCP_TOKEN=/d' "$DEPLOY_DIR/.env"
+  echo "ORION_MCP_TOKEN=${TOKEN}" >> "$DEPLOY_DIR/.env"
+  echo "Generated ORION_MCP_TOKEN."
+fi
+
+# ── Shared Claude token: Vault path (see .env.example) ───────────────────────
+grep -q "^CLAUDE_TOKEN_VAULT_PATH=" "$DEPLOY_DIR/.env" || echo "CLAUDE_TOKEN_VAULT_PATH=claude/oauth-token" >> "$DEPLOY_DIR/.env"
+
 # ── Auto-generate ORION_EXECUTOR_TOKEN if missing ──────────────────────────
 # The executor's ONLY credential to ORION (it no longer receives
 # ORION_GATEWAY_TOKEN). ORION accepts it solely for execution records and the

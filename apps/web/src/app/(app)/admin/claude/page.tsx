@@ -9,6 +9,9 @@ interface CredStatus {
   expiresAt: string | null
   reason: string | null
   binaryAvailable?: boolean
+  source?: 'vault' | 'credentials-file'
+  issuedAt?: string | null
+  issuedBy?: string | null
 }
 
 interface ProbeResult {
@@ -28,7 +31,11 @@ export default function ClaudeOAuthPage() {
   const [status, setStatus]       = useState<CredStatus | null>(null)
   const [probe, setProbe]         = useState<ProbeResult | null>(null)
   const [probing, setProbing]     = useState(false)
-  const [tab, setTab]             = useState<'oauth' | 'paste'>('oauth')
+  const [tab, setTab]             = useState<'setup' | 'oauth' | 'paste'>('setup')
+  const [st, setSt]               = useState<{ status: string; authUrl: string | null } | null>(null)
+  const [stCode, setStCode]       = useState('')
+  const [stErr, setStErr]         = useState<string | null>(null)
+  const [stBusy, setStBusy]       = useState(false)
   const [poll, setPoll]           = useState<PollData | null>(null)
   const [code, setCode]           = useState('')
   const [codeErr, setCodeErr]     = useState<string | null>(null)
@@ -165,6 +172,34 @@ export default function ClaudeOAuthPage() {
     setPasteBusy(false)
   }
 
+  // ── setup-token flow (the token never reaches the browser; the server stores it in Vault) ──
+  const stCall = async (action: string, body?: { code: string }) => {
+    setStBusy(true); setStErr(null)
+    try {
+      return await apiFetch<{ status?: string; authUrl?: string | null; error?: string }>(`/api/admin/claude/setup-token?action=${action}`, { method: 'POST', body })
+    } catch (e) {
+      setStErr((e instanceof ApiError ? (e.body as { error?: string } | null)?.error : null) ?? 'Claude Code service is not reachable.')
+      return null
+    } finally { setStBusy(false) }
+  }
+  const stStart = async () => { setStCode(''); const r = await stCall('start'); if (r?.status) setSt({ status: r.status, authUrl: r.authUrl ?? null }) }
+  const stSubmit = async () => {
+    const r = await stCall('code', { code: stCode.trim() })
+    if (r?.status) { setSt({ status: r.status, authUrl: r.authUrl ?? null }); setStCode('') }
+  }
+  const stCancel = async () => { await stCall('cancel'); setSt(null) }
+  useEffect(() => {
+    if (!st || !['starting', 'waiting', 'completing'].includes(st.status)) return
+    const t = setInterval(async () => {
+      try { setSt(await apiFetch('/api/admin/claude/setup-token')) } catch { /* keep polling */ }
+    }, 1500)
+    return () => clearInterval(t)
+  }, [st?.status])
+  useEffect(() => {
+    if (st?.status !== 'done') return
+    stCall('finish').then(r => setSt({ status: r ? 'stored' : 'error', authUrl: null })).then(loadStatus)
+  }, [st?.status])
+
   const isRunning = poll && poll.status !== 'done' && poll.status !== 'error' && poll.status !== 'idle'
 
   return (
@@ -191,10 +226,16 @@ export default function ClaudeOAuthPage() {
           <div className="flex-1 min-w-0">
             <p className="text-sm font-medium text-text-primary">
               {!status ? 'Checking...'
+                : status.source === 'vault' ? 'Connected (shared token in Vault)'
                 : status.valid ? 'Credentials valid'
                 : status.authenticated ? 'Token expired'
                 : 'Not authenticated'}
             </p>
+            {status?.source === 'vault' && status.issuedAt && (
+              <p className="text-xs text-text-muted mt-0.5">
+                Issued {new Date(status.issuedAt).toLocaleDateString(undefined, { dateStyle: 'medium' })}{status.issuedBy ? ` by ${status.issuedBy}` : ''}
+              </p>
+            )}
             {status?.expiresAt && (
               <p className="text-xs text-text-muted mt-0.5">
                 Expires {new Date(status.expiresAt).toLocaleDateString(undefined, { dateStyle: 'medium' })}
@@ -252,7 +293,7 @@ export default function ClaudeOAuthPage() {
 
       {/* Tabs */}
       <div className="flex gap-1 border-b border-border-subtle">
-        {(['oauth', 'paste'] as const).map(t => (
+        {(['setup', 'oauth', 'paste'] as const).map(t => (
           <button
             key={t}
             onClick={() => setTab(t)}
@@ -260,12 +301,63 @@ export default function ClaudeOAuthPage() {
               tab === t ? 'border-accent text-accent' : 'border-transparent text-text-secondary hover:text-text-primary'
             }`}
           >
-            {t === 'oauth'
-              ? <span className="flex items-center gap-1.5"><LogIn size={13} />OAuth Flow</span>
-              : <span className="flex items-center gap-1.5"><ClipboardPaste size={13} />Paste Credentials</span>}
+            {t === 'setup'
+              ? <span className="flex items-center gap-1.5"><LogIn size={13} />Connect Claude (setup-token)</span>
+              : t === 'oauth'
+              ? <span className="flex items-center gap-1.5"><LogIn size={13} />OAuth Flow (legacy)</span>
+              : <span className="flex items-center gap-1.5"><ClipboardPaste size={13} />Paste Credentials (legacy)</span>}
           </button>
         ))}
       </div>
+
+      {/* setup-token tab */}
+      {tab === 'setup' && (
+        <div className="space-y-4">
+          <p className="text-sm text-text-secondary">
+            Runs <code className="text-xs bg-bg-raised px-1 py-0.5 rounded-sm">claude setup-token</code> and stores
+            the long-lived token in Vault. Orion and the agents share it, and it does not rotate. The two tabs
+            to the right are legacy: a normal login&apos;s single-use refresh token can&apos;t be shared.
+          </p>
+          {stErr && <div className="rounded-sm border border-status-error/40 bg-status-error/10 px-4 py-3 text-sm text-status-error">{stErr}</div>}
+          <div className="flex items-center gap-2">
+            <button onClick={stStart} disabled={stBusy || ['starting', 'waiting', 'completing'].includes(st?.status ?? '')}
+              className="flex items-center gap-2 px-4 py-2 rounded-sm bg-accent text-white text-sm font-medium hover:bg-accent/90 transition-colors disabled:opacity-50">
+              {stBusy ? <RefreshCw size={13} className="animate-spin" /> : <LogIn size={13} />}Connect Claude (setup-token)
+            </button>
+            {st && st.status !== 'stored' && (
+              <button onClick={stCancel} className="flex items-center gap-2 px-3 py-2 rounded-sm border border-border-subtle text-sm text-text-secondary hover:text-text-primary transition-colors">
+                <X size={13} /> Cancel
+              </button>
+            )}
+          </div>
+          {st?.authUrl && st.status === 'waiting' && (
+            <div className="rounded-lg border border-accent/30 bg-accent/5 p-4 space-y-2">
+              <p className="text-sm font-medium text-text-primary">1. Open this URL in your browser:</p>
+              <a href={st.authUrl} target="_blank" rel="noopener noreferrer" className="block text-sm text-accent underline break-all font-mono">{st.authUrl}</a>
+              <p className="text-sm text-text-secondary pt-1">2. Authorize, then paste the code you receive below:</p>
+              <div className="flex gap-2">
+                <input value={stCode} onChange={e => setStCode(e.target.value)} onKeyDown={e => e.key === 'Enter' && stCode.trim() && !stBusy && stSubmit()}
+                  placeholder="Paste authorization code here…"
+                  className="flex-1 px-3 py-2 text-sm bg-bg-raised border border-border-subtle rounded-sm text-text-primary placeholder:text-text-muted focus:outline-hidden focus:border-accent transition-colors font-mono" />
+                <button onClick={stSubmit} disabled={!stCode.trim() || stBusy}
+                  className="flex items-center gap-2 px-4 py-2 rounded-sm bg-accent text-white text-sm font-medium hover:bg-accent/90 transition-colors disabled:opacity-50">
+                  <Send size={13} />Submit
+                </button>
+              </div>
+            </div>
+          )}
+          {(st?.status === 'completing' || st?.status === 'done') && (
+            <div className="flex items-center gap-2 text-sm text-text-secondary"><RefreshCw size={13} className="animate-spin" />Finishing…</div>
+          )}
+          {st?.status === 'error' && <p className="text-sm text-status-error">The setup-token flow failed or timed out. Try again.</p>}
+          {st?.status === 'stored' && (
+            <div className="rounded-lg border border-status-healthy/30 bg-status-healthy/5 px-4 py-3 flex items-center gap-2">
+              <CheckCircle size={14} className="text-status-healthy shrink-0" />
+              <p className="text-sm text-status-healthy">Connected. The token is stored in Vault.</p>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* OAuth tab */}
       {tab === 'oauth' && (

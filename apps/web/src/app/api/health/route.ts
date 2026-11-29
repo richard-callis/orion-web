@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { coreApi } from '@/lib/k8s'
 import { getCurrentUser } from '@/lib/auth'
+import { getClaudeOAuthToken } from '@/lib/claude-token'
 
 export const dynamic = 'force-dynamic'
 
@@ -16,19 +17,19 @@ export async function GET() {
   ])
 
   // Claude: check creds file exists AND has a valid session token
-  let claude = false
+  let claude = (await getClaudeOAuthToken()) !== null  // Vault token wins; else the creds file
   try {
     const { existsSync, readFileSync } = await import('fs')
     const credPath = process.env.CLAUDE_CREDENTIALS_PATH ?? '/claude-creds/.credentials.json'
     // turbopackIgnore: runtime-mounted file outside the project — don't trace
-    if (existsSync(/*turbopackIgnore: true*/ credPath)) {
+    if (!claude && existsSync(/*turbopackIgnore: true*/ credPath)) {
       const raw = readFileSync(/*turbopackIgnore: true*/ credPath, 'utf8')
       const parsed = JSON.parse(raw)
       // Valid if it has a non-empty claudeAiOauth or oauthToken
       const token = parsed?.claudeAiOauth?.accessToken ?? parsed?.oauthToken ?? parsed?.accessToken ?? ''
       claude = typeof token === 'string' && token.length > 10
     }
-  } catch { claude = false }
+  } catch { /* unreadable creds file — keep the Vault result */ }
 
   // External models health
   const extModels = await prisma.externalModel.findMany({ where: { enabled: true } })
