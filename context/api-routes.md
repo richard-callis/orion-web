@@ -129,6 +129,8 @@ lib/k8s.ts internal state:
 | PUT/DELETE | `/admin/users/[id]` | `user.update/delete()` | |
 | GET | `/admin/settings` | `systemSetting.findMany()` | |
 | PUT | `/admin/settings` | `systemSetting.upsert()` | |
+| GET | `/admin/registry-settings` | `listSettings()`: `systemSetting.findUnique()` / `securityConfig.findFirst()` per registry setting | `{ settings }` with value, default, `edited`, `missing`, `invalid` |
+| PATCH | `/admin/registry-settings` | `changeSetting()` / `resetSetting()`: validated write (`systemSetting.upsert()` / `securityConfig` update), Redis revision `incr`, `AuditLog` `discord.setting.change` / `dco.setting.change` | `{ key, value }` or `{ key, reset: true }`; 400 invalid or unknown key, 401 not an admin, 403 MFA not verified |
 | GET/PUT | `/admin/system-prompts/[key]` | `systemPrompt.upsert()` | |
 | GET | `/admin/audit-log` | `auditLog.findMany()` | |
 

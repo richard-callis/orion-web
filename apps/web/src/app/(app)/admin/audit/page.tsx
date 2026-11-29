@@ -19,6 +19,8 @@ const ACTION_LABELS: Record<string, string> = {
   prompt_update:   'Prompt updated',
   api_key_create:  'API key created',
   api_key_revoke:  'API key revoked',
+  'discord.setting.change': 'Discord/alerting setting changed',
+  'dco.setting.change':     'DCO setting changed',
 }
 
 const ACTION_COLORS: Record<string, string> = {

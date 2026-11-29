@@ -3,10 +3,11 @@
  * values live in SystemSetting (plain JSON) or, for `store: "security"`, in global SecurityConfig rows.
  * Every read validates and falls back to the seeded default; every write is validated, audited and bumps a Redis revision.
  */
+import { isDeepStrictEqual } from 'node:util'
 import { prisma } from '@/lib/db'
 import { logAudit } from '@/lib/audit'
 import { getRedisClient } from '@/lib/rate-limit-redis'
-import { getConfigJson, setConfigJson } from '@/lib/security/dco-config'
+import { setConfigJson } from '@/lib/security/dco-config'
 import seed from '../../prisma/seed/discord-settings.json'
 
 export interface SettingDef {
@@ -25,7 +26,7 @@ export const isRegistryKey = (key: string) => /^(discord\.|alerting\.|dco\.f\.)/
 export const REGISTRY_KEY_ERROR = (key: string) => `${key} is managed by the settings registry (Settings → Discord & alerting)`
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/
-const NAME = /^[A-Za-z0-9_.\/-]{1,253}$/
+const NAME = /^[A-Za-z0-9_./-]{1,253}$/
 
 export function validSetting(d: SettingDef, v: unknown): boolean {
   switch (d.type) {
@@ -44,14 +45,43 @@ const decode = (d: SettingDef, raw: unknown) => {
   if ((d.type === 'quietHours' || d.type === 'stringList') && typeof raw === 'string') { try { return JSON.parse(raw) } catch { return undefined } }
   return raw
 }
-const readRaw = async (d: SettingDef): Promise<unknown> => d.store === 'security' ? getConfigJson(d.key) : (await prisma.systemSetting.findUnique({ where: { key: d.key } }))?.value
+/** What a setting must look like, for error messages and the admin page. */
+export function describeSetting(d: SettingDef): string {
+  switch (d.type) {
+    case 'int': return `${d.key} must be an integer from ${d.min ?? '-∞'} to ${d.max ?? '∞'}`
+    case 'enum': return `${d.key} must be one of: ${(d.values ?? []).join(', ')}`
+    case 'stringList': return `${d.key} must be a list of names (letters, digits, . _ / -)`
+    case 'quietHours': return `${d.key}: expected {"start":"HH:MM","end":"HH:MM","enabled":true|false}`
+  }
+}
+
+/** The stored row, if any. `raw` is undefined for a missing row or one whose SecurityConfig text is not JSON. */
+async function readRow(d: SettingDef): Promise<{ exists: boolean; raw: unknown }> {
+  if (d.store === 'security') {
+    const row = await prisma.securityConfig.findFirst({ where: { environmentId: null, key: d.key }, orderBy: { updatedAt: 'desc' }, select: { value: true } })
+    if (!row) return { exists: false, raw: undefined }
+    try { return { exists: true, raw: JSON.parse(row.value) } } catch { return { exists: true, raw: undefined } }
+  }
+  const row = await prisma.systemSetting.findUnique({ where: { key: d.key } })
+  return { exists: !!row, raw: row?.value }
+}
+/** The stored row (raw and decoded), whether it exists, and whether it validates. */
+async function readState(d: SettingDef) {
+  let exists = false, raw: unknown
+  try { ({ exists, raw } = await readRow(d)) } catch { /* unreadable: treated as invalid */ }
+  const stored = decode(d, raw)
+  return { exists, raw, stored, valid: validSetting(d, stored) }
+}
 const writeRaw = (d: SettingDef, value: unknown) => d.store === 'security' ? setConfigJson(d.key, value)
   : prisma.systemSetting.upsert({ where: { key: d.key }, update: { value: value as any }, create: { key: d.key, value: value as any } })
 
 // ── Revision: a Redis counter bumped on every write; readers re-check it every few seconds ──────────
+// A missed bump (Redis down for the writer, or restarted without persistence) must not leave a reader stale forever,
+// so a cache entry also expires after CACHE_MAX_AGE_MS whatever the revision says.
 const REV_KEY = 'orion:settings:rev'
 export const REV_CHECK_MS = 2000
-const cache = new Map<string, unknown>()
+export const CACHE_MAX_AGE_MS = 60_000
+const cache = new Map<string, { value: unknown; at: number }>()
 let seenRev: string | null = null
 let checkedAt = 0
 
@@ -68,11 +98,14 @@ async function syncRevision() {
 export async function getSetting<T = unknown>(key: string, opts: { cached?: boolean } = {}): Promise<T> {
   const d = getDef(key)
   if (!d) throw new Error(`Unknown setting ${key}`)
-  if (opts.cached !== false) { await syncRevision(); if (cache.has(key)) return cache.get(key) as T }
-  let v: unknown
-  try { v = decode(d, await readRaw(d)) } catch { v = undefined }
-  const value = validSetting(d, v) ? v : d.default
-  if (opts.cached !== false) cache.set(key, value)
+  if (opts.cached !== false) {
+    await syncRevision()
+    const hit = cache.get(key)
+    if (hit && Date.now() - hit.at < CACHE_MAX_AGE_MS) return hit.value as T
+  }
+  const { stored, valid } = await readState(d)
+  const value = valid ? stored : d.default
+  if (opts.cached !== false) cache.set(key, { value, at: Date.now() })
   return value as T
 }
 
@@ -84,11 +117,13 @@ export async function changeSetting(key: string, value: unknown, actor: Actor, m
   const d = getDef(key)
   if (!d) return { ok: false, status: 400, error: `Unknown setting ${key}` }
   if (actor.role !== d.changedBy) return { ok: false, status: 403, error: `Only ${d.changedBy} may change ${key}` }
-  if (!validSetting(d, value)) return { ok: false, status: 400, error: `Invalid value for ${key}` }
-  const before = await getSetting(key, { cached: false })
+  if (!validSetting(d, value)) return { ok: false, status: 400, error: describeSetting(d) }
+  const { raw, stored, valid } = await readState(d)
+  const before = valid ? stored : d.default
+  if (valid && isDeepStrictEqual(raw, value)) return { ok: true, before, after: value } // unchanged: no write, bump or audit row
   await writeRaw(d, value)
   cache.clear()
-  try { await (await getRedisClient())?.incr(REV_KEY) } catch { /* readers fall back to the interval expiry */ }
+  try { await (await getRedisClient())?.incr(REV_KEY) } catch { /* a missed bump is covered by the cache's maximum age */ }
   const action = key.startsWith('dco.f.') ? 'dco.setting.change' : 'discord.setting.change'
   await logAudit({ userId: actor.id, action, target: `setting:${key}`, detail: { key, before, after: value, ...(meta.reset && { reset: true }) }, ipAddress: meta.ipAddress, userAgent: meta.userAgent })
   return { ok: true, before, after: value }
@@ -96,18 +131,26 @@ export async function changeSetting(key: string, value: unknown, actor: Actor, m
 
 export const resetSetting = (key: string, actor: Actor, meta = {}) => changeSetting(key, getDef(key)?.default, actor, { ...meta, reset: true })
 
-/** Insert every missing key with its default; never overwrites an edit. Also converts a string-encoded stored object once. Returns the keys inserted. */
+/** Insert every missing key with its default; never overwrites an edit (an existing row, valid or not, is left alone). Also converts a string-encoded stored object once. Returns the keys inserted. */
 export async function seedSettings(): Promise<string[]> {
   const added: string[] = []
-  for (const d of SETTINGS) {
-    const raw = await readRaw(d)
-    if (raw === undefined || raw === null) { await writeRaw(d, d.default); added.push(d.key) }
-    else if (typeof raw === 'string' && d.type === 'quietHours' && validSetting(d, decode(d, raw))) await writeRaw(d, decode(d, raw))
-  }
+  // One seeder at a time: SecurityConfig's unique (environmentId, key) does not stop duplicate null-env rows.
+  await prisma.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('orion:settings-seed'))`
+    for (const d of SETTINGS) {
+      const row = await readRow(d)
+      if (!row.exists) { await writeRaw(d, d.default); added.push(d.key) }
+      else if (typeof row.raw === 'string' && d.type === 'quietHours' && validSetting(d, decode(d, row.raw))) await writeRaw(d, decode(d, row.raw))
+    }
+  }, { timeout: 30_000 })
   return added
 }
 
-/** Current value, default and whether it was edited, for every setting (admin menu). */
+/** Current value, default, whether it was edited, and whether the row is missing or holds an invalid value (admin menu). */
 export async function listSettings() {
-  return Promise.all(SETTINGS.map(async d => { const value = await getSetting(d.key, { cached: false }); return { ...d, value, edited: JSON.stringify(value) !== JSON.stringify(d.default) } }))
+  return Promise.all(SETTINGS.map(async d => {
+    const { exists, stored, valid } = await readState(d)
+    const value = valid ? stored : d.default
+    return { ...d, value, edited: !isDeepStrictEqual(value, d.default), missing: !exists, invalid: exists && !valid }
+  }))
 }
