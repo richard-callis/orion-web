@@ -32,6 +32,7 @@ if [[ -f "$DEPLOY_DIR/docker-compose.override.yml" ]]; then
   COMPOSE_FILES="$COMPOSE_FILES -f $DEPLOY_DIR/docker-compose.override.yml"
 fi
 COMPOSE="docker compose $COMPOSE_FILES --env-file $DEPLOY_DIR/.env $PROFILE_FLAGS"
+source "$DEPLOY_DIR/vault-ref-lib.sh"
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
 RESET=false
@@ -95,12 +96,7 @@ if ! grep -q "^HOST_AGENT_WEBHOOK_SECRET=" "$DEPLOY_DIR/.env" || \
   sed -i '/^HOST_AGENT_WEBHOOK_SECRET=/d' "$DEPLOY_DIR/.env"
   echo "HOST_AGENT_WEBHOOK_SECRET=${TOKEN}" >> "$DEPLOY_DIR/.env"
   echo "Generated HOST_AGENT_WEBHOOK_SECRET."
-  # Write HOST_AGENT_WEBHOOK_SECRET to Vault KV for reference
-  if [[ -n "${VAULT_TOKEN:-}" ]]; then
-    $COMPOSE exec -T vault vault kv put secret/orion/host-agent \
-      webhook_secret="${TOKEN}" >/dev/null 2>&1 || \
-      echo "NOTE: Could not write host-agent secret to Vault (Vault may not be unsealed yet)."
-  fi
+  # The Vault reference copy is written by the reconcile step once Vault is up.
   # Seed SecurityConfig row so the webhook endpoint can look up the secret
   $COMPOSE exec -T orion npx tsx -e "
 const { prisma } = require('./src/lib/db');
@@ -119,12 +115,6 @@ if ! grep -q "^FLOW_WEBHOOK_SECRET=" "$DEPLOY_DIR/.env" || \
   sed -i '/^FLOW_WEBHOOK_SECRET=/d' "$DEPLOY_DIR/.env"
   echo "FLOW_WEBHOOK_SECRET=${TOKEN}" >> "$DEPLOY_DIR/.env"
   echo "Generated FLOW_WEBHOOK_SECRET."
-  # Same Vault reference copy as the host-agent secret
-  if [[ -n "${VAULT_TOKEN:-}" ]]; then
-    printf '%s' "${TOKEN}" | $COMPOSE exec -T vault vault kv put secret/orion/dco-flows \
-      webhook_secret=- >/dev/null 2>&1 || \
-      echo "NOTE: Could not write DCO flow secret to Vault (Vault may not be unsealed yet)."
-  fi
 fi
 
 # ── Auto-generate GATEWAY_AUDIT_SECRET if missing ──────────────────────────
@@ -176,10 +166,6 @@ prisma.securityConfig.upsert({
   create: { key: 'NVD_API_KEY', value: process.env.NVD_API_KEY }
 }).then(() => process.exit(0)).catch(() => process.exit(1));
 " 2>/dev/null || echo "NOTE: Could not seed NVD_API_KEY in SecurityConfig (app may not be running yet)."
-  if [[ -n "${VAULT_TOKEN:-}" ]]; then
-    $COMPOSE exec -T vault vault kv put secret/orion/nvd api_key="${NVD_API_KEY}" \
-      >/dev/null 2>&1 || echo "NOTE: Could not mirror NVD_API_KEY to Vault."
-  fi
 fi
 
 # ── Auto-generate FALCO_WEBHOOK_SECRET if missing (Phase 2 PR7) ────────────
@@ -193,17 +179,13 @@ if ! grep -q "^FALCO_WEBHOOK_SECRET=" "$DEPLOY_DIR/.env" || \
   sed -i '/^FALCO_WEBHOOK_SECRET=/d' "$DEPLOY_DIR/.env"
   echo "FALCO_WEBHOOK_SECRET=${TOKEN}" >> "$DEPLOY_DIR/.env"
   echo "Generated FALCO_WEBHOOK_SECRET."
-  if [[ -n "${VAULT_TOKEN:-}" ]]; then
-    $COMPOSE exec -T vault vault kv put secret/orion/falco \
-      webhook_secret="${TOKEN}" >/dev/null 2>&1 || \
-      echo "NOTE: Could not write Falco secret to Vault (Vault may not be unsealed yet)."
-  fi
 fi
 
 # ── Auto-generate NEXTAUTH_SECRET if placeholder ──────────────────────────────
 if grep -q "^NEXTAUTH_SECRET=change-me" "$DEPLOY_DIR/.env"; then
   SECRET=$(openssl rand -base64 32)
-  sed -i "s|^NEXTAUTH_SECRET=.*|NEXTAUTH_SECRET=${SECRET}|" "$DEPLOY_DIR/.env"
+  sed -i '/^NEXTAUTH_SECRET=/d' "$DEPLOY_DIR/.env"
+  echo "NEXTAUTH_SECRET=${SECRET}" >> "$DEPLOY_DIR/.env"
   echo "Generated NEXTAUTH_SECRET."
 fi
 
@@ -384,16 +366,19 @@ if [[ "${GIT_PROVIDER:-gitea-bundled}" == "gitea-bundled" ]]; then
     sleep 5
   done
 
-  # Create admin user (idempotent — ignore "already exists" error)
-  echo "Creating Gitea admin user (${GITEA_ADMIN_USER:-gitea-admin})..."
-  GITHUB_ORG="${GITHUB_ORG}" $COMPOSE exec -T --user git gitea \
-    gitea admin user create \
-      --admin \
-      --username "${GITEA_ADMIN_USER:-gitea-admin}" \
-      --password "${GITEA_ADMIN_PASSWORD}" \
-      --email "admin@local" \
-      --must-change-password=false 2>&1 \
-    | grep -v "^$" || true
+  # Create the admin user only when it does not exist yet. The password reaches the container
+  # through the environment (exec -e), never as an argument of the host's docker process.
+  # The gitea CLI accepts the password only as --password, so the in-container gitea process briefly has it on argv (first install only).
+  GITEA_ADMINS=$(GITHUB_ORG="${GITHUB_ORG}" $COMPOSE exec -T --user git gitea \
+    gitea admin user list --admin 2>/dev/null || true)
+  if ! awk -v u="${GITEA_ADMIN_USER:-gitea-admin}" 'NR>1 && $2==u {f=1} END {exit !f}' <<<"$GITEA_ADMINS"; then
+    echo "Creating Gitea admin user (${GITEA_ADMIN_USER:-gitea-admin})..."
+    GITHUB_ORG="${GITHUB_ORG}" GITEA_ADMIN_PASSWORD="${GITEA_ADMIN_PASSWORD:-}" \
+      $COMPOSE exec -T --user git -e GITEA_ADMIN_PASSWORD gitea sh -c \
+      'exec gitea admin user create --admin --username "$1" --password "$GITEA_ADMIN_PASSWORD" --email admin@local --must-change-password=false' \
+      sh "${GITEA_ADMIN_USER:-gitea-admin}" 2>&1 \
+      | grep -v "^$" || true
+  fi
 
   # Generate an API token via CLI so wizard can skip basic-auth entirely
   if ! grep -q "^GITEA_ADMIN_TOKEN=[^[:space:]]" "$DEPLOY_DIR/.env" 2>/dev/null; then
@@ -438,9 +423,9 @@ if [[ "${GIT_PROVIDER:-gitea-bundled}" == "gitea-bundled" ]]; then
     echo ""
     echo "Registering Gitea Actions Runner ($RUNNER_NAME)..."
 
-    REG_TOKEN=$(curl -sf \
+    REG_TOKEN=$(printf 'Authorization: token %s\n' "${GITEA_ADMIN_TOKEN:-}" | curl -sf \
       -X GET "http://localhost:3002/api/v1/admin/runners/registration-token" \
-      -H "Authorization: token ${GITEA_ADMIN_TOKEN:-}" \
+      -H @- \
       2>/dev/null | python3 -c "import sys,json; print(json.load(sys.stdin)['token'])" 2>/dev/null || echo "")
 
     # Gitea v1.26+ removed the registration-token API endpoint; fall back to the
@@ -450,6 +435,8 @@ if [[ "${GIT_PROVIDER:-gitea-bundled}" == "gitea-bundled" ]]; then
     fi
 
     if [[ -n "$REG_TOKEN" ]]; then
+      # Documented exception to "no secret on argv": act_runner register accepts the registration
+      # token only as the --token flag, so it is briefly visible in the process list here.
       (cd /opt/orion-runner && /usr/local/bin/act_runner register \
         --no-interactive \
         --config "$RUNNER_CONFIG" \
@@ -473,26 +460,38 @@ fi
 # This creates the audit log at /vault/audit/audit.log which Vector reads.
 # Only runs if Vault is already unsealed and accessible.
 echo ""
-echo "Enabling Vault file audit device..."
-VAULT_ADDR="http://$(hostname -I | awk '{print $1}'):8200"
+echo "Waiting for Vault..."
 
 # Wait for Vault to be ready
 for i in $(seq 1 12); do
-  VAULT_STATUS=$($COMPOSE exec -T vault vault status -format=json 2>/dev/null | grep -o '"sealed":[[:space:]]*"[^"]*"' || echo "sealed: true")
-  if echo "$VAULT_STATUS" | grep -q '"sealed": "false"'; then
+  if vault_is_unsealed; then
     echo "Vault is unsealed."
     break
   fi
   sleep 3
 done
 
+# ── Reconcile Vault reference copies of the .env secrets ─────────────────────
+# .env is the source of truth; Vault gets a copy when it lacks one or holds a different value.
+# Runs on every bootstrap: the copies are written on the first run where VAULT_TOKEN is set in .env
+# and Vault is unsealed, and later runs keep them in sync with .env. Failures are reported but never
+# abort the deploy.
+echo ""
+echo "Reconciling Vault reference copies..."
+vault_ref_prepare
+vault_put_ref secret/orion/host-agent webhook_secret HOST_AGENT_WEBHOOK_SECRET
+vault_put_ref secret/orion/falco      webhook_secret FALCO_WEBHOOK_SECRET
+vault_put_ref secret/orion/dco-flows  webhook_secret FLOW_WEBHOOK_SECRET
+vault_put_ref secret/orion/nvd        api_key        NVD_API_KEY
+
+echo ""
+echo "Enabling Vault file audit device..."
+# Note: this call now succeeds (earlier versions failed silently without a token); /vault/audit/audit.log is not rotated — see follow-up.
 # Enable file audit device if not already enabled
-AUDIT_ENABLED=$($COMPOSE exec -T vault vault audit list -format=json 2>/dev/null | grep -o '"file/"' || echo "")
+AUDIT_ENABLED=$(vault_cli audit list -format=json 2>/dev/null | grep -o '"file/"' || echo "")
 if [[ -z "$AUDIT_ENABLED" ]]; then
-  VAULT_TOKEN_VAL="${VAULT_TOKEN:-}"
-  if [[ -n "$VAULT_TOKEN_VAL" ]]; then
-    $COMPOSE exec -T vault vault login "$VAULT_TOKEN_VAL" >/dev/null 2>&1 || true
-    $COMPOSE exec -T vault vault audit enable file file_path=/vault/audit/audit.log >/dev/null 2>&1 || {
+  if [[ -n "${VAULT_TOKEN:-}" ]]; then
+    vault_cli audit enable file file_path=/vault/audit/audit.log >/dev/null 2>&1 || {
       echo "NOTE: Could not enable Vault file audit device (may already be enabled or Vault not unsealed)."
     }
   else
@@ -507,8 +506,7 @@ fi
 # Bearer token for POST /api/monitoring/security/webhooks/power-window; the operator copies it into the
 # reporter's root-only header file (deploy/dco/README.md). cas=0: created once, an existing token is never overwritten.
 if [[ -n "${VAULT_TOKEN:-}" ]]; then
-  printf '%s' "$VAULT_TOKEN" | $COMPOSE exec -T vault vault login - >/dev/null 2>&1 || true
-  if openssl rand -hex 32 | $COMPOSE exec -T vault vault kv put -cas=0 secret/orion/dco/window token=- >/dev/null 2>&1; then
+  if openssl rand -hex 32 | vault_cli kv put -cas=0 secret/orion/dco/window token=- >/dev/null 2>&1; then
     echo "Generated the DCO power-window token (Vault: secret/orion/dco/window)."
   else
     echo "NOTE: DCO power-window token not written (it may already exist, or Vault is not unsealed yet)."
