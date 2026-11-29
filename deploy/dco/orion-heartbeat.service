@@ -1,0 +1,11 @@
+[Unit]
+Description=Orion host heartbeat (dead-man check for Orion and Postgres)
+After=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/orion/heartbeat.env
+ExecStart=/usr/local/bin/orion-heartbeat
+StateDirectory=orion-heartbeat
+NoNewPrivileges=true
+PrivateTmp=true

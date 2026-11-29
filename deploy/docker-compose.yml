@@ -86,6 +86,8 @@ x-orion-env: &orion-env
     HOST_AGENT_WEBHOOK_SECRET: ${HOST_AGENT_WEBHOOK_SECRET:-}
     # Loki — log query proxy
     LOKI_URL: http://loki:3100
+    # Read-only container view for the DCO container-health check (worker only; deploy/dco/README.md).
+    DOCKER_READ_URL: http://docker-read-proxy:2375
 
 # No Docker socket (root on the host, :ro or not) and nothing from /root: ORION's own
 # code has no direct access to the host. It is still root-equivalent through what it
@@ -180,6 +182,8 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes: *orion-volumes
+    # docker-read: the read-only, sanitizing Docker view (an internal network); only the proxy's ALLOWED_CLIENTS may use it.
+    networks: [default, docker-read]
     labels:
       traefik.enable: "false"
     deploy:
@@ -462,7 +466,7 @@ services:
       - "${DOCKER_GID:-999}"
     networks: [docker-read]
     environment:
-      ALLOWED_CLIENTS: vector
+      ALLOWED_CLIENTS: vector orion-worker
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     healthcheck:

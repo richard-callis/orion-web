@@ -49,6 +49,17 @@ describe('k8s nodes', () => {
     expect(h.db.t.asset).toHaveLength(1) // found through the alias from now on
   })
 
+  it('a node first seen as a UniFi client has its current IP re-sourced to k8s; a random MAC taking its old IP within minutes is still flagged (sev 20)', async () => {
+    const iot = [{ name: 'iot', cidr: '10.0.20.0/24', trust: 'iot' as const }]
+    const client = { mac: 'aa:bb:cc:00:00:11', ip: '10.0.20.9', hostname: 'n1' }
+    await syncUnifi({ clients: [client], users: [], devices: [], networks: [] }, iot, new Set(), at(0))
+    await syncK8s(ENV, snap([node('n1', '10.0.20.9')]), at(1))
+    expect(h.db.t.assetAddress.find((x: any) => x.kind === 'ipv4' && x.value === '10.0.20.9').source).toBe('k8s')
+    await syncK8s(ENV, snap([node('n1', '10.0.20.10')]), at(2)) // the node moves; UniFi has not reported it yet
+    await syncUnifi({ clients: [{ ...client, ip: '10.0.20.10' }, { mac: 'da:bb:cc:00:00:09', ip: '10.0.20.9' }], users: [], devices: [], networks: [] }, iot, new Set(), at(3))
+    expect(events('dco.asset.new').map((e: any) => e.severity)).toEqual([20])
+  })
+
   it('an upgraded node whose MAC is locally administered keeps exempting while it is in snapshots, so it is not flagged random', async () => {
     const uni = (m: number) => syncUnifi({ clients: [{ mac: '52:54:00:00:00:11', ip: '10.0.0.11' }], users: [], devices: [], networks: [] }, [{ name: 'iot', cidr: '10.0.0.0/24', trust: 'iot' }], new Set(), at(m))
     await uni(0)

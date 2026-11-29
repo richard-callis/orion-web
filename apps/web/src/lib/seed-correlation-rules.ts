@@ -335,6 +335,21 @@ const DEFAULT_RULES = [
     severity: 60,
     window: 0,
   },
+  // Slice 1d-b: expected containers (missing / not running / crash loop sev 70, unhealthy sev 50) and a sealed Vault (sev 90).
+  {
+    name: 'dco_container',
+    ruleType: 'pattern',
+    params: { type: 'pattern', regex: '^dco\\.container\\.', field: 'type', window: 0, sourceFilter: ['containers'], minSeverity: 50 },
+    severity: 60,
+    window: 0,
+  },
+  {
+    name: 'dco_vault_sealed',
+    ruleType: 'pattern',
+    params: { type: 'pattern', regex: '^dco\\.vault\\.sealed$', field: 'type', window: 0, sourceFilter: ['vault_seal'], minSeverity: 90 },
+    severity: 60,
+    window: 0,
+  },
 
   // ── Traffic volume anomaly rules ──────────────────────────────────────────
   // Detects large data transfers that individual flow threat scores would miss.
