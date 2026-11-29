@@ -32,6 +32,7 @@ if [[ -f "$DEPLOY_DIR/docker-compose.override.yml" ]]; then
   COMPOSE_FILES="$COMPOSE_FILES -f $DEPLOY_DIR/docker-compose.override.yml"
 fi
 COMPOSE="docker compose $COMPOSE_FILES --env-file $DEPLOY_DIR/.env $PROFILE_FLAGS"
+source "$DEPLOY_DIR/vault-ref-lib.sh"
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
 RESET=false
@@ -95,12 +96,7 @@ if ! grep -q "^HOST_AGENT_WEBHOOK_SECRET=" "$DEPLOY_DIR/.env" || \
   sed -i '/^HOST_AGENT_WEBHOOK_SECRET=/d' "$DEPLOY_DIR/.env"
   echo "HOST_AGENT_WEBHOOK_SECRET=${TOKEN}" >> "$DEPLOY_DIR/.env"
   echo "Generated HOST_AGENT_WEBHOOK_SECRET."
-  # Write HOST_AGENT_WEBHOOK_SECRET to Vault KV for reference
-  if [[ -n "${VAULT_TOKEN:-}" ]]; then
-    $COMPOSE exec -T vault vault kv put secret/orion/host-agent \
-      webhook_secret="${TOKEN}" >/dev/null 2>&1 || \
-      echo "NOTE: Could not write host-agent secret to Vault (Vault may not be unsealed yet)."
-  fi
+  # The Vault reference copy is written by the reconcile step once Vault is up.
   # Seed SecurityConfig row so the webhook endpoint can look up the secret
   $COMPOSE exec -T orion npx tsx -e "
 const { prisma } = require('./src/lib/db');
@@ -119,12 +115,6 @@ if ! grep -q "^FLOW_WEBHOOK_SECRET=" "$DEPLOY_DIR/.env" || \
   sed -i '/^FLOW_WEBHOOK_SECRET=/d' "$DEPLOY_DIR/.env"
   echo "FLOW_WEBHOOK_SECRET=${TOKEN}" >> "$DEPLOY_DIR/.env"
   echo "Generated FLOW_WEBHOOK_SECRET."
-  # Same Vault reference copy as the host-agent secret
-  if [[ -n "${VAULT_TOKEN:-}" ]]; then
-    printf '%s' "${TOKEN}" | $COMPOSE exec -T vault vault kv put secret/orion/dco-flows \
-      webhook_secret=- >/dev/null 2>&1 || \
-      echo "NOTE: Could not write DCO flow secret to Vault (Vault may not be unsealed yet)."
-  fi
 fi
 
 # ── Auto-generate GATEWAY_AUDIT_SECRET if missing ──────────────────────────
@@ -162,10 +152,6 @@ prisma.securityConfig.upsert({
   create: { key: 'NVD_API_KEY', value: process.env.NVD_API_KEY }
 }).then(() => process.exit(0)).catch(() => process.exit(1));
 " 2>/dev/null || echo "NOTE: Could not seed NVD_API_KEY in SecurityConfig (app may not be running yet)."
-  if [[ -n "${VAULT_TOKEN:-}" ]]; then
-    $COMPOSE exec -T vault vault kv put secret/orion/nvd api_key="${NVD_API_KEY}" \
-      >/dev/null 2>&1 || echo "NOTE: Could not mirror NVD_API_KEY to Vault."
-  fi
 fi
 
 # ── Auto-generate FALCO_WEBHOOK_SECRET if missing (Phase 2 PR7) ────────────
@@ -179,11 +165,6 @@ if ! grep -q "^FALCO_WEBHOOK_SECRET=" "$DEPLOY_DIR/.env" || \
   sed -i '/^FALCO_WEBHOOK_SECRET=/d' "$DEPLOY_DIR/.env"
   echo "FALCO_WEBHOOK_SECRET=${TOKEN}" >> "$DEPLOY_DIR/.env"
   echo "Generated FALCO_WEBHOOK_SECRET."
-  if [[ -n "${VAULT_TOKEN:-}" ]]; then
-    $COMPOSE exec -T vault vault kv put secret/orion/falco \
-      webhook_secret="${TOKEN}" >/dev/null 2>&1 || \
-      echo "NOTE: Could not write Falco secret to Vault (Vault may not be unsealed yet)."
-  fi
 fi
 
 # ── Auto-generate NEXTAUTH_SECRET if placeholder ──────────────────────────────
@@ -464,21 +445,30 @@ VAULT_ADDR="http://$(hostname -I | awk '{print $1}'):8200"
 
 # Wait for Vault to be ready
 for i in $(seq 1 12); do
-  VAULT_STATUS=$($COMPOSE exec -T vault vault status -format=json 2>/dev/null | grep -o '"sealed":[[:space:]]*"[^"]*"' || echo "sealed: true")
-  if echo "$VAULT_STATUS" | grep -q '"sealed": "false"'; then
+  if vault_is_unsealed; then
     echo "Vault is unsealed."
     break
   fi
   sleep 3
 done
 
+# ── Reconcile Vault reference copies of the .env secrets ─────────────────────
+# .env is the source of truth; Vault gets a copy when it lacks one or holds a different value.
+# Runs on every bootstrap, so a fresh install (where Vault is not yet usable on the first run)
+# and a re-run both end with the copies present. Failures are reported but never abort the deploy.
+echo ""
+echo "Reconciling Vault reference copies..."
+vault_ref_prepare
+vault_put_ref secret/orion/host-agent webhook_secret HOST_AGENT_WEBHOOK_SECRET
+vault_put_ref secret/orion/falco      webhook_secret FALCO_WEBHOOK_SECRET
+vault_put_ref secret/orion/dco-flows  webhook_secret FLOW_WEBHOOK_SECRET
+vault_put_ref secret/orion/nvd        api_key        NVD_API_KEY
+
 # Enable file audit device if not already enabled
-AUDIT_ENABLED=$($COMPOSE exec -T vault vault audit list -format=json 2>/dev/null | grep -o '"file/"' || echo "")
+AUDIT_ENABLED=$(vault_cli audit list -format=json 2>/dev/null | grep -o '"file/"' || echo "")
 if [[ -z "$AUDIT_ENABLED" ]]; then
-  VAULT_TOKEN_VAL="${VAULT_TOKEN:-}"
-  if [[ -n "$VAULT_TOKEN_VAL" ]]; then
-    $COMPOSE exec -T vault vault login "$VAULT_TOKEN_VAL" >/dev/null 2>&1 || true
-    $COMPOSE exec -T vault vault audit enable file file_path=/vault/audit/audit.log >/dev/null 2>&1 || {
+  if [[ -n "$VAULT_TOKEN" ]]; then
+    vault_cli audit enable file file_path=/vault/audit/audit.log >/dev/null 2>&1 || {
       echo "NOTE: Could not enable Vault file audit device (may already be enabled or Vault not unsealed)."
     }
   else
@@ -493,8 +483,7 @@ fi
 # Bearer token for POST /api/monitoring/security/webhooks/power-window; the operator copies it into the
 # reporter's root-only header file (deploy/dco/README.md). cas=0: created once, an existing token is never overwritten.
 if [[ -n "${VAULT_TOKEN:-}" ]]; then
-  printf '%s' "$VAULT_TOKEN" | $COMPOSE exec -T vault vault login - >/dev/null 2>&1 || true
-  if openssl rand -hex 32 | $COMPOSE exec -T vault vault kv put -cas=0 secret/orion/dco/window token=- >/dev/null 2>&1; then
+  if openssl rand -hex 32 | vault_cli kv put -cas=0 secret/orion/dco/window token=- >/dev/null 2>&1; then
     echo "Generated the DCO power-window token (Vault: secret/orion/dco/window)."
   else
     echo "NOTE: DCO power-window token not written (it may already exist, or Vault is not unsealed yet)."
