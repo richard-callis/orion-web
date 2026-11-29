@@ -10,6 +10,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import type { CachedNode, CachedPod, NodeMetric } from '@/lib/k8s'
+import { classifyError, outageMessage } from '@/lib/security/dco-integrations'
 
 async function gatewayExec(
   gatewayUrl: string,
@@ -21,6 +22,7 @@ async function gatewayExec(
     method: 'POST',
     headers: gatewayHeaders(gatewayToken),
     body: JSON.stringify({ name: toolName, arguments: args }),
+    signal: AbortSignal.timeout(60_000),
   })
   // The gateway puts kubectl's error text in the body of non-2xx responses
   const data = await res.json().catch(() => ({})) as { result?: string; error?: string }
@@ -164,8 +166,14 @@ export async function GET(
 
     // Nodes always required; pods and metrics are best-effort
     if (nodesJson.status === 'rejected') {
-      const reason = nodesJson.reason instanceof Error ? nodesJson.reason.message : String(nodesJson.reason)
-      return NextResponse.json({ error: reason }, { status: 502 })
+      const err = nodesJson.reason
+      // A failed connection (no HTTP answer) gets the diagnosis the integration check keeps; a gateway answer keeps its own text.
+      if (err instanceof TypeError || (err instanceof Error && err.name === 'TimeoutError')) {
+        const { failure, code } = classifyError(err)
+        const row = await prisma.environmentSourceHealth.findUnique({ where: { environmentId_source: { environmentId: env.id, source: 'gateway_inbound' } } }).catch(() => null)
+        return NextResponse.json({ ...outageMessage(failure, code, env.gatewayUrl, row?.lastSeenAt ?? null, env.lastSeen), diagnosis: { failureClass: failure, errorCode: code } }, { status: 502 })
+      }
+      return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 502 })
     }
     const nodesJsonResult = nodesJson.status === 'fulfilled' ? nodesJson.value : null
     if (!nodesJsonResult) {

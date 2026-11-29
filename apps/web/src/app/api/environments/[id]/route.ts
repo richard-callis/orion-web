@@ -84,7 +84,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     const body = await req.json()
     const env = await prisma.environment.findUnique({
       where: { id: (await params).id },
-      select: { gatewayToken: true, gatewayUrl: true },
+      select: { gatewayToken: true, gatewayUrl: true, status: true },
     })
     if (!env) return NextResponse.json({ error: 'Not found' }, { status: 404 })
     if (!env.gatewayToken) {
@@ -102,7 +102,8 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     }
     // Gateways may only update heartbeat fields — not name, kubeconfig, policy, etc.
     const data: Record<string, unknown> = {}
-    if (body.status         !== undefined) data.status         = body.status
+    // `error` is set by the integration check while ORION cannot call the gateway; a heartbeat must not hide it (the check clears it).
+    if (body.status         !== undefined && !(env.status === 'error' && body.status === 'connected')) data.status = body.status
     if (body.lastSeen       !== undefined) data.lastSeen       = body.lastSeen ? new Date(body.lastSeen) : null
     if (body.gatewayUrl     !== undefined) data.gatewayUrl     = body.gatewayUrl  || null
     if (body.gatewayVersion !== undefined) data.gatewayVersion = body.gatewayVersion || null

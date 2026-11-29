@@ -253,7 +253,7 @@ async function pollNtopngFlows(since: Date, limit: number): Promise<NtopngFlow[]
 export async function runNtopngPollerAll(): Promise<PollResult[]> {
   if (!NTOPNG_URL) return []
   const envs = await prisma.environment.findMany({
-    where: { type: 'localhost', status: 'connected' },
+    where: { type: 'localhost', status: { in: ['connected', 'error'] } }, // `error`: ORION cannot call the gateway, but this source is read directly
     select: { id: true },
   })
   return Promise.all(envs.map((env) => runNtopngPoller(env.id)))
