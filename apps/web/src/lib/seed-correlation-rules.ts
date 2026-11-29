@@ -351,6 +351,15 @@ const DEFAULT_RULES = [
     window: 0,
   },
 
+  // Longhorn backup stalled / failed / window overrun (§9); same pattern-rule caveats as above.
+  {
+    name: 'dco_backup',
+    ruleType: 'pattern',
+    params: { type: 'pattern', regex: '^dco\\.backup\\.', field: 'type', window: 0, sourceFilter: ['longhorn_backups'], minSeverity: 50 },
+    severity: 60,
+    window: 0,
+  },
+
   // ── Traffic volume anomaly rules ──────────────────────────────────────────
   // Detects large data transfers that individual flow threat scores would miss.
   // 84GB uploaded in a day = data exfiltration scenario the SIEM previously

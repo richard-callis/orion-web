@@ -90,15 +90,22 @@ async function checkUnplanned(a: AssetRow, upSince: Date, now: Date, base: objec
 /** An operator-defined name (power window, container service) joins a title only when it is a short slug that cannot trip a title-matching rule (port_scan matches "scan"). */
 export const titleSlug = (name: string) => /^[a-z0-9._-]{1,64}$/.test(name) && !/scan/.test(name) ? `: ${name}` : ''
 
+type FlagWindow = { heartbeatEveryMin: number; maxDurationMin: number; graceMin: number }
+type FlagRun = { openedAt: Date; lastHeartbeatAt: Date | null; expectedOffAt: Date | null }
+/** Run flags from the window's timing alone (also used by the host page): the stored run status lags a tick behind. */
+export function runFlags(w: FlagWindow, r: FlagRun, now: Date) {
+  const orphaned = now.getTime() - (r.lastHeartbeatAt ?? r.openedAt).getTime() > 3 * w.heartbeatEveryMin * MIN
+  const limit = Math.min(r.expectedOffAt?.getTime() ?? Infinity, r.openedAt.getTime() + w.maxDurationMin * MIN)
+  return { orphaned, overdue: now.getTime() > limit + w.graceMin * MIN }
+}
+
 /** Open runs: orphaned = no owner heartbeat for 3 intervals, overdue = past min(expectedOffAt, maxDuration) + grace. One escalating event per run. */
 export async function checkWindows(now: Date) {
   for (const r of await prisma.powerWindowRun.findMany({ where: { closedAt: null } })) {
     const w = await prisma.powerWindow.findUnique({ where: { id: r.windowId } })
     const a = w && await prisma.asset.findUnique({ where: { id: w.assetId } })
     if (!w || !a) continue
-    const orphaned = now.getTime() - (r.lastHeartbeatAt ?? r.openedAt).getTime() > 3 * w.heartbeatEveryMin * MIN
-    const limit = Math.min(r.expectedOffAt?.getTime() ?? Infinity, r.openedAt.getTime() + w.maxDurationMin * MIN)
-    const overdue = now.getTime() > limit + w.graceMin * MIN
+    const { orphaned, overdue } = runFlags(w, r, now)
     const status = orphaned ? 'orphaned' : overdue ? 'overdue' : 'open', prev = r.status
     if (status !== prev) await prisma.powerWindowRun.update({ where: { id: r.id }, data: { status } })
     if (status !== 'open' && a.expectedPower === 'scheduled' && a.state === 'down') {
@@ -106,7 +113,7 @@ export async function checkWindows(now: Date) {
       continue
     }
     if (muted(a, now)) continue
-    const raw = { assetId: a.id, src_ip: a.primaryIp, runId: r.id, windowId: w.id, window: w.name, ownerRef: w.ownerRef, openedAt: r.openedAt, expectedOffAt: r.expectedOffAt, lastHeartbeatAt: r.lastHeartbeatAt, overdue, orphaned }
+    const raw = { assetId: a.id, src_ip: a.primaryIp, runId: r.id, windowId: w.id, window: w.name, ownerRef: w.ownerRef, openedAt: r.openedAt, expectedOffAt: r.expectedOffAt, lastHeartbeatAt: r.lastHeartbeatAt, overdue, orphaned, backups: (r.detail as { backups?: unknown } | null)?.backups ?? null, backupsEtaAt: (r.detail as { backupsEtaAt?: unknown } | null)?.backupsEtaAt ?? null, backupRuns: (r.detail as { runs?: unknown } | null)?.runs ?? null }
     const key = `dco.power.window:${r.id}`
     if (status === 'open') {
       // Heartbeats resumed on a run that had alerted: retitle its event once, as host recovery does.

@@ -94,6 +94,31 @@ Do not send `close` from `ExecStopPost`: it runs on every stop, including a rebo
 run. Do not close the window if the host was not shut down: an interrupted run stays open and Orion reports it as
 orphaned (and overdue when it runs over).
 
+## Longhorn backup jobs (slice 2a)
+
+No new job or installer step: the existing "DCO k8s inventory sync" (every minute, per environment enabled under Sources → Kubernetes) mirrors the `longhorn` part of
+`dco_k8s_snapshot` into `BackupJob` (progress, rolling rate, ETA, state) and creates the `longhorn_backups` health row on the first successful read (until then it shows
+as not configured). Events: `dco.backup.stalled` (50: no progress for more than max(30 min, 3 × the observed time per 1 %), or 2 h before a pace is known (until progress has moved twice since Orion first saw the backup)),
+`dco.backup.failed` (60), `dco.backup.window_overrun` (50). Rule: `dco_backup`.
+
+To link running backups to the NAS's window, flag that window (there is no form for it yet):
+
+```sql
+UPDATE "PowerWindow" SET "linkBackups" = true WHERE name = 'nas-backup';
+```
+
+The open run's `detail` then records, per environment, the running backups (`backups`), their latest ETA (`etas`, and `backupsEtaAt` across environments) and the
+done/remaining volumes of each recurring-job run (`runs`); all of it is cleared once no backup is running. The ETA is the latest known one plus, for a sequential
+run, the size of the volumes still to start at the current rate. An ETA past the run's expected-off (or `maxDurationMin`) raises `dco.backup.window_overrun`
+(retitled "back on schedule" if it recovers). The `dco.power.window` event carries the same fields (`backups`, `backupsEtaAt`, `backupRuns`) in its raw event.
+Every backup Orion sees (all k8s-enabled environments) is assumed to target that NAS. The same per-job done/remaining summary is stored in the config key
+`dco.backup.runs.<environmentId>`, and a failed Longhorn listing is recorded in `dco.backup.status.<environmentId>`.
+
+`rateBps` is meaningful for a full backup only: for an incremental one the progress counts changed blocks while the size comes from the volume, so the rate is overstated
+(the ETA, which comes from the pace of the percentage, is not).
+
+Follow-up: the "kept on by backup X, ETA Y" line on the host page needs the host page itself (not built yet); until then the data is in the run's `detail` and the alerts above.
+
 # Container, Vault and host-heartbeat health (slice 1d-b)
 
 Three checks that cover the failures of 2026-11-27/28 (Orion's Postgres container removed with no alert for 3.5 days; a sealed

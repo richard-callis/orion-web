@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const h = vi.hoisted(() => ({
   cfg: new Map<string, string>(), vault: null as Record<string, string> | null, vaultFails: false, writes: [] as string[],
-  fetch: vi.fn(), sync: vi.fn(async () => {}), k8sSync: vi.fn(async () => {}), exec: vi.fn(), envs: [] as any[], envWhere: null as any
+  fetch: vi.fn(), sync: vi.fn(async () => {}), k8sSync: vi.fn(async () => {}), backups: vi.fn(async (..._a: unknown[]) => {}), exec: vi.fn(), envs: [] as any[], envWhere: null as any
 }))
 
 vi.mock('@/lib/db', () => ({
@@ -21,6 +21,7 @@ vi.mock('@/lib/vault', () => ({ readVaultSecret: vi.fn(async () => { if (h.vault
 vi.mock('@/lib/security/dco-unifi', async (orig) => ({ ...(await orig<any>()), fetchUnifi: h.fetch }))
 vi.mock('@/lib/security/dco-inventory', () => ({ syncUnifi: h.sync }))
 vi.mock('@/lib/security/dco-k8s', async orig => ({ ...(await orig<any>()), syncK8s: h.k8sSync }))
+vi.mock('@/lib/security/dco-backup', () => ({ syncBackups: h.backups }))
 vi.mock('@/lib/agent-runner/gateway-client', () => ({ GatewayClient: class { executeTool = h.exec } }))
 
 import { runK8sInventorySync, runUnifiSync } from './dco-inventory-sync'
@@ -29,7 +30,7 @@ import { UnifiBackoffError } from '@/lib/security/dco-unifi'
 const on = { enabled: true, host: '10.0.0.1', site: 'default', verifyTls: false }
 
 beforeEach(() => {
-  h.cfg = new Map(); h.vault = { username: 'viewer', password: 'pw' }; h.vaultFails = false; h.writes = []; h.fetch.mockReset(); h.sync.mockClear(); h.k8sSync.mockClear(); h.exec.mockReset(); h.envs = [{ id: 'e1', status: 'connected', gatewayUrl: 'http://gw', gatewayToken: 't' }]; h.envWhere = null
+  h.cfg = new Map(); h.vault = { username: 'viewer', password: 'pw' }; h.vaultFails = false; h.writes = []; h.fetch.mockReset(); h.sync.mockClear(); h.k8sSync.mockClear(); h.backups.mockReset(); h.backups.mockResolvedValue(undefined); h.exec.mockReset(); h.envs = [{ id: 'e1', status: 'connected', gatewayUrl: 'http://gw', gatewayToken: 't' }]; h.envWhere = null
 })
 
 describe('runUnifiSync', () => {
@@ -131,6 +132,17 @@ describe('runK8sInventorySync', () => {
     expect(h.k8sSync).toHaveBeenCalledWith('e1', expect.objectContaining({ nodes: expect.any(Array) }))
     expect(h.writes).toContain('envhealth')
     expect(JSON.parse(h.cfg.get('dco.k8s.status.e1')!)).toMatchObject({ lastError: null })
+  })
+
+  it('hands the snapshot\'s longhorn part to the backup sync; a backup sync failure does not fail the inventory sync', async () => {
+    enable(); h.exec.mockResolvedValue(JSON.stringify({ ...JSON.parse(snapshot), longhorn: { ok: true, items: { backups: [], volumes: [], recurringJobs: [] } } }))
+    h.backups.mockRejectedValue(new Error('boom'))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(await runK8sInventorySync()).toBe('ok')
+    expect(h.backups).toHaveBeenCalledWith('e1', expect.objectContaining({ ok: true }))
+    h.backups.mockClear(); h.exec.mockResolvedValue(snapshot) // an older gateway: no longhorn part
+    await runK8sInventorySync()
+    expect(h.backups).not.toHaveBeenCalled()
   })
 
   it.each(["Tool 'dco_k8s_snapshot' is not enabled by ORION tool policy", 'Unknown tool: dco_k8s_snapshot'])('"%s" backs off, doubling, and later runs do not call the gateway', async msg => {

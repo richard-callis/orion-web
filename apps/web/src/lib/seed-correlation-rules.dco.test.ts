@@ -91,6 +91,14 @@ describe('DCO power/host correlation rules', () => {
     h.events = [ev({ type: 'dco.power.window', title: 'Power window overdue · owner heartbeat lost', severity: 50 })]
     expect((await run(['port_scan'])).drafts).toEqual([])
   })
+
+  it('dco_backup matches stalled, failed and overrun backup events (sev >= 50) from longhorn_backups only', async () => {
+    h.events = [ev({ type: 'dco.backup.stalled', source: 'power_probe', severity: 50 }), ev({ type: 'dco.backup.failed', severity: 40, source: 'longhorn_backups' })]
+    expect((await run(['dco_backup'])).drafts).toEqual([])
+    h.events.push(ev({ type: 'dco.backup.stalled', severity: 50, source: 'longhorn_backups' }), ev({ type: 'dco.backup.window_overrun', severity: 50, source: 'longhorn_backups' }))
+    expect((await run(['dco_backup'])).drafts.map(d => d.ruleName)).toEqual(['dco_backup'])
+    expect(h.upserts.find(u => u.name === 'dco_backup')).toMatchObject({ enabled: true, environmentId: null })
+  })
 })
 
 describe('DCO integration correlation rule', () => {
