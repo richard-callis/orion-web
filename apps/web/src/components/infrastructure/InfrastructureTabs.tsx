@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { useSearchParams } from 'next/navigation'
 import { Server, KeyRound, HardDrive, FileText, GitBranch, Bell, ServerCrash } from 'lucide-react'
 import { IngressPage } from '@/components/ingress/IngressPage'
 import { GitOpsPage } from '@/components/gitops/GitOpsPage'
@@ -11,6 +12,7 @@ import { SecretsTab } from './tabs/SecretsTab'
 import { BackupsTab } from './tabs/BackupsTab'
 import { LogsTab } from './tabs/LogsTab'
 import { AlertsTab } from './tabs/AlertsTab'
+import { InventoryTab } from './tabs/InventoryTab'
 import { useClusterEnvironments } from './useClusterEnvironments'
 import type { InfraTab } from './types'
 
@@ -23,6 +25,7 @@ export const tabs: { key: InfraTab; label: string; icon: typeof Server }[] = [
   { key: 'logs', label: 'Logs', icon: FileText },
   { key: 'gitops', label: 'GitOps', icon: GitBranch },
   { key: 'alerts', label: 'Alerts', icon: Bell },
+  { key: 'inventory', label: 'Inventory', icon: Server },
 ]
 
 /** Tabs that operate on a single cluster environment. */
@@ -38,7 +41,8 @@ function EmptyState({ children }: { children: React.ReactNode }) {
 }
 
 export function InfrastructureTabs() {
-  const [activeTab, setActiveTab] = useState<InfraTab>('overview')
+  const sp = useSearchParams()
+  const [activeTab, setActiveTab] = useState<InfraTab>(() => tabs.find(t => t.key === sp.get('tab'))?.key ?? 'overview')
   const { environments, envId, setEnvId: setPickedEnvId, loading: envsLoading } = useClusterEnvironments()
 
   const showEnvSelector = ENV_TABS.includes(activeTab)
@@ -107,6 +111,7 @@ export function InfrastructureTabs() {
         {activeTab === 'logs' && <LogsTab />}
         {activeTab === 'gitops' && <GitOpsPage />}
         {activeTab === 'alerts' && <AlertsTab />}
+        {activeTab === 'inventory' && <InventoryTab />}
       </div>
     </div>
   )

@@ -43,6 +43,7 @@ export interface AlertEvent {
   acknowledged: boolean
   createdAt: string
   description?: string | null
+  assetId?: string | null
 }
 
 interface AlertsPage { events: AlertEvent[]; pagination?: { total?: number } }
@@ -509,6 +510,7 @@ export default function AlertFeed({ initialAlerts, compact }: { initialAlerts?: 
                     <p className="text-xs text-text-muted mt-1 truncate">{alert.description}</p>
                   )}
                 </Link>
+                {alert.assetId && <Link href={`/infrastructure/hosts/${encodeURIComponent(alert.assetId)}`} aria-label={`Open host for ${alert.title}`} className="shrink-0 text-[10px] text-accent hover:underline">Open host</Link>}
               </div>
             )
           })}

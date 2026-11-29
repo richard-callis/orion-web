@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/auth'
 import { prisma } from '@/lib/db'
+import { alertAssetId } from '@/lib/security/asset-id'
 
 export const dynamic = 'force-dynamic'
 
@@ -35,5 +36,5 @@ export async function GET(
     return NextResponse.json({ error: 'Alert not found' }, { status: 404 })
   }
 
-  return NextResponse.json({ event })
+  return NextResponse.json({ event: { ...event, assetId: alertAssetId(event.type, event.rawEvent) } })
 }
