@@ -34,11 +34,20 @@ export const _resetWindowTokenForTests = () => { cached = null }
 export interface WindowEvent { event: 'open' | 'heartbeat' | 'close'; window: string; expectedOffAt?: string; reason?: string }
 export type WindowResult = { status: number; body: { ok: boolean; runId?: string; error?: string } }
 
+/** Strict ISO-8601 with a time zone ("2026-11-28T06:00:00Z", "...+01:00"); Date.parse alone also takes "Nov 28", "1", local times and rolls "02-31" over to March. */
+const ISO_TS = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/
+function isoTimestamp(v: unknown): v is string {
+  const m = typeof v === 'string' ? ISO_TS.exec(v) : null
+  if (!m || Number.isNaN(Date.parse(v as string))) return false
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])]
+  return new Date(Date.UTC(y, mo - 1, d)).getUTCDate() === d && mo >= 1 && mo <= 12
+}
+
 export function parseWindowEvent(b: unknown): WindowEvent | string {
   const o = (typeof b === 'object' && b !== null ? b : {}) as Record<string, unknown>
   if (o.event !== 'open' && o.event !== 'heartbeat' && o.event !== 'close') return 'event must be open, heartbeat or close'
   if (typeof o.window !== 'string' || !o.window || o.window.length > 128) return 'window must be a window id or name'
-  if (o.expectedOffAt !== undefined && (typeof o.expectedOffAt !== 'string' || Number.isNaN(Date.parse(o.expectedOffAt)))) return 'expectedOffAt must be an ISO date'
+  if (o.expectedOffAt !== undefined && !isoTimestamp(o.expectedOffAt)) return 'expectedOffAt must be an ISO-8601 timestamp with a time zone, e.g. 2026-11-28T06:00:00Z'
   if (o.reason !== undefined && (typeof o.reason !== 'string' || o.reason.length > 200)) return 'reason must be a short string'
   return { event: o.event, window: o.window, expectedOffAt: o.expectedOffAt as string | undefined, reason: o.reason as string | undefined }
 }
