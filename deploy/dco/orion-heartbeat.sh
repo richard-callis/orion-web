@@ -62,7 +62,7 @@ main() {
     rm -f "$STATE_DIR/fails" "$STATE_DIR/alerted"; return 0
   fi
   case "$(decide "$fails" "$alerted" fail)" in
-    alert) notify 5 "Orion is down on $host" "$out; $FAIL_AFTER checks in a row failed. Orion cannot alert about this itself." && : > "$STATE_DIR/alerted" ;;
+    alert) notify 5 "Orion is down on $host" "$out; $((fails + 1)) checks in a row failed. Orion cannot alert about this itself." && : > "$STATE_DIR/alerted" ;;
     remind) notify 4 "Orion is still down on $host" "$out; $((fails + 1)) checks in a row have failed." ;;
   esac
   echo $((fails + 1)) > "$STATE_DIR/fails"

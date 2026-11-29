@@ -148,7 +148,7 @@ every ExternalSecret sync, as on 2026-11-27. One event per seal, retitled "(unse
 ## Host heartbeat (outside Orion)
 
 `orion-heartbeat.sh` runs from a systemd timer every minute, on the host, outside every container. It checks `GET /api/health` and
-`pg_isready` in the Postgres container, and after **3 failed runs in a row** (about 3 min) it notifies: once, then a reminder every
+`pg_isready` in the Postgres container, and after **3 failed runs in a row** (about 3 min) it notifies: once (retried on each later failed run until a configured ntfy/NOTIFY_CMD channel accepts it), then a reminder every
 360 failed runs (6 h), and one "recovered" message. The installer (`bootstrap.sh`, as root, with systemd) installs the script, the unit and the timer
 and enables the timer; otherwise it prints a NOTE (see "Manual install" below).
 
