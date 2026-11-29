@@ -63,6 +63,14 @@ describe('DCO power/host correlation rules', () => {
     expect(drafts.every(d => d.hostKey === 'asset-1')).toBe(true) // the matched event's rawEvent.assetId
   })
 
+  it('argocd_app opens an incident for degraded, missing and failed-sync events only (sev >= 60, source argocd)', async () => {
+    const a = (type: string, severity: number, source = 'argocd') => ev({ type, severity, source, rawEvent: {} })
+    h.events = [a('argocd.app.out_of_sync', 50), a('argocd.app.suspended', 20), a('argocd.app.unknown', 30), a('argocd.app.degraded', 70, 'unifi')]
+    expect((await run(['argocd_app'])).drafts).toEqual([])
+    h.events.push(a('argocd.app.degraded', 70), a('argocd.app.sync_failed', 60))
+    expect((await run(['argocd_app'])).drafts.map(d => d.ruleName)).toEqual([expect.stringContaining('argocd')])
+  })
+
   it('an event already linked to an incident is not matched again, so one dco.host.down yields exactly one incident', async () => {
     h.events = [ev({ type: 'dco.host.down' })]
     for (let i = 0; i < 4; i++) await runCorrelator() // the real linking step, then later runs

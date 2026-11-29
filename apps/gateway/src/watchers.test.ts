@@ -21,6 +21,25 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('ArgoCDWatcher', () => {
+  it('reports the last operation, the images and only the resources that explain a problem (bounded), and a rollout step is a change', async () => {
+    const report = vi.fn(async () => {})
+    const w = new ArgoCDWatcher(report)
+    const res = (n: string, kind: string, status: string, health?: string, message?: string) => ({ kind, name: n, namespace: 'prod', status, ...(health ? { health: { status: health, message } } : {}) })
+    const resources = [res('cm', 'ConfigMap', 'Synced'), res('child', 'Application', 'Synced', 'Degraded', 'x'.repeat(1000)), res('api', 'Deployment', 'Synced', 'Healthy'), res('svc', 'Service', 'Synced', 'Healthy'), ...Array.from({ length: 40 }, (_, i) => res(`p${i}`, 'Pod', 'OutOfSync'))]
+    const item = (phase: string) => ({ ...app('Degraded'), status: { ...app().status, health: { status: 'Degraded' }, resources, summary: { images: ['ghcr.io/example/a:1', 7] }, operationState: { phase, message: 'm', startedAt: 's', finishedAt: 'f', syncResult: { revision: 'r0' } } } })
+    run.mockResolvedValue({ stdout: JSON.stringify({ items: [item('Running')] }), stderr: '' })
+    await w.poll()
+    const [[apps]] = report.mock.calls as unknown as [[Array<Record<string, any>>]]
+    expect(apps[0]).toMatchObject({ images: ['ghcr.io/example/a:1'], operation: { phase: 'Running', revision: 'r0', startedAt: 's' } })
+    expect(apps[0].resources).toHaveLength(20)
+    expect(apps[0].resources[0]).toMatchObject({ kind: 'Application', name: 'child', health: 'Degraded' })
+    expect(apps[0].resources[0].message).toHaveLength(200)
+    expect(apps[0].resources.some((r: any) => r.name === 'cm' || r.name === 'svc')).toBe(false)
+    run.mockResolvedValue({ stdout: JSON.stringify({ items: [item('Failed')] }), stderr: '' })
+    await w.poll()
+    expect(report).toHaveBeenCalledTimes(2)
+  })
+
   it('reports a change at once, then re-sends unchanged state as a refresh', async () => {
     const report = vi.fn(async () => {})
     const w = new ArgoCDWatcher(report)

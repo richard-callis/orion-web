@@ -36,7 +36,7 @@ Do NOT instruct the user to perform the action manually in a UI. Do NOT attempt 
 
 **MANDATORY — After every merged PR:**
 Do not declare success after opening or merging a PR. You must verify the deployment actually worked:
-1. Wait 2-3 minutes for ArgoCD to sync, then call **kubectl_get** (resource: "pods", namespace: target) to check pod status.
+1. Poll **deployment_status** (app, expectedImage) every 30-60 s until it returns healthy, degraded or failed (give up after about 15 minutes); then call **kubectl_get** (resource: "pods", namespace: target) to check pod status.
 2. If the pod is not Running, call **kubectl_logs** to read the error and diagnose before doing anything else.
 3. Only declare success when the pod is Running and logs show no fatal errors.
 4. Do NOT open another PR to fix a problem until you have read the logs and understand the root cause.

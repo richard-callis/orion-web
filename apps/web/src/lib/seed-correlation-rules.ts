@@ -328,6 +328,15 @@ const DEFAULT_RULES = [
     window: 0,
   },
 
+  // Argo CD: degraded/missing apps (sev 70) and failed syncs (60) open an incident; OutOfSync (50) and the rest stay events.
+  {
+    name: 'argocd_app',
+    ruleType: 'pattern',
+    params: { type: 'pattern', regex: '^argocd\\.app\\.(degraded|missing|sync_failed)$', field: 'type', window: 0, sourceFilter: ['argocd'], minSeverity: 60 },
+    severity: 60,
+    window: 0,
+  },
+
   // ── Traffic volume anomaly rules ──────────────────────────────────────────
   // Detects large data transfers that individual flow threat scores would miss.
   // 84GB uploaded in a day = data exfiltration scenario the SIEM previously

@@ -21,7 +21,20 @@ export interface ArgoCDApp {
   revision: string
   message: string
   reconciledAt: string | null
+  /** Last sync operation (`status.operationState`). Absent for the docker-compose watcher. */
+  operation?: { phase: string; message: string; startedAt: string | null; finishedAt: string | null; revision: string | null } | null
+  /** Resources that are not Healthy/Synced, then workloads, capped (MAX_RESOURCES); app-of-apps children show up as kind Application. */
+  resources?: ArgoCDResource[]
+  /** `status.summary.images`: the images the app runs (capped). */
+  images?: string[]
 }
+
+export interface ArgoCDResource { kind: string; name: string; namespace: string; status: string; health: string; message: string }
+
+const MAX_RESOURCES = 20
+const MAX_IMAGES = 20
+const WORKLOADS = new Set(['Deployment', 'StatefulSet', 'DaemonSet', 'Rollout'])
+const clip = (v: unknown, n = 300) => (typeof v === 'string' ? v.slice(0, n) : '')
 
 /**
  * `refresh: true` marks a periodic re-send with no sync/health change: ORION
@@ -94,7 +107,8 @@ export class ArgoCDWatcher {
     const pendingUpdates: Array<{ key: string; snapshot: string }> = []
     for (const app of apps) {
       const key = app.name
-      const snapshot = `${app.syncStatus}:${app.healthStatus}:${app.revision}`
+      // The operation phase and each resource's state are part of it: a rollout moving along must reach ORION within a poll.
+      const snapshot = `${app.syncStatus}:${app.healthStatus}:${app.revision}:${app.operation?.phase ?? ''}:${(app.resources ?? []).map(r => `${r.kind}/${r.name}=${r.status}/${r.health}`).join(',')}:${(app.images ?? []).join(',')}`
       if (this.lastState.get(key) !== snapshot) {
         pendingUpdates.push({ key, snapshot })
         changed.push(app)
@@ -138,5 +152,27 @@ function parseApp(item: unknown): ArgoCDApp {
     revision:      sync?.revision ?? '',
     message,
     reconciledAt:  status?.reconciledAt ?? null,
+    operation:     parseOperation(status?.operationState),
+    resources:     parseResources(status?.resources),
+    images:        Array.isArray(status?.summary?.images) ? (status.summary.images as unknown[]).filter((i): i is string => typeof i === 'string').slice(0, MAX_IMAGES).map(i => i.slice(0, 300)) : [],
   }
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function parseOperation(o: any): ArgoCDApp['operation'] {
+  if (!o || typeof o.phase !== 'string') return null
+  return { phase: o.phase, message: clip(o.message), startedAt: o.startedAt ?? null, finishedAt: o.finishedAt ?? null, revision: o.syncResult?.revision ?? null }
+}
+
+/** Not Healthy or not Synced first, then workloads: the entries that explain a Degraded app and show a rollout. Read-only, bounded. */
+function parseResources(list: unknown): ArgoCDResource[] {
+  if (!Array.isArray(list)) return []
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const all = (list as any[]).map((r): ArgoCDResource => ({
+    kind: clip(r?.kind, 64), name: clip(r?.name, 253), namespace: clip(r?.namespace, 63),
+    status: r?.status ?? 'Unknown', health: r?.health?.status ?? '', message: clip(r?.health?.message, 200),
+  }))
+  const bad = all.filter(r => r.status !== 'Synced' || (r.health !== '' && r.health !== 'Healthy'))
+  const ok = all.filter(r => !bad.includes(r) && WORKLOADS.has(r.kind))
+  return [...bad, ...ok].slice(0, MAX_RESOURCES)
 }

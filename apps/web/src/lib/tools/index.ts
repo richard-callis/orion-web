@@ -10,6 +10,7 @@ import { orionListAgentsTool, orionCreateAgentTool, orionUpdateAgentTool, orionA
 import { orionListTasksTool, orionAssignTaskTool, orionEscalateTaskTool, orionGetTaskEventsTool, orionCloseTaskTool, orionReopenTaskTool, orionCreateFeatureTool, orionCreateTaskTool } from './tasks'
 import { orionListRoomsTool, orionSendMessageTool, orionSetGoalTool, orionCompleteGoalTool } from './rooms'
 import { gitopsLsTool, getClusterApiResourcesTool, validateManifestTool, gitopsProposeTool, giteaMergePrTool, giteaClosePrTool, listDeploymentTemplatesTool, getDeploymentTemplateTool } from './gitops'
+import { deploymentStatusTool } from './deployment'
 import { orionClusterHealthTool } from './cluster-health'
 import { orionGetEnvironmentTool, orionPatchEnvironmentTool, orionBootstrapEnvironmentTool } from './environment'
 import { orionRequestToolGrantTool, listToolGroupsTool, listAgentGroupsTool, manageToolGroupAccessTool, manageAgentGroupMembershipTool } from './access'
@@ -77,6 +78,7 @@ export const BUILTIN_TOOLS: readonly ToolDefinition[] = [
   observableAddTool,
   observableSetVerdictTool,
   timelineAddTool,
+  deploymentStatusTool,
 ]
 
 for (const def of BUILTIN_TOOLS) registerTool(def)

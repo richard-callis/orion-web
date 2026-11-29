@@ -71,6 +71,7 @@ exports[`tool registry characterization > exposes the same per-context tool list
     "observable_add",
     "observable_set_verdict",
     "timeline_add",
+    "deployment_status",
   ],
   "task": [
     "gitops_ls",
@@ -115,6 +116,7 @@ exports[`tool registry characterization > exposes the same per-context tool list
     "find_specialist",
     "list_tools",
     "describe_tool",
+    "deployment_status",
   ],
 }
 `;
@@ -1872,6 +1874,39 @@ Use this after completing or investigating any task. Structure content for maxim
     "name": "timeline_add",
     "parallelSafe": false,
     "tier": "write",
+  },
+  {
+    "availableIn": "both",
+    "category": "gitops",
+    "description": "Watch a deployment end-to-end: status of one Argo CD Application from the gateway's cached state (desired vs synced revision, sync status, last operation, health, images, resources) and one verdict: pending | syncing | progressing | healthy | degraded | failed | stale. Pass expectedImage (or expectedRevision) to know whether YOUR change is what is running. Read-only and cheap: poll every 30-60 s; data is at most ~3.5 min old (see ageSec). Never triggers a sync.",
+    "hasHandler": true,
+    "inputSchema": {
+      "properties": {
+        "app": {
+          "description": "Argo CD Application name",
+          "type": "string",
+        },
+        "environment_id": {
+          "description": "Environment id or name; defaults to the agent's linked environment",
+          "type": "string",
+        },
+        "expectedImage": {
+          "description": "Image (with tag or digest) that must be in use, e.g. ghcr.io/example/app:abc1234",
+          "type": "string",
+        },
+        "expectedRevision": {
+          "description": "Git commit SHA (7+ chars) that must be synced",
+          "type": "string",
+        },
+      },
+      "required": [
+        "app",
+      ],
+      "type": "object",
+    },
+    "name": "deployment_status",
+    "parallelSafe": true,
+    "tier": "read",
   },
   {
     "availableIn": "room",
