@@ -2,7 +2,6 @@
 
 const TITLE_MAX = 256
 const DESC_MAX = 4096
-const EMBED_MAX = 6000
 const TIMEOUT_MS = 10_000
 
 export interface DiscordAlert {
@@ -11,6 +10,7 @@ export interface DiscordAlert {
   severity: number // 0-100
   source: string
   link?: string // absolute URL to the alert in Orion
+  test?: boolean // a test post: green, no severity field
 }
 
 export function severityColor(sev: number): number {
@@ -28,24 +28,26 @@ function truncate(s: string, max: number): string {
   return s.length <= max ? s : s.slice(0, Math.max(0, max - 1)) + '…'
 }
 
-/** Embed payload within Discord limits (title 256, description 4096, whole embed 6000); mentions disabled. */
+/**
+ * Embed payload within Discord limits (title 256, description 4096; with the capped fields the embed
+ * stays under the 6000 total); mentions disabled.
+ */
 export function buildAlertPayload(a: DiscordAlert, now: Date = new Date()): object {
   const title = truncate(a.title, TITLE_MAX)
   const fields = [
-    { name: 'Severity', value: `${severityLabel(a.severity)} (${Math.round(a.severity)}/100)`, inline: true },
+    ...(a.test ? [] : [{ name: 'Severity', value: `${severityLabel(a.severity)} (${Math.round(a.severity)}/100)`, inline: true }]),
     { name: 'Source', value: truncate(a.source, 200) || 'orion', inline: true },
   ]
-  const fixed = title.length + fields.reduce((n, f) => n + f.name.length + f.value.length, 0)
-  const description = truncate(a.body, Math.min(DESC_MAX, EMBED_MAX - fixed))
+  const description = truncate(a.body, DESC_MAX)
   return {
     allowed_mentions: { parse: [] },
     embeds: [{
       title,
       description,
-      color: severityColor(a.severity),
+      color: a.test ? 0x57f287 : severityColor(a.severity),
       fields,
       timestamp: now.toISOString(),
-      ...(a.link ? { url: a.link } : {}),
+      ...(a.link && /^https?:\/\//i.test(a.link) ? { url: a.link } : {}),
     }],
   }
 }

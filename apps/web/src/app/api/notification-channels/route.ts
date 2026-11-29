@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
-import { maskUrl, parseMinSeverity, publicChannel, removeWebhookUrl, storeWebhookUrl, validateWebhookUrl } from '@/lib/notification-secrets'
+import {
+  eventsTypeError, maskUrl, parseMinSeverity, publicChannel, removeWebhookUrl, storeWebhookUrl, validateWebhookUrl,
+  vaultWriteErrorMessage,
+} from '@/lib/notification-secrets'
 
 export async function GET() {
-  await requireAdmin()
+  try { await requireAdmin() } catch { return NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   const channels = await prisma.notificationChannel.findMany({
     orderBy: { createdAt: 'desc' },
     take: 200,
@@ -13,7 +16,7 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
-  await requireAdmin()
+  try { await requireAdmin() } catch { return NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   const body = await req.json() as {
     name: string
     type: string
@@ -27,6 +30,8 @@ export async function POST(req: NextRequest) {
   if (!body.name || !body.type || !body.webhookUrl) {
     return NextResponse.json({ error: 'name, type, and webhookUrl are required' }, { status: 400 })
   }
+  const typeError = eventsTypeError(body.type, body.events)
+  if (typeError) return NextResponse.json({ error: typeError }, { status: 400 })
   const urlError = await validateWebhookUrl(body.type, body.webhookUrl)
   if (urlError) return NextResponse.json({ error: urlError }, { status: 400 })
   const minSeverity = parseMinSeverity(body.minSeverity)
@@ -47,10 +52,10 @@ export async function POST(req: NextRequest) {
   })
   try {
     await storeWebhookUrl(channel.id, body.webhookUrl)
-  } catch {
+  } catch (e) {
     await prisma.notificationChannel.delete({ where: { id: channel.id } }).catch(() => undefined)
     await removeWebhookUrl(channel.id)
-    return NextResponse.json({ error: 'Could not store the webhook URL in Vault; channel not created' }, { status: 502 })
+    return NextResponse.json({ error: `${vaultWriteErrorMessage(e)} (channel not created)` }, { status: 502 })
   }
 
   return NextResponse.json(publicChannel(channel), { status: 201 })

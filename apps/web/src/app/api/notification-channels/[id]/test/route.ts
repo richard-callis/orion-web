@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { isPrivateUrl } from '@/lib/ssrf-guard'
-import { resolveWebhookUrl } from '@/lib/notification-secrets'
+import { resolveWebhookUrl, validateWebhookUrl } from '@/lib/notification-secrets'
 import { buildAlertPayload, postDiscordWebhook } from '@/lib/security/discord-alert'
 
 export async function POST(
@@ -19,6 +19,10 @@ export async function POST(
   const url = await resolveWebhookUrl(channel)
   if (!url) return NextResponse.json({ ok: false, error: 'Webhook URL is not available (check Vault)' }, { status: 502 })
 
+  if (channel.type === 'discord') {
+    const urlError = await validateWebhookUrl('discord', url)
+    if (urlError) return NextResponse.json({ ok: false, error: urlError }, { status: 400 })
+  }
   if (await isPrivateUrl(url)) {
     return NextResponse.json({ ok: false, error: 'Webhook URL targets a private/internal address' }, { status: 400 })
   }
@@ -39,7 +43,8 @@ export async function POST(
     const res = await postDiscordWebhook(url, buildAlertPayload({
       title: '✅ ORION Test Notification',
       body: `This is a test from channel **${channel.name}**. Your Discord integration is working!`,
-      severity: 10,
+      severity: 0,
+      test: true,
       source: 'orion-test',
       link: base ? `${base}/notification-channels` : undefined,
     }))

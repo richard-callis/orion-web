@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import {
-  isLegacyUrl, maskUrl, parseMinSeverity, publicChannel, removeWebhookUrl, storeWebhookUrl, validateWebhookUrl,
+  eventsTypeError, isLegacyUrl, maskUrl, parseMinSeverity, publicChannel, removeWebhookUrl, resolveWebhookUrl,
+  storeWebhookUrl, validateWebhookUrl, vaultWriteErrorMessage,
 } from '@/lib/notification-secrets'
 
 export async function GET(
@@ -38,14 +39,23 @@ export async function PUT(
   if (body.minSeverity !== undefined && minSeverity === undefined) {
     return NextResponse.json({ error: 'minSeverity must be an integer 0-100' }, { status: 400 })
   }
+  const type = body.type ?? existing.type
+  const typeError = eventsTypeError(type, body.events ?? (body.type !== undefined ? existing.events : undefined))
+  if (typeError) return NextResponse.json({ error: typeError }, { status: 400 })
   // A new URL, or the legacy URL being moved, ends up in Vault; the DB keeps a masked hint.
-  const newUrl = body.webhookUrl || (body.moveToVault && isLegacyUrl(existing.webhookUrl) ? existing.webhookUrl : undefined)
+  const newUrl = body.webhookUrl?.trim() || (body.moveToVault && isLegacyUrl(existing.webhookUrl) ? existing.webhookUrl.trim() : undefined)
   if (newUrl) {
-    const urlError = await validateWebhookUrl(body.type ?? existing.type, newUrl)
+    const urlError = await validateWebhookUrl(type, newUrl)
     if (urlError) return NextResponse.json({ error: urlError }, { status: 400 })
-    try { await storeWebhookUrl(id, newUrl) } catch {
-      return NextResponse.json({ error: 'Could not store the webhook URL in Vault' }, { status: 502 })
+    try { await storeWebhookUrl(id, newUrl, { purgeOld: !isLegacyUrl(existing.webhookUrl) }) } catch (e) {
+      return NextResponse.json({ error: vaultWriteErrorMessage(e) }, { status: 502 })
     }
+  } else if (body.type !== undefined && body.type !== existing.type) {
+    // Changing the type without a new URL: the current URL must be valid for the new type.
+    const current = await resolveWebhookUrl(existing)
+    if (!current) return NextResponse.json({ error: 'Webhook URL is not available (check Vault)' }, { status: 502 })
+    const urlError = await validateWebhookUrl(body.type, current)
+    if (urlError) return NextResponse.json({ error: urlError }, { status: 400 })
   }
 
   const channel = await prisma.notificationChannel.update({
@@ -66,7 +76,8 @@ export async function DELETE(
   try { await requireAdmin() } catch { return NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   const id = (await params).id
   const existing = await prisma.notificationChannel.findUnique({ where: { id } })
+  if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   await prisma.notificationChannel.delete({ where: { id } })
-  if (existing && !isLegacyUrl(existing.webhookUrl)) await removeWebhookUrl(id)
+  if (!isLegacyUrl(existing.webhookUrl)) await removeWebhookUrl(id)
   return new NextResponse(null, { status: 204 })
 }

@@ -29,13 +29,23 @@ describe('buildAlertPayload', () => {
     expect(embedOf(p).url).toBeUndefined()
   })
 
-  it('truncates to Discord limits (title 256, description 4096, total 6000)', () => {
+  it('truncates to Discord limits (title 256, description 4096, total 6000 incl. a long title and source)', () => {
     const e = embedOf(buildAlertPayload({ ...alert, title: 'T'.repeat(500), body: 'B'.repeat(9000), source: 'S'.repeat(500) }, now))
     expect(e.title).toHaveLength(256)
     expect(e.description.length).toBeLessThanOrEqual(4096)
     const total = e.title.length + e.description.length + e.fields.reduce((n, f) => n + f.name.length + f.value.length, 0)
     expect(total).toBeLessThanOrEqual(6000)
     expect(e.description.endsWith('…')).toBe(true)
+  })
+
+  it('omits url when the link is not an http(s) URL', () => {
+    expect(embedOf(buildAlertPayload({ ...alert, link: 'orion.example.com/security' }, now)).url).toBeUndefined()
+  })
+
+  it('builds a green test embed without a severity field', () => {
+    const e = embedOf(buildAlertPayload({ ...alert, test: true }, now))
+    expect(e.color).toBe(0x57f287)
+    expect(e.fields.map(f => f.name)).toEqual(['Source'])
   })
 
   it('colors by severity band', () => {

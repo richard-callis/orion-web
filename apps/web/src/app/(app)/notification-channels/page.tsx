@@ -1,6 +1,6 @@
 'use client'
 import { useState, useEffect } from 'react'
-import { Bell, Plus, Trash2, Send, X, Lock } from 'lucide-react'
+import { Bell, Plus, Trash2, Send, X, Lock, Pencil } from 'lucide-react'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
 
 type Channel = {
@@ -50,6 +50,10 @@ export default function NotificationChannelsPage() {
   const [showForm, setShowForm] = useState(false)
   const [testStatus, setTestStatus] = useState<Record<string, 'idle' | 'loading' | 'ok' | 'error'>>({})
   const [testError, setTestError] = useState<Record<string, string>>({})
+  const [moving, setMoving] = useState<Record<string, boolean>>({})
+  const [moveError, setMoveError] = useState<Record<string, string>>({})
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editHint, setEditHint] = useState('')
 
   // Form state
   const [name, setName] = useState('')
@@ -68,32 +72,60 @@ export default function NotificationChannelsPage() {
 
   useEffect(() => { void load() }, [])
 
-  async function handleCreate(e: React.FormEvent) {
+  function resetForm() {
+    setName('')
+    setWebhookUrl('')
+    setSelectedEvents(['task_completed', 'task_failed'])
+    setType('slack')
+    setMinSeverity(40)
+    setFormError('')
+    setEditingId(null)
+    setEditHint('')
+  }
+
+  function toggleForm() {
+    if (showForm) resetForm()
+    setShowForm(v => !v)
+  }
+
+  function startEdit(ch: Channel) {
+    let evts: string[] = []
+    try { evts = JSON.parse(ch.events) } catch {}
+    setEditingId(ch.id)
+    setEditHint(ch.webhookUrl)
+    setName(ch.name)
+    setType(ch.type)
+    setWebhookUrl('')
+    setSelectedEvents(evts)
+    setMinSeverity(ch.minSeverity ?? 0)
+    setFormError('')
+    setShowForm(true)
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (!name.trim() || !webhookUrl.trim()) return
+    if (!name.trim() || (!editingId && !webhookUrl.trim())) return
     setSaving(true)
     setFormError('')
-    const res = await fetch('/api/notification-channels', {
-      method: 'POST',
+    const res = await fetch(editingId ? `/api/notification-channels/${editingId}` : '/api/notification-channels', {
+      method: editingId ? 'PUT' : 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name: name.trim(),
-        type,
-        webhookUrl: webhookUrl.trim(),
+        ...(editingId ? {} : { type }),
+        // Editing: a blank URL keeps the stored one.
+        ...(webhookUrl.trim() ? { webhookUrl: webhookUrl.trim() } : {}),
         events: JSON.stringify(selectedEvents),
         ...(selectedEvents.includes('security_alert') ? { minSeverity } : {}),
       }),
     })
     if (!res.ok) {
       const err = await res.json().catch(() => ({})) as { error?: string }
-      setFormError(err.error ?? `Failed to create channel (${res.status})`)
+      setFormError(err.error ?? `Failed to ${editingId ? 'update' : 'create'} channel (${res.status})`)
       setSaving(false)
       return
     }
-    setName('')
-    setWebhookUrl('')
-    setSelectedEvents(['task_completed', 'task_failed'])
-    setType('slack')
+    resetForm()
     setShowForm(false)
     setSaving(false)
     await load()
@@ -106,16 +138,22 @@ export default function NotificationChannelsPage() {
   }
 
   async function handleMoveToVault(id: string) {
-    const res = await fetch(`/api/notification-channels/${id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ moveToVault: true }),
-    })
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({})) as { error?: string }
-      setTestError(s => ({ ...s, [id]: err.error ?? 'Could not move the URL to Vault' }))
+    setMoving(s => ({ ...s, [id]: true }))
+    setMoveError(s => ({ ...s, [id]: '' }))
+    try {
+      const res = await fetch(`/api/notification-channels/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ moveToVault: true }),
+      })
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({})) as { error?: string }
+        setMoveError(s => ({ ...s, [id]: err.error ?? 'Could not move the URL to Vault' }))
+      }
+      await load()
+    } finally {
+      setMoving(s => ({ ...s, [id]: false }))
     }
-    await load()
   }
 
   async function handleToggle(channel: Channel) {
@@ -155,7 +193,7 @@ export default function NotificationChannelsPage() {
           </div>
         </div>
         <button
-          onClick={() => setShowForm(v => !v)}
+          onClick={toggleForm}
           className="flex items-center gap-2 px-3 py-1.5 bg-accent text-white rounded-sm text-sm hover:bg-accent/90 transition-colors"
         >
           {showForm ? <X size={14} /> : <Plus size={14} />}
@@ -165,8 +203,8 @@ export default function NotificationChannelsPage() {
 
       {/* New channel form */}
       {showForm && (
-        <form onSubmit={handleCreate} className="rounded-lg border border-border-subtle bg-bg-raised p-4 space-y-4">
-          <h2 className="text-sm font-medium text-text-primary">New Notification Channel</h2>
+        <form onSubmit={handleSubmit} className="rounded-lg border border-border-subtle bg-bg-raised p-4 space-y-4">
+          <h2 className="text-sm font-medium text-text-primary">{editingId ? 'Edit Notification Channel' : 'New Notification Channel'}</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs text-text-muted mb-1">Name</label>
@@ -182,7 +220,11 @@ export default function NotificationChannelsPage() {
               <label className="block text-xs text-text-muted mb-1">Type</label>
               <select
                 value={type}
-                onChange={e => setType(e.target.value)}
+                onChange={e => {
+                  setType(e.target.value)
+                  if (e.target.value !== 'discord') setSelectedEvents(prev => prev.filter(v => v !== 'security_alert'))
+                }}
+                disabled={!!editingId}
                 className="w-full px-3 py-1.5 text-sm rounded-sm border border-border-subtle bg-bg-base text-text-primary focus:outline-hidden focus:ring-1 focus:ring-accent"
               >
                 <option value="slack">Slack</option>
@@ -192,12 +234,12 @@ export default function NotificationChannelsPage() {
             </div>
           </div>
           <div>
-            <label className="block text-xs text-text-muted mb-1">Webhook URL</label>
+            <label className="block text-xs text-text-muted mb-1">{editingId ? 'Replace webhook URL (leave blank to keep the stored one)' : 'Webhook URL'}</label>
             <input
               value={webhookUrl}
               onChange={e => setWebhookUrl(e.target.value)}
-              placeholder={type === 'discord' ? 'https://discord.com/api/webhooks/...' : 'https://hooks.slack.com/...'}
-              required
+              placeholder={editingId ? `Stored: ${editHint}` : type === 'discord' ? 'https://discord.com/api/webhooks/...' : 'https://hooks.slack.com/...'}
+              required={!editingId}
               type="url"
               className="w-full px-3 py-1.5 text-sm rounded-sm border border-border-subtle bg-bg-base text-text-primary focus:outline-hidden focus:ring-1 focus:ring-accent"
             />
@@ -205,7 +247,7 @@ export default function NotificationChannelsPage() {
           <div>
             <label className="block text-xs text-text-muted mb-1">Events to subscribe</label>
             <div className="flex flex-wrap gap-2 mt-1">
-              {EVENT_OPTIONS.map(opt => (
+              {EVENT_OPTIONS.filter(opt => opt.value !== 'security_alert' || type === 'discord').map(opt => (
                 <label key={opt.value} className="flex items-center gap-1.5 text-sm cursor-pointer">
                   <input
                     type="checkbox"
@@ -228,7 +270,7 @@ export default function NotificationChannelsPage() {
               >
                 {SEVERITY_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
               </select>
-              <p className="text-xs text-text-muted mt-1">Alerts of severity 90+ are also sent during quiet hours.</p>
+              <p className="text-xs text-text-muted mt-1">During quiet hours, only urgent / high-priority alerts and severity 90+ alerts are sent.</p>
             </div>
           )}
           {formError && <p className="text-xs text-red-400">{formError}</p>}
@@ -238,7 +280,7 @@ export default function NotificationChannelsPage() {
               disabled={saving}
               className="px-4 py-1.5 bg-accent text-white rounded-sm text-sm hover:bg-accent/90 disabled:opacity-50 transition-colors"
             >
-              {saving ? 'Saving...' : 'Create Channel'}
+              {saving ? 'Saving...' : editingId ? 'Save Channel' : 'Create Channel'}
             </button>
           </div>
         </form>
@@ -287,12 +329,14 @@ export default function NotificationChannelsPage() {
                         {!ch.inVault && (
                           <button
                             onClick={() => handleMoveToVault(ch.id)}
+                            disabled={moving[ch.id]}
                             title="The webhook URL is stored in the database. Move it to Vault."
-                            className="flex items-center gap-1 px-1.5 py-0.5 rounded-sm text-xs border border-yellow-500/40 text-yellow-300 hover:bg-bg-raised"
+                            className="flex items-center gap-1 px-1.5 py-0.5 rounded-sm text-xs border border-yellow-500/40 text-yellow-300 hover:bg-bg-raised disabled:opacity-50"
                           >
-                            <Lock size={10} /> Move URL to Vault
+                            <Lock size={10} /> {moving[ch.id] ? 'Moving...' : 'Move URL to Vault'}
                           </button>
                         )}
+                        {moveError[ch.id] && <span className="text-xs text-red-400">{moveError[ch.id]}</span>}
                       </div>
                     </td>
                     <td className="px-3 py-2">
@@ -315,8 +359,15 @@ export default function NotificationChannelsPage() {
                           <Send size={14} />
                         </button>
                         {testError[ch.id] && (
-                          <span className="text-xs text-red-400" title={testError[ch.id]}>!</span>
+                          <span className="text-xs text-red-400">{testError[ch.id]}</span>
                         )}
+                        <button
+                          onClick={() => startEdit(ch)}
+                          title="Edit channel"
+                          className="p-1.5 rounded-sm text-text-muted hover:text-text-primary hover:bg-bg-raised transition-colors"
+                        >
+                          <Pencil size={14} />
+                        </button>
                         <button
                           onClick={() => handleDelete(ch.id)}
                           title="Delete channel"

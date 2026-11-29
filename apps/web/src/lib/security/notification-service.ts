@@ -11,7 +11,8 @@
  */
 
 import { prisma } from '@/lib/db'
-import { resolveWebhookUrl } from '@/lib/notification-secrets'
+import { resolveWebhookUrl, validateWebhookUrl } from '@/lib/notification-secrets'
+import { isPrivateUrl } from '@/lib/ssrf-guard'
 import { buildAlertPayload, postDiscordWebhook } from './discord-alert'
 
 // ── Types ────────────────────────────────────────────────────────────────────────
@@ -135,6 +136,10 @@ async function sendDiscord(payload: NotificationPayload, severity: number): Prom
       if (severity < (ch.minSeverity ?? 0)) return
       const url = await resolveWebhookUrl(ch)
       if (!url) { console.warn(`[notifications] No webhook URL available for channel ${ch.id}`); return }
+      if (await validateWebhookUrl('discord', url) || await isPrivateUrl(url)) {
+        console.warn(`[notifications] Refusing to post to a non-Discord or internal URL for channel ${ch.id}`)
+        return
+      }
       const res = await postDiscordWebhook(url, embed)
       if (!res.ok) console.warn(`[notifications] Discord delivery failed for channel ${ch.id}: ${res.error}`)
     }))
@@ -148,7 +153,8 @@ async function sendDiscord(payload: NotificationPayload, severity: number): Prom
 /**
  * Send a notification via all configured channels.
  * Respects quiet hours (silent unless priority >= 4; Discord also passes at severity >= 90).
- * Fire-and-forget — does not block the caller.
+ * Resolves once every channel has finished (Discord can take ~30 s with a 429 retry), so callers on
+ * a hot path (the correlator loop) must not await it: use `void sendNotification(...)`. Never rejects.
  */
 export async function sendNotification(
   payload: NotificationPayload,
@@ -173,9 +179,11 @@ export async function notifyIncidentLinked(
   incidentId: string,
   investigationId: string,
   reason: string,
+  severity?: number,
 ): Promise<void> {
   await sendNotification({
     title: `Incident auto-linked to investigation`,
+    severity,
     body: `Incident ${incidentId.slice(0, 8)} linked to investigation ${investigationId.slice(0, 8)}\nReason: ${reason}`,
     priority: 3,
     tags: ['link'],
@@ -198,6 +206,7 @@ export async function notifyStatusChanged(
     body: `Investigation ${investigationId.slice(0, 8)} status changed from ${from} to ${to} by ${actor}`,
     priority: to === 'active' ? 4 : 3,
     tags: ['status'],
+    link: `/security/investigations/${investigationId}`,
   })
 }
 
@@ -215,6 +224,7 @@ export async function notifyMaliciousObservable(
     body: `${category}: ${observable} (confidence: ${confidence}%)\nInvestigation: ${investigationId.slice(0, 8)}`,
     priority: 5,
     tags: ['warning', 'malware'],
+    link: `/security/investigations/${investigationId}`,
   }, { urgent: true })
 }
 
@@ -230,5 +240,6 @@ export async function notifyWardenNote(
     body: `Investigation ${investigationId.slice(0, 8)}: ${content.slice(0, 200)}`,
     priority: 3,
     tags: ['memo'],
+    link: `/security/investigations/${investigationId}`,
   })
 }
