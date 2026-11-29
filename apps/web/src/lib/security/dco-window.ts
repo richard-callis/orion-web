@@ -15,13 +15,19 @@ export const bearerOk = (header: string | null, token: string) => {
   return !!m && !!token && timingSafeEqual(digest(m[1]), digest(token))
 }
 
-let cached: { token: string | null; at: number } | null = null
-/** The reporter token, cached for a minute so unauthenticated requests cannot hammer Vault. Throws when Vault is unavailable. */
+let cached: { token: string | null; at: number; error?: boolean } | null = null
+const TOKEN_TTL_MS = 60_000, TOKEN_ERROR_TTL_MS = 10_000
+/** The reporter token, cached for a minute (a failure for 10 s) so unauthenticated requests cannot hammer Vault. Throws when Vault is unavailable. */
 export async function windowToken(now = Date.now()): Promise<string | null> {
-  if (cached && now - cached.at < 60_000) return cached.token
-  const token = (await readVaultSecret(WINDOW_VAULT_PATH))?.token ?? null
-  cached = { token, at: now }
-  return token
+  if (cached && now - cached.at < (cached.error ? TOKEN_ERROR_TTL_MS : TOKEN_TTL_MS)) {
+    if (cached.error) throw new Error('token store unavailable')
+    return cached.token
+  }
+  try {
+    const token = (await readVaultSecret(WINDOW_VAULT_PATH))?.token ?? null
+    cached = { token, at: now }
+    return token
+  } catch (e) { cached = { token: null, at: now, error: true }; throw e }
 }
 export const _resetWindowTokenForTests = () => { cached = null }
 
@@ -38,7 +44,12 @@ export function parseWindowEvent(b: unknown): WindowEvent | string {
 }
 
 export async function applyWindowEvent(e: WindowEvent, now = new Date()): Promise<WindowResult> {
-  const w = await prisma.powerWindow.findFirst({ where: { OR: [{ id: e.window }, { name: e.window }] } })
+  let w = await prisma.powerWindow.findUnique({ where: { id: e.window } })
+  if (!w) {
+    const byName = await prisma.powerWindow.findMany({ where: { name: e.window }, take: 2 }) // names are not unique
+    if (byName.length > 1) return { status: 409, body: { ok: false, error: 'ambiguous window name' } }
+    w = byName[0] ?? null
+  }
   if (!w) return { status: 404, body: { ok: false, error: 'unknown window' } }
   const active = (await prisma.powerWindowRun.findMany({ where: { windowId: w.id, closedAt: null } })).sort((a, b) => b.openedAt.getTime() - a.openedAt.getTime())
   const expectedOffAt = e.expectedOffAt ? new Date(e.expectedOffAt) : undefined

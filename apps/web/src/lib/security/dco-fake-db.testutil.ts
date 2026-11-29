@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client'
 /** Minimal in-memory stand-in for the Prisma models the DCO inventory sync touches (tests only). */
 type Row = Record<string, any>
 let seq = 0
@@ -6,9 +7,11 @@ export function fakeDb() {
   const t: Record<string, Row[]> = { asset: [], assetAddress: [], securityEvent: [], securityConfig: [], workloadAddress: [], powerWindow: [], powerWindowRun: [], assetStateChange: [] }
   const match = (name: string, row: Row, where: Row = {}): boolean => Object.entries(where).every(([k, c]) => {
     if (k === 'OR') return (c as Row[]).some(w => match(name, row, w))
+    if (k === 'NOT') return !match(name, row, c)
     if (k === 'asset') return match('asset', t.asset.find(a => a.id === row.assetId) ?? {}, c)
     const v = row[k] ?? null
     if (c && typeof c === 'object' && !(c instanceof Date)) {
+      if ('equals' in c) return c.equals === Prisma.DbNull ? v === null : v === c.equals
       if ('not' in c) return v !== null && v !== c.not
       if ('gte' in c) return v !== null && v >= c.gte
       if ('in' in c) return c.in.includes(v)
@@ -19,7 +22,12 @@ export function fakeDb() {
   })
   const model = (name: string, defaults: () => Row = () => ({})) => ({
     findUnique: async ({ where }: Row) => t[name].find(r => match(name, r, where)) ?? null,
-    findFirst: async ({ where }: Row) => t[name].find(r => match(name, r, where)) ?? null,
+    findFirst: async ({ where, orderBy }: Row) => {
+      const rs = t[name].filter(r => match(name, r, where))
+      const [[field, dir]] = Object.entries(orderBy ?? { '': 'asc' }) as [[string, string]]
+      if (field) rs.sort((x, y) => (dir === 'desc' ? -1 : 1) * ((x[field]?.getTime?.() ?? x[field] ?? 0) - (y[field]?.getTime?.() ?? y[field] ?? 0)))
+      return rs[0] ?? null
+    },
     findMany: async ({ where }: Row = {}) => t[name].filter(r => match(name, r, where)),
     count: async ({ where }: Row = {}) => t[name].filter(r => match(name, r, where)).length,
     create: async ({ data }: Row) => {

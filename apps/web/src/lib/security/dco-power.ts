@@ -60,6 +60,11 @@ export async function observe(a: AssetRow, o: { reachable: boolean | null; power
     if (was.state === 'down' && was.since && await prisma.securityEvent.findFirst({ where: { dedupKey: key, source: 'power_probe' }, select: { id: true } })) {
       await emit('dco.host.down', 'power_probe', 60, `Host down (recovered after ${Math.max(1, Math.round((now.getTime() - was.since.getTime()) / MIN))} min)`, key, { ...base, downSince: was.since, recoveredAt: now }, now, a.environmentId)
     }
+    // A scheduled host that went down ends its open runs (a rebooted timer host never closes them): they stop alerting and unplanned_up works again.
+    if (state === 'down' && a.expectedPower === 'scheduled') {
+      const ids = (await prisma.powerWindow.findMany({ where: { assetId: a.id } })).map(w => w.id)
+      if (ids.length) await prisma.powerWindowRun.updateMany({ where: { windowId: { in: ids }, closedAt: null }, data: { closedAt: now, status: 'closed', detail: { closeReason: 'asset went down' } } })
+    }
     a = { ...a, state, stateSince: now }
   } else if (o.power && o.power !== a.powerState) await prisma.asset.update({ where: { id: a.id }, data: { powerState: o.power } })
   if (muted(a, now)) return
@@ -72,13 +77,18 @@ export async function observe(a: AssetRow, o: { reachable: boolean | null; power
 /** A scheduled asset up for longer than the grace with no open run: planned windows keep it on, closing one starts a new grace. */
 async function checkUnplanned(a: AssetRow, upSince: Date, now: Date, base: object) {
   const windows = await prisma.powerWindow.findMany({ where: { assetId: a.id } })
-  const runs = (await Promise.all(windows.map(w => prisma.powerWindowRun.findMany({ where: { windowId: w.id } })))).flat()
-  if (runs.some(r => !r.closedAt)) return
-  const since = Math.max(upSince.getTime(), ...runs.map(r => r.closedAt?.getTime() ?? 0))
+  const ids = windows.map(w => w.id)
+  if (ids.length && await prisma.powerWindowRun.count({ where: { windowId: { in: ids }, closedAt: null } })) return
+  const lastClosed = ids.length ? (await prisma.powerWindowRun.findFirst({ where: { windowId: { in: ids }, closedAt: { not: null } }, orderBy: { closedAt: 'desc' } }))?.closedAt : null
+  const since = Math.max(upSince.getTime(), lastClosed?.getTime() ?? 0)
   const grace = (windows.length ? Math.min(...windows.map(w => w.graceMin)) : DEFAULT_GRACE_MIN) * MIN
   if (now.getTime() - since <= grace) return
-  await emit('dco.power.unplanned_up', 'power_probe', 60, 'Host is on outside any planned power window', `dco.power.unplanned_up:${a.id}:${upSince.toISOString()}`, { ...base, upSince, lastWindowClosedAt: since > upSince.getTime() ? new Date(since) : null }, now, a.environmentId)
+  // Keyed on the start of this unplanned period, so a repeat after a later window gets its own event (and incident).
+  await emit('dco.power.unplanned_up', 'power_probe', 60, 'Host is on outside any planned power window', `dco.power.unplanned_up:${a.id}:${new Date(since).toISOString()}`, { ...base, upSince, lastWindowClosedAt: since > upSince.getTime() ? new Date(since) : null }, now, a.environmentId)
 }
+
+/** The window name joins a title only when it is a short slug that cannot trip a title-matching rule (port_scan matches "scan"). */
+const titleWindow = (name: string) => /^[a-z0-9._-]{1,64}$/.test(name) && !/scan/.test(name) ? `: ${name}` : ''
 
 /** Open runs: orphaned = no owner heartbeat for 3 intervals, overdue = past min(expectedOffAt, maxDuration) + grace. One escalating event per run. */
 export async function checkWindows(now: Date) {
@@ -89,10 +99,19 @@ export async function checkWindows(now: Date) {
     const orphaned = now.getTime() - (r.lastHeartbeatAt ?? r.openedAt).getTime() > 3 * w.heartbeatEveryMin * MIN
     const limit = Math.min(r.expectedOffAt?.getTime() ?? Infinity, r.openedAt.getTime() + w.maxDurationMin * MIN)
     const overdue = now.getTime() > limit + w.graceMin * MIN
-    const status = orphaned ? 'orphaned' : overdue ? 'overdue' : 'open'
-    if (status !== r.status) await prisma.powerWindowRun.update({ where: { id: r.id }, data: { status } })
-    if (status === 'open' || muted(a, now)) continue
+    const status = orphaned ? 'orphaned' : overdue ? 'overdue' : 'open', prev = r.status
+    if (status !== prev) await prisma.powerWindowRun.update({ where: { id: r.id }, data: { status } })
+    if (muted(a, now)) continue
+    const raw = { assetId: a.id, src_ip: a.primaryIp, runId: r.id, windowId: w.id, window: w.name, ownerRef: w.ownerRef, openedAt: r.openedAt, expectedOffAt: r.expectedOffAt, lastHeartbeatAt: r.lastHeartbeatAt, overdue, orphaned }
+    const key = `dco.power.window:${r.id}`
+    if (status === 'open') {
+      // Heartbeats resumed on a run that had alerted: retitle its event once, as host recovery does.
+      if (prev !== 'open' && await prisma.securityEvent.findFirst({ where: { dedupKey: key, source: 'power_probe' }, select: { id: true } })) {
+        await emit('dco.power.window', 'power_probe', 50, `Power window ${prev === 'orphaned' ? 'orphaned (heartbeat resumed)' : 'overdue (recovered)'}${titleWindow(w.name)}`, key, { ...raw, resumedAt: now }, now, a.environmentId)
+      }
+      continue
+    }
     const title = overdue ? `Power window overdue${orphaned ? ' · owner heartbeat lost' : ''}` : 'Power window orphaned · owner heartbeat lost'
-    await emit('dco.power.window', 'power_probe', 50, title, `dco.power.window:${r.id}`, { assetId: a.id, src_ip: a.primaryIp, runId: r.id, windowId: w.id, window: w.name, ownerRef: w.ownerRef, openedAt: r.openedAt, expectedOffAt: r.expectedOffAt, lastHeartbeatAt: r.lastHeartbeatAt, overdue, orphaned }, now, a.environmentId)
+    await emit('dco.power.window', 'power_probe', 50, title + titleWindow(w.name), key, raw, now, a.environmentId)
   }
 }

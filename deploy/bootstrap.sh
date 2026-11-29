@@ -171,15 +171,6 @@ if ! grep -q "^FALCO_WEBHOOK_SECRET=" "$DEPLOY_DIR/.env" || \
   fi
 fi
 
-# ── DCO power-window reporter token (Vault only, never in .env or argv) ─────────
-# Bearer token for POST /api/monitoring/security/webhooks/power-window; the host-side window
-# timer reads it from Vault (see deploy/dco/README.md). Created once, never rotated here.
-if [[ -n "${VAULT_TOKEN:-}" ]] && ! $COMPOSE exec -T vault vault kv get -field=token secret/orion/dco/window >/dev/null 2>&1; then
-  openssl rand -hex 32 | $COMPOSE exec -T vault vault kv put secret/orion/dco/window token=- >/dev/null 2>&1 && \
-    echo "Generated the DCO power-window token (Vault: secret/orion/dco/window)." || \
-    echo "NOTE: Could not write the DCO power-window token to Vault (Vault may not be unsealed yet) — run bootstrap.sh again."
-fi
-
 # ── Auto-generate NEXTAUTH_SECRET if placeholder ──────────────────────────────
 if grep -q "^NEXTAUTH_SECRET=change-me" "$DEPLOY_DIR/.env"; then
   SECRET=$(openssl rand -base64 32)
@@ -481,6 +472,20 @@ if [[ -z "$AUDIT_ENABLED" ]]; then
   fi
 else
   echo "Vault file audit device already enabled."
+fi
+
+# ── DCO power-window reporter token (Vault only, never in .env or argv) ─────────
+# Bearer token for POST /api/monitoring/security/webhooks/power-window; the operator copies it into the
+# reporter's root-only header file (deploy/dco/README.md). cas=0: created once, an existing token is never overwritten.
+if [[ -n "${VAULT_TOKEN:-}" ]]; then
+  $COMPOSE exec -T vault vault login "$VAULT_TOKEN" >/dev/null 2>&1 || true
+  if openssl rand -hex 32 | $COMPOSE exec -T vault vault kv put -cas=0 secret/orion/dco/window token=- >/dev/null 2>&1; then
+    echo "Generated the DCO power-window token (Vault: secret/orion/dco/window)."
+  else
+    echo "NOTE: DCO power-window token not written (it may already exist, or Vault is not unsealed yet)."
+  fi
+else
+  echo "NOTE: VAULT_TOKEN not set — DCO power-window token not created."
 fi
 
 # ── Authentik OIDC login (optional) ─────────────────────────────────────────

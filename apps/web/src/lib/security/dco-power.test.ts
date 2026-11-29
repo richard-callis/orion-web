@@ -91,7 +91,7 @@ describe('power windows', () => {
     expect(events()).toEqual([])
     await checkWindows(at(26))
     expect(events('dco.power.window')).toHaveLength(1)
-    expect(events('dco.power.window')[0]).toMatchObject({ severity: 50, title: 'Power window orphaned · owner heartbeat lost', dedupKey: `dco.power.window:${run.id}` })
+    expect(events('dco.power.window')[0]).toMatchObject({ severity: 50, title: 'Power window orphaned · owner heartbeat lost: nas-backup', dedupKey: `dco.power.window:${run.id}` })
     expect(h.db.t.powerWindowRun.find((r: any) => r.id === run.id).status).toBe('orphaned')
   })
 
@@ -103,11 +103,11 @@ describe('power windows', () => {
     expect(events()).toEqual([])
     await checkWindows(at(92))
     expect(events('dco.power.window')).toHaveLength(1)
-    expect(events('dco.power.window')[0].title).toBe('Power window overdue')
+    expect(events('dco.power.window')[0].title).toBe('Power window overdue: nas-backup')
     expect(h.db.t.powerWindowRun.find((r: any) => r.id === run.id).status).toBe('overdue')
     await checkWindows(at(200)) // heartbeat lost as well
     expect(events('dco.power.window')).toHaveLength(1)
-    expect(events('dco.power.window')[0]).toMatchObject({ title: 'Power window overdue · owner heartbeat lost' })
+    expect(events('dco.power.window')[0]).toMatchObject({ title: 'Power window overdue · owner heartbeat lost: nas-backup' })
     expect(events('dco.power.window')[0].rawEvent).toMatchObject({ assetId: a.id, runId: run.id, overdue: true, orphaned: true })
   })
 
@@ -135,6 +135,68 @@ describe('power windows', () => {
     for (const m of [1, 2, 3]) await probe(c.id, false, m)
     expect(events().length).toBeGreaterThan(1)
     for (const e of events()) expect(e.title).not.toMatch(/scan/)
+  })
+})
+
+describe('power window follow-ups', () => {
+  const setup = async (run: object = {}, win: object = {}) => {
+    const a = await mkAsset({ expectedPower: 'scheduled', state: 'up', stateSince: at(-10) })
+    const w = await mkWindow(a.id, win)
+    return { a, w, run: await mkRun(w.id, run) }
+  }
+
+  it('an orphaned run is closed when its scheduled asset goes down; a later unplanned power-on past the grace raises unplanned_up', async () => {
+    const { a, run } = await setup({ lastHeartbeatAt: at(0) })
+    await checkWindows(at(20))
+    expect(events('dco.power.window')).toHaveLength(1)
+    await probe(a.id, null, 21, 'off')
+    expect(h.db.t.powerWindowRun.find((r: any) => r.id === run.id)).toMatchObject({ status: 'closed', closedAt: at(21), detail: { closeReason: 'asset went down' } })
+    const before = events('dco.power.window')[0].lastSeen
+    await checkWindows(at(60)) // a closed run is not refreshed
+    expect(events('dco.power.window')[0].lastSeen).toEqual(before)
+    await probe(a.id, true, 100)
+    await probe(a.id, true, 131) // up 31 min, no run
+    expect(events('dco.power.unplanned_up')).toHaveLength(1)
+  })
+
+  it('a repeat unplanned period after a later window has its own event', async () => {
+    const { a, run } = await setup()
+    await probe(a.id, true, 0)
+    await h.db.prisma.powerWindowRun.update({ where: { id: run.id }, data: { closedAt: at(100), status: 'closed' } })
+    await probe(a.id, true, 131)
+    const run2 = await mkRun((await h.db.prisma.powerWindow.findMany({ where: { assetId: a.id } }))[0].id, { openedAt: at(200) })
+    await h.db.prisma.powerWindowRun.update({ where: { id: run2.id }, data: { closedAt: at(300), status: 'closed' } })
+    await probe(a.id, true, 340)
+    expect(events('dco.power.unplanned_up').map((e: any) => e.dedupKey)).toEqual([`dco.power.unplanned_up:${a.id}:${at(100).toISOString()}`, `dco.power.unplanned_up:${a.id}:${at(300).toISOString()}`])
+  })
+
+  it('resumed heartbeats retitle the orphaned event once; the run is open again', async () => {
+    const { run } = await setup({ lastHeartbeatAt: at(0) })
+    await checkWindows(at(20))
+    await h.db.prisma.powerWindowRun.update({ where: { id: run.id }, data: { lastHeartbeatAt: at(21) } })
+    await checkWindows(at(22)); await checkWindows(at(23))
+    expect(events('dco.power.window')).toHaveLength(1)
+    expect(events('dco.power.window')[0]).toMatchObject({ title: 'Power window orphaned (heartbeat resumed): nas-backup' })
+    expect(events('dco.power.window')[0].rawEvent.resumedAt).toEqual(at(22))
+    expect(h.db.t.powerWindowRun.find((r: any) => r.id === run.id).status).toBe('open')
+  })
+
+  it('the window name joins the title only as a short slug: names with "scan" or spaces are dropped', async () => {
+    for (const name of ['nas-scan', 'port_scan scan', 'has space', 'x'.repeat(65), 'Upper']) {
+      h.db.t.securityEvent.length = 0
+      await setup({ lastHeartbeatAt: at(0) }, { name })
+      await checkWindows(at(20))
+      expect(events('dco.power.window').at(-1).title).toBe('Power window orphaned · owner heartbeat lost')
+      h.db.t.powerWindowRun.length = 0
+    }
+  })
+
+  it('a device-chosen asset name or IP containing "scan" never reaches a title', async () => {
+    const a = await mkAsset({ name: 'port_scan scan', primaryIp: 'scan.example', expectedPower: 'always_on', state: 'up', stateSince: at(0) })
+    for (const m of [1, 2, 3]) await probe(a.id, false, m)
+    expect(events('dco.host.down')).toHaveLength(1)
+    expect(events('dco.host.down')[0].title).toBe('Host down')
+    expect(events('dco.host.down')[0].rawEvent.src_ip).toBe('scan.example')
   })
 })
 

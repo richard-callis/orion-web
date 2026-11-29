@@ -6,6 +6,7 @@
 import { prisma } from '@/lib/db'
 import { byAddress, emit, live, titleIp, touch } from './dco-inventory'
 import { getConfigJson, setConfigJson } from './dco-config'
+import { observe } from './dco-power'
 
 export interface K8sSnapshot {
   nodes: Array<{ name: string; internalIPs: string[]; ready: string | null }>
@@ -77,7 +78,13 @@ export async function syncK8s(envId: string, snap: K8sSnapshot, now = new Date()
   const baseKey = `dco.k8s.baselined.${envId}`
   const baselined = (await getConfigJson<boolean>(baseKey)) === true
   const nodeIds = new Map<string, string>()
-  for (const n of snap.nodes) nodeIds.set(n.name, await syncNode(envId, n, baselined, now))
+  for (const n of snap.nodes) {
+    const id = await syncNode(envId, n, baselined, now)
+    nodeIds.set(n.name, id)
+    // Readiness feeds the host state machine like a probe: down after 3 consecutive NotReady syncs (about 3 minutes at the 1-minute sync).
+    const asset = await live(id)
+    if (asset) await observe(asset, { reachable: n.ready === 'True', power: null }, now)
+  }
   await syncPods(envId, snap.pods, nodeIds, now)
   // A node that left the snapshot keeps no open IP binding (its k8s_node alias stays as identity); touch reopens them if it comes back.
   await prisma.assetAddress.updateMany({ where: { source: 'k8s', kind: 'ipv4', validTo: null, asset: { environmentId: envId, kind: 'k8s_node' }, assetId: { notIn: [...nodeIds.values()] } }, data: { validTo: now } })

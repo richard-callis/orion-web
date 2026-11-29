@@ -6,7 +6,7 @@ vi.mock('@/lib/db', () => ({ get prisma() { return h.db.prisma } }))
 vi.mock('@/lib/vault', () => ({ readVaultSecret: h.vault }))
 
 import { NextRequest } from 'next/server'
-import { applyWindowEvent, bearerOk, parseWindowEvent, _resetWindowTokenForTests } from './dco-window'
+import { applyWindowEvent, bearerOk, parseWindowEvent, windowToken, _resetWindowTokenForTests } from './dco-window'
 import { POST } from '@/app/api/monitoring/security/webhooks/power-window/route'
 
 const T0 = new Date('2026-11-28T10:00:00Z')
@@ -75,5 +75,47 @@ describe('POST /webhooks/power-window', () => {
     expect(await ok.json()).toMatchObject({ ok: true })
     expect(runs()).toHaveLength(1)
     expect((await POST(req({ authorization: 'Bearer right' }, { event: 'nope', window: 'w' }))).status).toBe(400)
+  })
+
+  it('heartbeat and close go through the route and update the open run', async () => {
+    h.vault.mockResolvedValue({ token: 'right' })
+    const auth = { authorization: 'Bearer right' }
+    await POST(req(auth))
+    expect((await POST(req(auth, { event: 'heartbeat', window: 'nas-backup' }))).status).toBe(200)
+    expect(runs()).toHaveLength(1)
+    expect((await POST(req(auth, { event: 'close', window: 'nas-backup', reason: 'nas off' }))).status).toBe(200)
+    expect(runs()[0]).toMatchObject({ status: 'closed', detail: { closeReason: 'nas off' } })
+    expect((await POST(req(auth, { event: 'close', window: 'nas-backup' }))).status).toBe(404)
+  })
+
+  it('413 over the body limit and, in production, 411 without Content-Length; malformed JSON is 400', async () => {
+    h.vault.mockResolvedValue({ token: 'right' })
+    const auth = { authorization: 'Bearer right' }
+    expect((await POST(req({ ...auth, 'content-length': '99999999' }))).status).toBe(413)
+    vi.stubEnv('NODE_ENV', 'production')
+    try { expect((await POST(req(auth))).status).toBe(411) } finally { vi.unstubAllEnvs() }
+    const bad = new NextRequest('http://localhost/api/monitoring/security/webhooks/power-window', { method: 'POST', headers: { authorization: 'Bearer right' }, body: '{nope' })
+    expect((await POST(bad)).status).toBe(400)
+    expect(runs()).toEqual([])
+  })
+
+  it('a Vault failure is cached briefly: the next unauthenticated requests do not call Vault again, and it recovers after 10 s', async () => {
+    h.vault.mockRejectedValue(new Error('sealed'))
+    expect((await POST(req({}))).status).toBe(503)
+    expect((await POST(req({}))).status).toBe(503)
+    expect(h.vault).toHaveBeenCalledTimes(1)
+    h.vault.mockResolvedValue({ token: 'right' })
+    expect((await windowToken(Date.now() + 11_000))).toBe('right')
+  })
+})
+
+describe('window lookup', () => {
+  it('a window id wins over a name; a name shared by two windows is 409', async () => {
+    const other = await h.db.prisma.asset.create({ data: { key: 'k2', kind: 'nas', name: 'nas2' } })
+    await h.db.prisma.powerWindow.create({ data: { id: 'w2', assetId: other.id, name: 'nas-backup', ownerRef: 'x', maxDurationMin: 60, graceMin: 30, heartbeatEveryMin: 5 } })
+    expect(await applyWindowEvent({ event: 'open', window: 'nas-backup' }, at(0))).toMatchObject({ status: 409, body: { error: 'ambiguous window name' } })
+    expect(runs()).toEqual([])
+    expect((await applyWindowEvent({ event: 'open', window: 'w2' }, at(0))).status).toBe(200)
+    expect(runs()[0].windowId).toBe('w2')
   })
 })

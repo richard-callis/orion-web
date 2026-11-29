@@ -50,6 +50,47 @@ describe('power probe job', () => {
     const w = await h.db.prisma.powerWindow.create({ data: { assetId: a.id, name: 'w', ownerRef: 'o', maxDurationMin: 60, graceMin: 30, heartbeatEveryMin: 5 } })
     await h.db.prisma.powerWindowRun.create({ data: { windowId: w.id, openedAt: at(0), lastHeartbeatAt: at(0), status: 'open' } })
     expect(await runPowerProbe(at(30))).toBe('ok')
-    expect(events()[0]).toMatchObject({ type: 'dco.power.window', title: 'Power window orphaned · owner heartbeat lost' })
+    expect(events()[0]).toMatchObject({ type: 'dco.power.window', title: 'Power window orphaned · owner heartbeat lost: w' })
+  })
+
+  it('an invalid probe is skipped with a warning: the other probes and the window checks still run', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const bad = await h.db.prisma.asset.create({ data: { key: 'b', kind: 'nas', name: 'b', primaryIp: '10.0.0.8', expectedPower: 'always_on', probe: { tcpPort: 70000 } } })
+    await h.db.prisma.asset.create({ data: { key: 'g', kind: 'nas', name: 'g', primaryIp: '10.0.0.9', expectedPower: 'always_on', state: 'up', stateSince: at(-5), probe: { tcpPort: 22 } } })
+    const w = await h.db.prisma.powerWindow.create({ data: { assetId: bad.id, name: 'w', ownerRef: 'o', maxDurationMin: 60, graceMin: 30, heartbeatEveryMin: 5 } })
+    await h.db.prisma.powerWindowRun.create({ data: { windowId: w.id, openedAt: at(0), lastHeartbeatAt: at(0), status: 'open' } })
+    h.tcp.mockResolvedValue(true)
+    expect(await runPowerProbe(at(30))).toBe('ok')
+    expect(h.tcp).toHaveBeenCalledTimes(1)
+    expect(h.tcp).toHaveBeenCalledWith('10.0.0.9', 22)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(bad.id))
+    expect(events().map((e: any) => e.type)).toEqual(['dco.power.window'])
+    warn.mockRestore()
+  })
+
+  it('an asset whose probe throws does not stop the other assets or the window checks', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await h.db.prisma.asset.create({ data: { key: 'a', kind: 'nas', name: 'a', primaryIp: '10.0.0.7', expectedPower: 'always_on', state: 'up', stateSince: at(-5), probe: { tcpPort: 22 } } })
+    await h.db.prisma.asset.create({ data: { key: 'b', kind: 'nas', name: 'b', primaryIp: '10.0.0.8', expectedPower: 'always_on', state: 'up', stateSince: at(-5), probe: { tcpPort: 22 } } })
+    const w = await h.db.prisma.powerWindow.create({ data: { assetId: (h.db.t.asset[0]).id, name: 'w', ownerRef: 'o', maxDurationMin: 60, graceMin: 30, heartbeatEveryMin: 5 } })
+    await h.db.prisma.powerWindowRun.create({ data: { windowId: w.id, openedAt: at(0), lastHeartbeatAt: at(0), status: 'open' } })
+    h.tcp.mockRejectedValueOnce(new Error('boom')).mockResolvedValue(true)
+    expect(await runPowerProbe(at(30))).toBe('ok')
+    expect(h.tcp).toHaveBeenCalledTimes(2)
+    expect(events().map((e: any) => e.type)).toEqual(['dco.power.window'])
+    err.mockRestore()
+  })
+
+  it('drops the bmc health row once no probe has a bmcRef, and the power_probe row once no probe is left', async () => {
+    const a = await h.db.prisma.asset.create({ data: { key: 'a', kind: 'nas', name: 'a', primaryIp: '10.0.0.7', probe: { tcpPort: 22 } } })
+    h.tcp.mockResolvedValue(true)
+    await runPowerProbe(at(0))
+    expect(h.db.prisma.sourceHealth.deleteMany).toHaveBeenCalledWith({ where: { source: 'bmc' } })
+    expect(h.db.prisma.sourceHealth.deleteMany).not.toHaveBeenCalledWith({ where: { source: 'power_probe' } })
+    h.db.t.asset.find((x: any) => x.id === a.id).probe = null
+    const w = await h.db.prisma.powerWindow.create({ data: { assetId: a.id, name: 'w', ownerRef: 'o', maxDurationMin: 60, graceMin: 30, heartbeatEveryMin: 5 } })
+    await h.db.prisma.powerWindowRun.create({ data: { windowId: w.id, openedAt: at(0), lastHeartbeatAt: at(0), status: 'open' } })
+    await runPowerProbe(at(1)) // a run is open, so the job continues, with no probe left
+    expect(h.db.prisma.sourceHealth.deleteMany).toHaveBeenCalledWith({ where: { source: 'power_probe' } })
   })
 })
