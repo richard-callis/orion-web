@@ -2,7 +2,8 @@ import { describe, it, expect, vi } from 'vitest'
 
 vi.mock('@/lib/db', () => ({ prisma: {} }))
 
-import { classifyError, classifyStatus, esoProblems, outageMessage, probe, type FailureClass } from './dco-integrations'
+import { prisma } from '@/lib/db'
+import { classifyError, classifyStatus, esoProblems, outageMessage, outageReason, probe, withOutageReasons, type FailureClass } from './dco-integrations'
 
 const withCause = (code: string) => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('x'), { code }) })
 const named = (name: string) => Object.assign(new Error('x'), { name })
@@ -21,6 +22,9 @@ describe('failure classes', () => {
     ['TLS protocol error', withCause('ERR_TLS_CERT_ALTNAME_INVALID'), 'tls'],
     ['no answer before the deadline', named('TimeoutError'), 'response_timeout'],
     ['aborted request', named('AbortError'), 'response_timeout'],
+    ['undici abort wording', new Error('The operation was aborted due to timeout'), 'response_timeout'],
+    ['TimeoutError name with a string code', Object.assign(new Error('x'), { name: 'TimeoutError', code: 'ETIMEOUT_X' }), 'response_timeout'],
+    ['AbortError name with a node abort code', Object.assign(new Error('x'), { name: 'AbortError', code: 'ABORT_ERR' }), 'response_timeout'],
     ['node:http timeout (Vault client)', new Error('Vault request timed out'), 'response_timeout'],
     ['anything else', new Error('boom'), 'other'],
   ])('%s → %s', (_n, err, want) => { expect(classifyError(err).failure).toBe(want) })
@@ -93,5 +97,36 @@ describe('outageMessage (the Infrastructure page)', () => {
     const m = outageMessage('dns', 'ENOTFOUND', 'http://gw.example.com', null, null, now)
     expect(m.detail).toContain('Last successful call from ORION: never')
     expect(m.detail).not.toContain('direction works')
+  })
+})
+
+describe('outageReason', () => {
+  it.each<[FailureClass, string]>([
+    ['dns', 'name does not resolve'], ['tcp_timeout', 'connection timed out'], ['tcp_refused', 'connection refused'], ['tcp_unreachable', 'no route to host'], ['tls', 'TLS check failed'],
+    ['auth', 'credentials rejected'], ['http_4xx', 'request rejected'], ['http_5xx', 'target failing'], ['response_timeout', 'timeout'], ['other', 'unclassified failure'],
+  ])('%s has a fixed phrase', (f, phrase) => { expect(outageReason(f, 'gateway')).toBe(`Orion can't reach the gateway (${phrase})`) })
+
+  it('names the target kind and rejects anything unknown (no raw text passes through)', () => {
+    expect(outageReason('dns', 'vault')).toBe("Orion can't reach Vault (name does not resolve)")
+    expect(outageReason('dns', 'git server')).toBe("Orion can't reach the Git server (name does not resolve)")
+    expect(outageReason('http://10.0.0.5/x', 'gateway')).toBeNull()
+    expect(outageReason('dns', 'toString')).toBeNull()
+    expect(outageReason(undefined, 'gateway')).toBeNull()
+  })
+
+  it('withOutageReasons reads the open gateway outage of error environments only', async () => {
+    const findMany = vi.fn(async () => [
+      { environmentId: 'e1', rawEvent: { failureClass: 'tcp_timeout', targetKind: 'gateway', recoveredAt: '2026-01-01T00:00:00Z' } },
+      { environmentId: 'e1', rawEvent: { failureClass: 'tls', targetKind: 'gateway' } },
+      { environmentId: 'e2', rawEvent: { failureClass: 'weird', targetKind: 'gateway' } },
+    ])
+    Object.assign(prisma, { securityEvent: { findMany } })
+    const out = await withOutageReasons([{ id: 'e1', status: 'error' }, { id: 'e2', status: 'error' }, { id: 'e3', status: 'connected' }, { id: 'e4', status: 'error' }])
+    expect(out.map(e => e.outageReason)).toEqual(["Orion can't reach the gateway (TLS check failed)", null, null, null])
+    expect(findMany).toHaveBeenCalledOnce()
+    expect(findMany.mock.calls[0][0].where.environmentId).toEqual({ in: ['e1', 'e2', 'e4'] })
+    findMany.mockClear()
+    await withOutageReasons([{ id: 'e3', status: 'connected' }])
+    expect(findMany).not.toHaveBeenCalled()
   })
 })

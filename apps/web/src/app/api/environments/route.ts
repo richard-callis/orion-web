@@ -8,6 +8,7 @@ import { CreateEnvironmentSchema } from '@/lib/validate'
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit'
 import { encrypt } from '@/lib/encryption'
 import { toEnvironmentDTO } from '@/lib/environment-dto'
+import { withOutageReasons } from '@/lib/security/dco-integrations'
 
 export async function GET() {
   // SOC2: CR-002 — require authentication to list environments
@@ -23,7 +24,7 @@ export async function GET() {
     take: 200,
   })
   // Never return credentials — only whether each one is set.
-  return NextResponse.json(environments.map(toEnvironmentDTO))
+  return NextResponse.json(await withOutageReasons(environments.map(toEnvironmentDTO)))
 }
 
 export async function POST(req: NextRequest) {

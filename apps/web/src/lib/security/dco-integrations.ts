@@ -36,7 +36,8 @@ export function classifyError(err: unknown): { failure: FailureClass; code: stri
   // A DOMException (AbortSignal.timeout) has a numeric `code` (23); only a string code is a network code, else the name decides.
   const code = String(e?.cause?.code ?? (typeof e?.code === 'string' ? e.code : undefined) ?? e?.name ?? 'unknown').slice(0, 64)
   const failure = NET_CODES[code]
-    ?? (/^(ERR_TLS|ERR_SSL|CERT_|DEPTH_ZERO|UNABLE_TO_|SELF_SIGNED|HOSTNAME_MISMATCH)/.test(code) ? 'tls' : /timed out/i.test(e?.message ?? '') ? 'response_timeout' : 'other')
+    ?? (/^(ERR_TLS|ERR_SSL|CERT_|DEPTH_ZERO|UNABLE_TO_|SELF_SIGNED|HOSTNAME_MISMATCH)/.test(code) ? 'tls'
+      : NET_CODES[e?.name ?? ''] === 'response_timeout' || /timed out|aborted due to timeout/i.test(e?.message ?? '') ? 'response_timeout' : 'other')
   return { failure, code }
 }
 
@@ -139,4 +140,41 @@ export function outageMessage(failure: FailureClass, code: string, url: string, 
     detail: [`Target: ${hostOf(url)}`, `Last successful call from ORION: ${ago(lastSuccessAt)}`,
       `Last gateway heartbeat to ORION: ${ago(lastHeartbeatAt)}${reverse ? ' (the gateway → ORION direction works, so the fault is on the ORION → gateway path)' : ''}`, HINTS[failure]].join('\n'),
   }
+}
+
+/** Fixed phrases for the Environments header (never the error text, URL or code): what failed, by target kind (diagnose's `targetKind`). */
+const TARGET_PHRASE: Record<string, string> = { gateway: 'the gateway', vault: 'Vault', dispatcher: 'the dispatcher', 'git server': 'the Git server' }
+const FAILURE_PHRASE: Record<FailureClass, string> = {
+  dns: 'name does not resolve', tcp_timeout: 'connection timed out', tcp_refused: 'connection refused', tcp_unreachable: 'no route to host', tls: 'TLS check failed',
+  auth: 'credentials rejected', http_4xx: 'request rejected', http_5xx: 'target failing', response_timeout: 'timeout', other: 'unclassified failure',
+}
+
+/** "Orion can't reach the gateway (timeout)" for a diagnosis' failure class and target kind; null when either is not one of the known values. */
+export function outageReason(failureClass: unknown, targetKind: unknown): string | null {
+  const f = typeof failureClass === 'string' && Object.hasOwn(FAILURE_PHRASE, failureClass) ? FAILURE_PHRASE[failureClass as FailureClass] : null
+  const t = typeof targetKind === 'string' && Object.hasOwn(TARGET_PHRASE, targetKind) ? TARGET_PHRASE[targetKind] : null
+  return f && t ? `Orion can't reach ${t} (${f})` : null
+}
+
+/** `outageReason` for each given environment whose gateway outage is open (from the check's stored event); environments without one are left out. */
+export async function gatewayOutageReasons(environmentIds: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  if (environmentIds.length === 0) return out
+  const events = await prisma.securityEvent.findMany({
+    where: { type: 'dco.integration.down', source: 'gateway_inbound', environmentId: { in: environmentIds } },
+    select: { environmentId: true, rawEvent: true }, orderBy: { lastSeen: 'desc' }, take: 5 * environmentIds.length,
+  })
+  for (const ev of events) {
+    const raw = ev.rawEvent as Record<string, unknown> | null
+    if (!ev.environmentId || out.has(ev.environmentId) || !raw || raw.recoveredAt) continue
+    const reason = outageReason(raw.failureClass, raw.targetKind)
+    if (reason) out.set(ev.environmentId, reason)
+  }
+  return out
+}
+
+/** Adds `outageReason` to environments in status `error` (one query for all); the rest get null. */
+export async function withOutageReasons<T extends { id: string; status: string }>(envs: T[]): Promise<Array<T & { outageReason: string | null }>> {
+  const reasons = await gatewayOutageReasons(envs.filter(e => e.status === 'error').map(e => e.id))
+  return envs.map(e => ({ ...e, outageReason: reasons.get(e.id) ?? null }))
 }

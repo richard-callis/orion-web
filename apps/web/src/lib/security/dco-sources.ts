@@ -59,3 +59,12 @@ export function listNotConfigured(
   }
   return out
 }
+
+/** Readable names for ORION's own integration checks (slice 1d-c), which are not in the catalogs above; the sources route sends them as `label`. */
+export const DCO_SOURCE_LABELS: Readonly<Record<string, string>> = {
+  gateway_inbound: 'Gateway reachable',
+  vault_reach: 'Vault reachable',
+  eso_sync: 'Secret sync (ESO)',
+  dispatcher_reach: 'Agent dispatcher reachable',
+  gitea_reach: 'Gitea reachable',
+}

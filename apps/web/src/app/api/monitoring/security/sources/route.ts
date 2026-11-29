@@ -19,7 +19,7 @@ import { NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/auth'
 import { prisma } from '@/lib/db'
 import { computeSourceStatus } from '@/lib/security/source-health-utils'
-import { DCO_ENV_SOURCES, listNotConfigured } from '@/lib/security/dco-sources'
+import { DCO_ENV_SOURCES, DCO_SOURCE_LABELS, listNotConfigured } from '@/lib/security/dco-sources'
 
 export const dynamic = 'force-dynamic'
 
@@ -111,6 +111,7 @@ export async function GET() {
     const status = computeSourceStatus(lastSeen, now, s.staleAfterMs)
     return {
       source: s.source,
+      label: DCO_SOURCE_LABELS[s.source] ?? null,
       lastSeenAt: s.lastSeenAt,
       lastWatermark: s.lastWatermark,
       staleAfterMs: s.staleAfterMs,
@@ -125,6 +126,7 @@ export async function GET() {
 
   const unconfigured = notConfigured.map(n => ({
     ...n,
+    label: DCO_SOURCE_LABELS[n.source] ?? null,
     lastSeenAt: null,
     lastWatermark: null,
     status: 'not_configured' as const,
