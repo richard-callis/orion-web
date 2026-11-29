@@ -1,4 +1,4 @@
-export type InfraTab = 'overview' | 'ingress' | 'storage' | 'secrets' | 'backups' | 'logs' | 'gitops' | 'alerts'
+export type InfraTab = 'overview' | 'ingress' | 'storage' | 'secrets' | 'backups' | 'logs' | 'gitops' | 'alerts' | 'inventory'
 
 // ── Storage tab ───────────────────────────────────────────────────────────────
 
