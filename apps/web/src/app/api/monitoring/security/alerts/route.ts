@@ -65,6 +65,7 @@ export async function GET(request: Request) {
       description: a.description,
       acknowledged: a.acknowledged,
       acknowledgedAt: a.acknowledgedAt,
+      assetId: typeof (a.rawEvent as { assetId?: unknown } | null)?.assetId === 'string' ? (a.rawEvent as { assetId: string }).assetId : null,
       createdAt: a.createdAt,
     })),
     pagination: { page, limit, total, pages: Math.ceil(total / limit) },

@@ -140,6 +140,13 @@ export default function AlertDetailPage() {
           )}
         </div>
 
+        {typeof event.rawEvent?.assetId === 'string' && (
+          <Link href={`/infrastructure/hosts/${event.rawEvent.assetId}`} className="inline-flex items-center gap-1.5 text-xs text-accent hover:underline mr-4">
+            <ExternalLink size={12} />
+            Open host
+          </Link>
+        )}
+
         {event.incidentId && (
           <Link
             href={`/security/incidents/${event.incidentId}`}

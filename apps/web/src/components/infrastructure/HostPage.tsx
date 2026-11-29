@@ -1,0 +1,110 @@
+'use client'
+
+import { useEffect } from 'react'
+import useSWR from 'swr'
+import Link from 'next/link'
+import { useRouter } from 'next/navigation'
+import { errorMessage, apiFetch, ApiError } from '@/lib/api'
+import { ago, SOURCE_NAMES, STATE_TONE } from './hostFormat'
+
+interface Win { runId: string; name: string; ownerRef: string; openedAt: string; expectedOffAt: string | null; status: string; heartbeatAgeMin: number; overdue: boolean; orphaned: boolean }
+interface HostData {
+  mergedIntoId?: string
+  asset?: {
+    id: string; name: string; kind: string; state: string; powerState: string | null; stateSince: string | null; primaryIp: string | null; primaryMac: string | null
+    vlan: string | null; known: boolean; expectedPower: string; lastSeen: string | null
+    addresses: { id: string; kind: string; value: string; source: string; firstSeen: string; lastSeen: string; validTo: string | null }[]
+    workloadAddresses: { id: string; namespace: string; pod: string; ip: string; ownerKind: string | null; ownerName: string | null }[]
+    stateChanges: { id: string; from: string; to: string; at: string; source: string; reason: string | null }[]
+  }
+  windows?: Win[]
+  events?: { id: string; type: string; severity: number; title: string; acknowledged: boolean; createdAt: string }[]
+  sources?: { source: string; lastSeenAt: string | null }[]
+}
+
+const panel = 'bg-bg-surface border border-border-subtle rounded-xl p-4 space-y-2'
+const h2 = 'text-xs font-medium text-text-muted uppercase tracking-wide'
+const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—')
+
+export function HostPage({ id }: { id: string }) {
+  const router = useRouter()
+  const { data, error, isLoading, mutate } = useSWR<HostData>(`/api/monitoring/security/assets/${id}`, { shouldRetryOnError: false, keepPreviousData: true })
+  useEffect(() => { if (data?.mergedIntoId) router.replace(`/infrastructure/hosts/${data.mergedIntoId}`) }, [data?.mergedIntoId, router])
+
+  if (isLoading && !data) return <div role="status" className="p-6 space-y-3 animate-pulse" aria-label="Loading host"><div className="h-6 w-48 rounded bg-bg-raised" /><div className="h-24 rounded bg-bg-raised" /></div>
+  const a = data?.asset
+  if (!a) {
+    const missing = !error || (error instanceof ApiError && error.status === 404)
+    return (
+      <div role="alert" className="p-4 text-sm text-status-error border border-status-error/20 bg-status-error/5 rounded-lg">
+        {data?.mergedIntoId ? 'Redirecting to the merged asset…' : missing ? 'Asset not found.' : <>Could not load host: {errorMessage(error)} <button onClick={() => mutate()} className="underline">Retry</button></>}
+        {' '}<Link href="/infrastructure" className="underline">Back to Infrastructure</Link>
+      </div>
+    )
+  }
+  const age = (s: string) => ago(data?.sources?.find(x => x.source === s)?.lastSeenAt)
+  const markKnown = async () => { await apiFetch(`/api/monitoring/security/assets/${a.id}`, { method: 'PATCH', body: { known: true } }); await mutate() }
+
+  return (
+    <div className="p-4 lg:p-6 max-w-5xl space-y-4">
+      <Link href="/infrastructure" className="text-xs text-text-muted hover:text-text-primary">← Inventory</Link>
+      {error && <div role="alert" className="text-xs text-status-error">Could not refresh: {errorMessage(error)} (showing last data) <button onClick={() => mutate()} className="underline">Retry</button></div>}
+      <div className={panel}>
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="text-lg font-semibold text-text-primary">{a.name}</h1>
+          {!a.known && <button onClick={markKnown} className="px-3 py-1.5 text-xs rounded-lg border border-border-subtle text-text-muted hover:text-text-primary">Mark as known</button>}
+        </div>
+        <p className="text-sm">
+          <span className={`font-medium ${STATE_TONE[a.state] ?? ''}`}>{a.state}</span>
+          {a.stateSince && <span className="text-text-muted"> since {when(a.stateSince)}</span>}
+          {a.powerState && <span className="text-text-muted"> · BMC: {a.powerState}</span>}
+          <span className="text-text-muted"> · {a.kind} · {a.known ? 'known' : 'unknown'} · expected power: {a.expectedPower}</span>
+        </p>
+        <p className="text-xs text-text-muted font-mono">{[a.primaryIp, a.primaryMac, a.vlan].filter(Boolean).join(' · ') || 'no address'} · seen {ago(a.lastSeen)} · inventory data {age('unifi')}</p>
+      </div>
+
+      <div className={panel}>
+        <h2 className={h2}>Power window · probe data {age('power_probe')}</h2>
+        {!data?.windows?.length && <p className="text-sm text-text-muted">No open power window{a.powerState ? '' : ' · no BMC configured'}</p>}
+        {data?.windows?.map(w => (
+          <div key={w.runId} className="text-sm space-y-0.5">
+            <p className="text-text-primary">{w.name} <span className="text-text-muted">opened by {w.ownerRef} at {when(w.openedAt)}</span></p>
+            <p className="text-xs text-text-muted">expected off: {w.expectedOffAt ? when(w.expectedOffAt) : 'not set'} · heartbeat {w.heartbeatAgeMin}m ago
+              {w.overdue && <span className="ml-2 text-status-error font-medium">overdue</span>}
+              {w.orphaned && <span className="ml-2 text-status-error font-medium">owner heartbeat lost</span>}</p>
+          </div>
+        ))}
+      </div>
+
+      <div className={panel}>
+        <h2 className={h2}>Recent alerts</h2>
+        {!data?.events?.length && <p className="text-sm text-text-muted">No dco alerts for this host</p>}
+        {data?.events?.map(e => (
+          <Link key={e.id} href={`/security/alerts/${e.id}`} className="block text-xs text-text-primary hover:text-accent">
+            {e.title} <span className="text-text-muted">· {e.type} · {when(e.createdAt)}</span>
+          </Link>
+        ))}
+      </div>
+
+      <div className={panel}>
+        <h2 className={h2}>Addresses</h2>
+        {!a.addresses.length && <p className="text-sm text-text-muted">No addresses recorded</p>}
+        {a.addresses.map(x => (
+          <p key={x.id} className="text-xs font-mono text-text-secondary">{x.kind} {x.value} <span className="text-text-muted font-sans">· {x.source} · {when(x.firstSeen)} → {x.validTo ? when(x.validTo) : 'now'}</span></p>
+        ))}
+      </div>
+
+      <div className={panel}>
+        <h2 className={h2}>Workloads</h2>
+        {!a.workloadAddresses.length && <p className="text-sm text-text-muted">No workloads on this host</p>}
+        {a.workloadAddresses.map(w => <p key={w.id} className="text-xs font-mono text-text-secondary">{w.namespace}/{w.pod} <span className="text-text-muted font-sans">· {w.ip}{w.ownerName ? ` · ${w.ownerKind ?? ''} ${w.ownerName}` : ''}</span></p>)}
+      </div>
+
+      <div className={panel}>
+        <h2 className={h2}>State history</h2>
+        {!a.stateChanges.length && <p className="text-sm text-text-muted">No state changes recorded</p>}
+        {a.stateChanges.map(c => <p key={c.id} className="text-xs text-text-secondary">{when(c.at)}: {c.from} → {c.to} <span className="text-text-muted">· {SOURCE_NAMES[c.source] ?? c.source}{c.reason ? ` · ${c.reason}` : ''}</span></p>)}
+      </div>
+    </div>
+  )
+}

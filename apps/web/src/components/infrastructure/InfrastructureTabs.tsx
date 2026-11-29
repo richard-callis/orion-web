@@ -11,6 +11,7 @@ import { SecretsTab } from './tabs/SecretsTab'
 import { BackupsTab } from './tabs/BackupsTab'
 import { LogsTab } from './tabs/LogsTab'
 import { AlertsTab } from './tabs/AlertsTab'
+import { InventoryTab } from './tabs/InventoryTab'
 import { useClusterEnvironments } from './useClusterEnvironments'
 import type { InfraTab } from './types'
 
@@ -23,6 +24,7 @@ export const tabs: { key: InfraTab; label: string; icon: typeof Server }[] = [
   { key: 'logs', label: 'Logs', icon: FileText },
   { key: 'gitops', label: 'GitOps', icon: GitBranch },
   { key: 'alerts', label: 'Alerts', icon: Bell },
+  { key: 'inventory', label: 'Inventory', icon: Server },
 ]
 
 /** Tabs that operate on a single cluster environment. */
@@ -107,6 +109,7 @@ export function InfrastructureTabs() {
         {activeTab === 'logs' && <LogsTab />}
         {activeTab === 'gitops' && <GitOpsPage />}
         {activeTab === 'alerts' && <AlertsTab />}
+        {activeTab === 'inventory' && <InventoryTab />}
       </div>
     </div>
   )
