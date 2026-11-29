@@ -17,7 +17,12 @@ beforeAll(() => {
   dir = mkdtempSync(path.join(tmpdir(), 'dco-kubectl-'))
   writeFileSync(path.join(dir, 'kubectl'), `#!/bin/sh
 printf '%s\n' "$*" >> "$FIXDIR/argv.log"
+[ -n "$BIG_PVC" ] && [ "$2" = persistentvolumeclaims ] && { yes 'ns pvc-1 Bound 10Gi sc vol-1' | head -c 17000000; exit 0; }
+[ -n "$ES_FORBIDDEN" ] && [ "$2" = endpointslices.discovery.k8s.io ] && { echo 'Error from server (Forbidden): endpointslices.discovery.k8s.io is forbidden: User "system:serviceaccount:x:y" cannot list resource "endpointslices" in API group "discovery.k8s.io" at the cluster scope' >&2; exit 1; }
 case "$2" in
+  *cert-manager.io)
+    [ -n "$NO_CERTMGR" ] && { echo "error: the server doesn't have a resource type \\"\${2%%.*}\\"" >&2; exit 1; }
+    f="$2" ;;
   *longhorn.io)
     [ -n "$NO_LONGHORN" ] && { echo "error: the server doesn't have a resource type \\"$2\\"" >&2; exit 1; }
     [ -n "$FORBIDDEN" ] && { echo 'W1128 memcache.go:265] couldn'"'"'t get resource list for metrics.k8s.io/v1beta1' >&2; echo 'Error from server (Forbidden): backups.longhorn.io is forbidden: User "system:serviceaccount:x:y" cannot list resource "backups" in API group "longhorn.io" in the namespace "longhorn-system"' >&2; exit 1; }
@@ -35,10 +40,24 @@ cat "$FIXDIR/$f"
 })
 afterAll(() => { process.env.PATH = oldPath; delete process.env.FIXDIR; rmSync(dir, { recursive: true, force: true }) })
 beforeEach(() => {
-  delete process.env.NO_LONGHORN; delete process.env.BIG; delete process.env.FORBIDDEN; delete process.env.BACKUPS_FAIL
+  delete process.env.NO_LONGHORN; delete process.env.BIG; delete process.env.FORBIDDEN; delete process.env.BACKUPS_FAIL; delete process.env.NO_CERTMGR; delete process.env.BIG_PVC; delete process.env.ES_FORBIDDEN
   writeFileSync(path.join(dir, 'argv.log'), '')
   fix('nodes', 'node-01 10.0.0.11 True\nnode-02 10.0.0.12 Unknown\nnode-03 10.0.0.13 <none>\n')
   fix('pods', 'u-1 kube-system coredns-abc ReplicaSet coredns-abc node-01 10.244.0.5 <none>\nu-2 kube-system kube-proxy-x DaemonSet kube-proxy node-02 10.0.0.12 true\nu-3 default job-1 <none> <none> <none> <none> <none>\nu-4 default dual-1 StatefulSet dual node-01 10.244.0.9,fd00::9 <none>\n')
+  // Tab-separated jsonpath: a blank cell is a real value (empty storage class, no capacity, no volume).
+  fix('persistentvolumeclaims', 'apps\tdata-0\tBound\t10Gi\tlonghorn\tpvc-1111\napps\tdata-1\tPending\t\t\t\nweb\tcache\tLost\t1Gi\t\tpvc-2222\napps\tstatic\tPending\t\t\t\n')
+  // namespace, addressType, labels, one "e<ready>," token per endpoint. Slice 1: 2 ready, 1 not ready; slice 2 of the same Service: 1 ready (bare e = nil ready). Then a Service whose slice has `endpoints: null` (empty cell), a headless one, a dual-stack one (same endpoint in both families), and an unowned slice.
+  const sl = (svc: string | null, extra: Record<string, string> = {}) => JSON.stringify({ ...(svc ? { 'kubernetes.io/service-name': svc } : {}), 'endpointslice.kubernetes.io/managed-by': 'endpointslice-controller.k8s.io', ...extra })
+  fix('endpointslices.discovery.k8s.io', [
+    ['apps', 'IPv4', sl('web'), 'etrue,etrue,efalse,'],
+    ['apps', 'IPv4', sl('web'), 'e,'],
+    ['apps', 'IPv4', sl('idle'), ''],
+    ['apps', 'IPv4', sl('hl', { 'service.kubernetes.io/headless': '' }), 'etrue,'],
+    ['apps', 'IPv4', sl('dual'), 'etrue,'],
+    ['apps', 'IPv6', sl('dual'), 'etrue,'],
+    ['kube-system', 'IPv4', '', 'etrue,'],
+  ].map(c => c.join('\t') + '\n').join(''))
+  fix('certificates.cert-manager.io', 'apps web-tls True 2027-01-01T00:00:00Z 2026-12-01T00:00:00Z\napps new-tls False <none> <none>\nweb odd-tls <none> <none> <none>\n')
   const tsv = (...r: string[][]) => r.map(c => c.join('\t') + '\n').join('')
   const labels = '{"other":"x","recurring-job-group.longhorn.io/default":"enabled","recurring-job.longhorn.io/nightly":"enabled"}'
   // kubectl jsonpath shape: an empty string is a blank cell, an absent field is blank, a map is one-line JSON.
@@ -162,6 +181,93 @@ describe('collectSnapshot', () => {
   })
 })
 
+describe('collectSnapshot: PVC, EndpointSlice and Certificate listings (DCO-F1)', () => {
+  it('projects each listing', async () => {
+    const { cluster } = await collectSnapshot()
+    expect(cluster.ok).toBe(true)
+    expect(cluster.items.pvcs).toEqual([
+      { namespace: 'apps', name: 'data-0', phase: 'Bound', capacity: '10Gi', storageClass: 'longhorn', volume: 'pvc-1111' },
+      { namespace: 'apps', name: 'data-1', phase: 'Pending', capacity: null, storageClass: null, volume: null },
+      { namespace: 'web', name: 'cache', phase: 'Lost', capacity: '1Gi', storageClass: null, volume: 'pvc-2222' },
+      { namespace: 'apps', name: 'static', phase: 'Pending', capacity: null, storageClass: null, volume: null },
+    ])
+    expect(cluster.items.endpointSlices).toEqual([
+      { namespace: 'apps', service: 'web', ready: 3, notReady: 1, headless: false, managedBy: 'endpointslice-controller.k8s.io' },
+      // no endpoints: counted as 0/0 but still listed (the listing is not null)
+      { namespace: 'apps', service: 'idle', ready: 0, notReady: 0, headless: false, managedBy: 'endpointslice-controller.k8s.io' },
+      { namespace: 'apps', service: 'hl', ready: 1, notReady: 0, headless: true, managedBy: 'endpointslice-controller.k8s.io' },
+      // dual-stack: one slice per family with the same endpoint counts once
+      { namespace: 'apps', service: 'dual', ready: 1, notReady: 0, headless: false, managedBy: 'endpointslice-controller.k8s.io' },
+    ])
+    expect(cluster.items.certificates).toEqual([
+      { namespace: 'apps', name: 'web-tls', ready: 'True', notAfter: '2027-01-01T00:00:00Z', renewalTime: '2026-12-01T00:00:00Z' },
+      { namespace: 'apps', name: 'new-tls', ready: 'False', notAfter: null, renewalTime: null },
+      { namespace: 'web', name: 'odd-tls', ready: null, notAfter: null, renewalTime: null },
+    ])
+  })
+
+  it('gives a null Certificate listing, not an error, when cert-manager is not installed', async () => {
+    process.env.NO_CERTMGR = '1'
+    const s = await collectSnapshot()
+    expect(s.cluster.ok).toBe(false)
+    expect(s.cluster.error).toMatch(/^certificates: error: the server doesn't have a resource type/)
+    expect(s.cluster.items.certificates).toBeNull()
+    expect(s.cluster.errors).toEqual({ certificates: expect.stringMatching(/^certificates: error: the server doesn't have a resource type "certificates"/) })
+    expect(s.cluster.items.pvcs).toHaveLength(4)
+    expect(s.cluster.items.endpointSlices).toHaveLength(4)
+    expect(s.nodes).toHaveLength(3)
+    expect(s.longhorn.ok).toBe(true)
+  })
+
+  it('returns empty listings as [] and ok, not null', async () => {
+    fix('persistentvolumeclaims', '')
+    fix('certificates.cert-manager.io', '')
+    const { cluster } = await collectSnapshot()
+    expect(cluster.items.pvcs).toEqual([])
+    expect(cluster.items.certificates).toEqual([])
+    expect(cluster.ok).toBe(true)
+    expect(cluster.errors).toEqual({})
+  })
+
+  it('nulls only the EndpointSlice listing on a Forbidden, and names it', async () => {
+    process.env.ES_FORBIDDEN = '1'
+    const { cluster } = await collectSnapshot()
+    expect(cluster.ok).toBe(false)
+    expect(cluster.items.endpointSlices).toBeNull()
+    expect(cluster.error).toMatch(/^endpointSlices: Error from server \(Forbidden\)/)
+    expect(Object.keys(cluster.errors)).toEqual(['endpointSlices'])
+    expect(cluster.items.pvcs).toHaveLength(4)
+    expect(cluster.items.certificates).toHaveLength(3)
+  })
+
+  it('nulls an oversize listing (maxBuffer) without failing the snapshot', async () => {
+    process.env.BIG_PVC = '1'
+    const s = await collectSnapshot()
+    expect(s.cluster.items.pvcs).toBeNull()
+    expect(s.cluster.error).toMatch(/^pvcs: .*maxBuffer/)
+    expect(Object.keys(s.cluster.errors)).toEqual(['pvcs'])
+    expect(s.cluster.items.certificates).toHaveLength(3)
+    expect(s.pods).toHaveLength(4)
+  })
+
+  it('nulls a listing whose row has the wrong column count', async () => {
+    fix('certificates.cert-manager.io', 'apps web-tls True\n')
+    const s = await collectSnapshot()
+    expect(s.cluster.items.certificates).toBeNull()
+    expect(s.cluster.error).toMatch(/^certificates: unparsable kubectl row \(3 of 5 columns\)/)
+  })
+
+  it('pages every new listing and never reads Secrets or secret data', () => {
+    for (const l of [LISTINGS.pvcs, LISTINGS.endpointSlices, LISTINGS.certificates]) {
+      expect(l.args.slice(0, 2)).toEqual(['get', expect.stringMatching(/^(persistentvolumeclaims|endpointslices\.discovery\.k8s\.io|certificates\.cert-manager\.io)$/)])
+      expect(l.args).toContain(`--chunk-size=${CHUNK_SIZE}`)
+      expect(l.args).toContain('-A')
+      expect(l.args.join(' ')).toMatch(/-o (custom-columns|jsonpath)=/)
+      expect(l.args.join(' ')).not.toMatch(/secret|\.data|tls\.|-o json(\s|$)|-o yaml/i)
+    }
+  })
+})
+
 describe('dco_k8s_snapshot argv and tool wiring', () => {
   const tool = kubernetesTools.find(t => t.name === 'dco_k8s_snapshot')!
 
@@ -175,6 +281,7 @@ describe('dco_k8s_snapshot argv and tool wiring', () => {
       expect(l.args[0]).toBe('get')
     }
     expect(calls().join(' ')).not.toMatch(/secret|attacker|token|-o json(\s|$)|-o yaml|--raw/i)
+    expect(calls()).toHaveLength(Object.keys(LISTINGS).length)
     expect(tool.inputSchema).toEqual({ type: 'object', properties: {} })
   })
 
