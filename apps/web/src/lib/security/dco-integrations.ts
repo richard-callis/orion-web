@@ -88,7 +88,7 @@ async function retitle(c: Check, row: HealthRow, key: string, now: Date, title: 
   if (ev && raw && !raw.recoveredAt) await emit('dco.integration.down', c.source, c.severity, title, key, { ...raw, recoveredAt: now }, now, c.environmentId)
 }
 
-/** Retitle the check's open outage event (before its health row is deleted: the check no longer applies). `title` says why; it is not a recovery. */
+/** Close the check's open outage event with `title`: by default the check's recovery title (e.g. the ExternalSecret read works again), or a "check stopped" title from callers whose check no longer applies (they then delete its health row). */
 export async function resolve(c: Check, now: Date, title = c.up): Promise<void> { const row = await healthRow(c); await retitle(c, row, outageKey(c, row, now), now, title) }
 
 /**
