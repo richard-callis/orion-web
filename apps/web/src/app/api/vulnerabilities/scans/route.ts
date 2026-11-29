@@ -41,7 +41,7 @@ export async function POST(req: NextRequest) {
     select: { id: true, name: true, status: true },
   })
   if (!env) return NextResponse.json({ error: 'Environment not found' }, { status: 404 })
-  if (env.status !== 'connected') return NextResponse.json({ error: 'Environment is not connected' }, { status: 409 })
+  if (env.status !== 'connected') return NextResponse.json({ error: env.status === 'error' ? "ORION cannot currently reach this environment's gateway (see the dco.integration.down event)" : 'Environment is not connected' }, { status: 409 })
 
   const scan = await prisma.vulnerabilityScan.create({
     data: {

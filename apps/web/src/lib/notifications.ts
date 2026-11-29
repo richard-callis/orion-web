@@ -5,6 +5,7 @@
 
 import { prisma } from './db'
 import { isPrivateUrl } from './ssrf-guard'
+import { resolveWebhookUrl } from './notification-secrets'
 
 export type NotificationEvent =
   | { type: 'task_completed'; taskId: string; taskTitle: string; agentId: string; agentName: string; durationMs?: number }
@@ -82,6 +83,7 @@ function formatDiscord(event: NotificationEvent): object {
   }
 
   return {
+    allowed_mentions: { parse: [] },
     embeds: [
       {
         title,
@@ -142,18 +144,23 @@ export async function notify(event: NotificationEvent): Promise<void> {
         payload = formatWebhook(event)
       }
 
-      isPrivateUrl(channel.webhookUrl).then(blocked => {
-        if (blocked) {
+      void (async () => {
+        const url = await resolveWebhookUrl(channel)
+        if (!url) {
+          console.warn(`[notifications] No webhook URL available for channel "${channel.name}" (${channel.id})`)
+          return
+        }
+        if (await isPrivateUrl(url)) {
           console.warn(`[notifications] Blocked delivery to private/internal URL for channel "${channel.name}" (${channel.id})`)
           return
         }
-        fetch(channel.webhookUrl, {
+        await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
-        }).catch((e: unknown) => {
-          console.error(`[notifications] Failed to POST to channel "${channel.name}" (${channel.id}):`, e)
         })
+      })().catch((e: unknown) => {
+        console.error(`[notifications] Failed to POST to channel "${channel.name}" (${channel.id}):`, e)
       })
     }
   } catch (e) {
