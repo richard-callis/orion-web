@@ -63,7 +63,7 @@ async function runK8sEnv(env: { id: string; status: string; gatewayUrl: string |
   if (bo && Date.parse(bo.until) > Date.now()) return 'backoff'
   const prev = (await getConfigJson<UnifiStatus>(stKey)) ?? { lastOkAt: null, lastError: null, lastErrorAt: null }
   try {
-    if (env.status !== 'connected') throw new Error('environment is not connected')
+    if (env.status !== 'connected') throw new Error(env.status === 'error' ? 'ORION cannot reach the environment\'s gateway (see the dco.integration.down event)' : 'environment is not connected')
     if (!env.gatewayUrl) throw new Error('environment has no gateway')
     const raw = await new GatewayClient(env.gatewayUrl, env.gatewayToken ?? '').executeTool('dco_k8s_snapshot', {})
     const snap = parseSnapshot(raw)

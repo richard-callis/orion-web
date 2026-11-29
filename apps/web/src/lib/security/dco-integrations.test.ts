@@ -20,9 +20,16 @@ describe('failure classes', () => {
     ['self-signed certificate', withCause('DEPTH_ZERO_SELF_SIGNED_CERT'), 'tls'],
     ['TLS protocol error', withCause('ERR_TLS_CERT_ALTNAME_INVALID'), 'tls'],
     ['no answer before the deadline', named('TimeoutError'), 'response_timeout'],
+    ['aborted request', named('AbortError'), 'response_timeout'],
     ['node:http timeout (Vault client)', new Error('Vault request timed out'), 'response_timeout'],
     ['anything else', new Error('boom'), 'other'],
   ])('%s → %s', (_n, err, want) => { expect(classifyError(err).failure).toBe(want) })
+
+  it('a real AbortSignal.timeout reason (numeric DOMException code 23) is a response timeout', async () => {
+    const s = AbortSignal.timeout(1)
+    await new Promise(r => setTimeout(r, 20))
+    expect(classifyError(s.reason)).toEqual({ failure: 'response_timeout', code: 'TimeoutError' })
+  })
 
   it('keeps the error code, never the message', () => {
     expect(classifyError(withCause('ECONNREFUSED'))).toEqual({ failure: 'tcp_refused', code: 'ECONNREFUSED' })
@@ -74,6 +81,13 @@ describe('outageMessage (the Infrastructure page)', () => {
     expect(m.detail).toContain('Last successful call from ORION: 10 min ago')
     expect(m.detail).toContain('gateway → ORION direction works')
     expect(m.detail).not.toContain('/tools')
+  })
+  it('says the gateway accepted the connection when it did not answer in time', () => {
+    const m = outageMessage('response_timeout', 'TimeoutError', 'http://gw.example.com', null, null, now)
+    expect(m.error).toBe('The gateway accepted the connection but did not answer in time (response_timeout, TimeoutError)')
+  })
+  it.each([[30, '30 min ago'], [150, '3 h ago'], [3 * 1440, '3 d ago']])('formats %i minutes of silence as %s', (min, want) => {
+    expect(outageMessage('dns', 'ENOTFOUND', 'http://gw.example.com', new Date(now.getTime() - min * 60_000), null, now).detail).toContain(`Last successful call from ORION: ${want}`)
   })
   it('does not claim the reverse direction works without a fresh heartbeat', () => {
     const m = outageMessage('dns', 'ENOTFOUND', 'http://gw.example.com', null, null, now)

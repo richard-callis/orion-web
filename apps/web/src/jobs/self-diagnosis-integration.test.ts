@@ -82,8 +82,32 @@ describe('integration failures → Bug → dispatcher request', () => {
     expect(db.bugs).toEqual([])
   })
 
+  it('files only an outage that has lasted 10 minutes, names the environment, and files the dispatcher check as low', async () => {
+    db.events = [
+      ev({ dedupKey: 'short', rawEvent: { downForMs: 120_000, environment: 'prod' } }),
+      ev({ source: 'dispatcher_reach', environmentId: null, dedupKey: 'disp', rawEvent: { downForMs: 900_000 } }),
+      ev({ dedupKey: 'long-a', rawEvent: { downForMs: 900_000, environment: 'prod' } }),
+      ev({ dedupKey: 'long-b', environmentId: 'env2', rawEvent: { downForMs: 900_000, environment: 'staging' } }),
+    ]
+    await runSelfDiagnosis(NOW)
+    expect(db.bugs.map(b => [b.area, b.severity, b.title])).toEqual([
+      ['dispatcher_reach', 'low', expect.stringContaining('dispatcher_reach')],
+      ['gateway_inbound', 'high', expect.stringContaining('(prod)')],
+      ['gateway_inbound', 'high', expect.stringContaining('(staging)')],
+    ])
+  })
+
+  it('an outage that continues into a later hour adds an occurrence, keeping the Bug fresh', async () => {
+    await runSelfDiagnosis(NOW)
+    await runSelfDiagnosis(new Date(NOW.getTime() + 3_600_000))
+    db.events[0].lastSeen = new Date(NOW.getTime() + 3_600_000 - 60_000)
+    await runSelfDiagnosis(new Date(NOW.getTime() + 3_600_000))
+    expect(db.bugs).toHaveLength(1)
+    expect(db.bugs[0].occurrences).toBeGreaterThan(1)
+  })
+
   it('a failing ExternalSecret check gets its own Bug, and its health row does not also file a stale-source Bug', async () => {
-    db.events = [ev({ source: 'eso_sync', dedupKey: 'eso2', title: 'ExternalSecret or ClusterSecretStore sync failing', rawEvent: { problems: [{ kind: 'ExternalSecret', name: 'x', reason: 'SecretSyncedError' }] } })]
+    db.events = [ev({ source: 'eso_sync', dedupKey: 'eso2', title: 'ExternalSecret or ClusterSecretStore sync failing', rawEvent: { problems: [{ kind: 'ExternalSecret', name: 'x', reason: 'SecretSyncedError' }], downForMs: 900_000 } })]
     await runSelfDiagnosis(NOW)
     expect(db.bugs.map(b => b.area)).toEqual(['eso_sync']) // vault_reach's stale health row (see the mock) adds nothing
   })

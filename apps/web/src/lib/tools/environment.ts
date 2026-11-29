@@ -133,6 +133,7 @@ export const orionBootstrapEnvironmentTool: ToolDefinition = {
       })
       if (!env) return `Error: environment "${environment_id}" not found`
       if (!env.kubeconfig) return 'Error: no kubeconfig stored for this environment. Patch it first using orion_patch_environment.'
+      if (env.status === 'error') return `Error: ORION cannot currently reach the gateway of environment "${env.name}" (see the dco.integration.down event); re-bootstrapping will not fix a network path.`
       if (env.status === 'connected') return `Environment "${env.name}" is already connected (status: connected). Bootstrapping again would re-deploy the gateway unnecessarily. To force re-bootstrap, first set status to 'pending' via orion_patch_environment.`
 
       // Check for an already-running or queued bootstrap job (idempotency guard)

@@ -89,6 +89,8 @@ export const staleSources: SignalSource = async (_since, until) => {
 
 /** An integration event is refreshed every minute while its check fails; one not refreshed for this long has recovered or its check stopped. */
 const INTEGRATION_ACTIVE_MS = 5 * 60_000
+/** Shorter outages (a Vault restart during a deploy) are not filed; the event keeps them. */
+const INTEGRATION_MIN_DOWN_MS = 10 * 60_000
 
 /**
  * ORION's own integration checks (lib/security/dco-integrations.ts) that are failing now: one signal per outage, high
@@ -104,11 +106,11 @@ export const integrationFailures: SignalSource = async (_since, until) => {
   const truncated = rows.length > MAX_SIGNALS
   const signals = rows.slice(0, MAX_SIGNALS).flatMap(ev => {
     const raw = (ev.rawEvent ?? {}) as Record<string, unknown>
-    if (raw.recoveredAt || raw.cause === 'gateway_unreachable') return []
+    if (raw.recoveredAt || raw.cause === 'gateway_unreachable' || !(Number(raw.downForMs) >= INTEGRATION_MIN_DOWN_MS)) return []
     return [makeSignal({
-      kind: `integration:${ev.source}:${ev.environmentId ?? 'global'}`, area: ev.source, ref: `integration:${ev.dedupKey}`,
-      at: until, windowed: false, high: true,
-      text: `ORION's own check ${ev.source} is failing`,
+      kind: `integration:${ev.source}:${ev.environmentId ?? 'global'}`, area: ev.source, ref: `integration:${ev.dedupKey}:${until.toISOString().slice(0, 13)}`, // per hour: a continuing outage keeps its Bug's lastSeenAt fresh
+      at: until, windowed: false, high: ev.source !== 'dispatcher_reach', // the dispatcher cannot be asked to fix its own outage
+      text: `ORION's own check ${ev.source} is failing (${String(raw.environment ?? 'global')})`,
       excerpt: `${ev.title}. Investigate from this diagnosis and propose a fix; change nothing in the running system.\n${JSON.stringify(raw)}`,
     })]
   })

@@ -32,8 +32,9 @@ const NET_CODES: Record<string, FailureClass> = {
 
 /** fetch puts the network error code on `cause`; node:http errors carry it directly. Only the code is kept, never the message. */
 export function classifyError(err: unknown): { failure: FailureClass; code: string } {
-  const e = err as { name?: string; code?: string; message?: string; cause?: { code?: string } } | null
-  const code = String(e?.cause?.code ?? e?.code ?? e?.name ?? 'unknown').slice(0, 64)
+  const e = err as { name?: string; code?: unknown; message?: string; cause?: { code?: string } } | null
+  // A DOMException (AbortSignal.timeout) has a numeric `code` (23); only a string code is a network code, else the name decides.
+  const code = String(e?.cause?.code ?? (typeof e?.code === 'string' ? e.code : undefined) ?? e?.name ?? 'unknown').slice(0, 64)
   const failure = NET_CODES[code]
     ?? (/^(ERR_TLS|ERR_SSL|CERT_|DEPTH_ZERO|UNABLE_TO_|SELF_SIGNED|HOSTNAME_MISMATCH)/.test(code) ? 'tls' : /timed out/i.test(e?.message ?? '') ? 'response_timeout' : 'other')
   return { failure, code }
@@ -74,26 +75,35 @@ export const diagnose = (kind: string, url: string, r: ProbeResult, extra: Recor
   targetKind: kind, target: hostOf(url), failureClass: r.failure, errorCode: r.code ?? null, httpStatus: r.status ?? null, probeMs: r.ms, hint: r.failure ? HINTS[r.failure] : null, ...extra,
 })
 
+type HealthRow = { lastSeenAt: Date | null; createdAt: Date } | null
+const healthRow = (c: Check): Promise<HealthRow> => (c.environmentId
+  ? prisma.environmentSourceHealth.findUnique({ where: { environmentId_source: { environmentId: c.environmentId, source: c.source } } })
+  : prisma.sourceHealth.findUnique({ where: { source: c.source } }))
+/** The outage's key: the last success before it, or (never succeeded) the row's creation, which is also when its grace starts. */
+const outageKey = (c: Check, row: HealthRow, now: Date) => `dco.integration.down:${c.key}:${(row?.lastSeenAt ?? row?.createdAt ?? now).toISOString()}`
+
+async function retitle(c: Check, row: HealthRow, key: string, now: Date): Promise<void> {
+  const ev = row && await prisma.securityEvent.findFirst({ where: { dedupKey: key, source: c.source } })
+  const raw = ev?.rawEvent as Record<string, unknown> | null | undefined
+  if (ev && raw && !raw.recoveredAt) await emit('dco.integration.down', c.source, c.severity, c.up, key, { ...raw, recoveredAt: now }, now, c.environmentId)
+}
+
+/** Retitle the check's open outage event as recovered (before its health row is deleted: the check no longer applies). */
+export async function resolve(c: Check, now: Date): Promise<void> { const row = await healthRow(c); await retitle(c, row, outageKey(c, row, now), now) }
+
 /**
- * Record one check: refresh its health row (lastSeenAt = last success; created at the first sight), and keep one event per
- * outage, keyed by the last success before it. Returns true while the outage is raised (failed past FAIL_GRACE_MS).
- * Recovery retitles the outage's event. `down` is the static title for this failure.
+ * Record one check: refresh its health row (lastSeenAt = last success, null until the first one; createdAt starts the grace
+ * of a check that never succeeded), and keep one event per outage, keyed by the last success before it. Returns true while
+ * the outage is raised (failed past FAIL_GRACE_MS). Recovery retitles the outage's event. `down` is the static title for this failure.
  */
 export async function record(c: Check, ok: boolean, down: string, diag: Record<string, unknown>, now: Date): Promise<boolean> {
-  const row = c.environmentId
-    ? await prisma.environmentSourceHealth.findUnique({ where: { environmentId_source: { environmentId: c.environmentId, source: c.source } } })
-    : await prisma.sourceHealth.findUnique({ where: { source: c.source } })
-  const lastOk = row?.lastSeenAt ?? now
-  const data = { update: ok ? { lastSeenAt: now } : {}, create: { source: c.source, lastSeenAt: now, staleAfterMs: STALE_AFTER_MS } }
+  const row = await healthRow(c)
+  const lastOk = row?.lastSeenAt ?? row?.createdAt ?? now
+  const key = outageKey(c, row, now) // before the upsert: a success moves lastSeenAt
+  const data = { update: ok ? { lastSeenAt: now } : {}, create: { source: c.source, lastSeenAt: ok ? now : null, createdAt: now, staleAfterMs: STALE_AFTER_MS } }
   if (c.environmentId) await prisma.environmentSourceHealth.upsert({ where: { environmentId_source: { environmentId: c.environmentId, source: c.source } }, update: data.update, create: { ...data.create, environmentId: c.environmentId } })
   else await prisma.sourceHealth.upsert({ where: { source: c.source }, ...data })
-  const key = `dco.integration.down:${c.key}:${lastOk.toISOString()}`
-  if (ok) {
-    const ev = row && await prisma.securityEvent.findFirst({ where: { dedupKey: key, source: c.source } })
-    const raw = ev?.rawEvent as Record<string, unknown> | null | undefined
-    if (ev && raw && !raw.recoveredAt) await emit('dco.integration.down', c.source, c.severity, c.up, key, { ...raw, recoveredAt: now }, now, c.environmentId)
-    return false
-  }
+  if (ok) { await retitle(c, row, key, now); return false }
   if (now.getTime() - lastOk.getTime() < FAIL_GRACE_MS) return false
   await emit('dco.integration.down', c.source, c.severity, down, key, { ...diag, checkedAt: now, downForMs: now.getTime() - lastOk.getTime(), lastSuccessAt: row?.lastSeenAt ?? null }, now, c.environmentId)
   return true
@@ -118,10 +128,14 @@ export function esoProblems(kind: EsoProblem['kind'], raw: string, now: Date, gr
 
 /** The Infrastructure page's message when ORION's own call to the gateway fails (instead of a bare 502). */
 export function outageMessage(failure: FailureClass, code: string, url: string, lastSuccessAt: Date | null, lastHeartbeatAt: Date | null, now = new Date()) {
-  const ago = (d: Date | null) => (d ? `${Math.max(1, Math.round((now.getTime() - d.getTime()) / 60_000))} min ago` : 'never')
+  const ago = (d: Date | null) => {
+    if (!d) return 'never'
+    const m = Math.max(1, Math.round((now.getTime() - d.getTime()) / 60_000))
+    return `${m < 120 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} d`} ago`
+  }
   const reverse = lastHeartbeatAt !== null && now.getTime() - lastHeartbeatAt.getTime() <= HEARTBEAT_FRESH_MS
   return {
-    error: `ORION cannot reach the gateway (${failure}, ${code})`,
+    error: failure === 'response_timeout' ? `The gateway accepted the connection but did not answer in time (${failure}, ${code})` : `ORION cannot reach the gateway (${failure}, ${code})`,
     detail: [`Target: ${hostOf(url)}`, `Last successful call from ORION: ${ago(lastSuccessAt)}`,
       `Last gateway heartbeat to ORION: ${ago(lastHeartbeatAt)}${reverse ? ' (the gateway → ORION direction works, so the fault is on the ORION → gateway path)' : ''}`, HINTS[failure]].join('\n'),
   }

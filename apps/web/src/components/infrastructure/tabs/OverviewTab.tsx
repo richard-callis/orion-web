@@ -13,7 +13,7 @@ import type { MetricsServerResult } from '@/lib/metrics-server'
 interface InfraResponse { nodes: CachedNode[]; pods: CachedPod[]; metrics?: NodeMetric[]; metricsError?: string }
 
 /** The infrastructure route returns { error, detail } — show both. */
-export function describeError(err: unknown): string {
+function describe(err: unknown): string {
   if (err instanceof ApiError && err.body && typeof err.body === 'object') {
     const b = err.body as { error?: string; detail?: string }
     const msg = b.error ?? err.message
@@ -42,7 +42,7 @@ export function OverviewTab({ envId }: { envId: string }) {
         : 'metrics-server installed — node usage appears within a minute.')
       setTimeout(() => void mutate(), 45_000)
     } catch (err) {
-      setInstallMsg(describeError(err))
+      setInstallMsg(describe(err))
     } finally {
       setInstalling(false)
     }
@@ -64,7 +64,7 @@ export function OverviewTab({ envId }: { envId: string }) {
       {error && (
         <div role="alert" className="flex items-start gap-2 rounded-lg border border-status-error/30 bg-status-error/10 px-4 py-3 text-sm text-status-error">
           <ServerCrash size={14} className="mt-0.5 shrink-0" aria-hidden />
-          <span className="whitespace-pre-wrap">{describeError(error)}</span>
+          <span className="whitespace-pre-wrap">{describe(error)}</span>
         </div>
       )}
 

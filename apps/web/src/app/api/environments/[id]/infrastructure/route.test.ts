@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const h = vi.hoisted(() => ({ env: null as any, health: null as any }))
 vi.mock('@/lib/auth', () => ({ requireAdmin: async () => ({}) }))
@@ -15,6 +15,8 @@ beforeEach(() => {
   h.env = { id: 'env1', gatewayUrl: 'http://gw.example.com:8080', gatewayToken: 'tok-secret', lastSeen: new Date(Date.now() - 20_000) }
   h.health = { lastSeenAt: new Date(Date.now() - 600_000) }
 })
+
+afterEach(() => vi.unstubAllGlobals())
 
 describe('GET /api/environments/:id/infrastructure when the gateway call fails', () => {
   it('returns the diagnosis instead of a bare 502', async () => {
