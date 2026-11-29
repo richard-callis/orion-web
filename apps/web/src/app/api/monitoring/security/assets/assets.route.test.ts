@@ -1,0 +1,105 @@
+/** Assets API: admin auth, filters, host page payload, merged redirect, known PATCH. */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+const h = vi.hoisted(() => ({ admin: true, asset: null as any, events: [] as any[], where: null as any, updateCount: 1, patched: null as any, aliasOnly: false, rows: [] as any[], env: [] as any[], envQuery: null as any }))
+vi.mock('@/lib/auth', () => ({ requireAdmin: vi.fn(async () => { if (!h.admin) throw new Error('no'); return {} }) }))
+vi.mock('@/lib/db', () => ({
+  prisma: {
+    asset: {
+      findMany: vi.fn(async (a: any) => { if (a.distinct) return [{ vlan: 'lab' }]; h.where = a.where; return h.rows }),
+      findUnique: vi.fn(async () => h.asset),
+      updateMany: vi.fn(async (a: any) => { h.patched = a; return { count: h.updateCount } }),
+    },
+    sourceHealth: { findMany: vi.fn(async () => [{ source: 'unifi', lastSeenAt: new Date(Date.now() - 3_600_000), staleAfterMs: 300_000 }]) },
+    environmentSourceHealth: { findMany: vi.fn(async (a: any) => { h.envQuery = a.where; return h.env }) },
+    securityEvent: { findMany: vi.fn(async (a: any) => { h.where = a.where; return h.events }) },
+  },
+}))
+
+import { GET as list } from './route'
+import { GET as one, PATCH } from './[id]/route'
+
+const ctx = { params: Promise.resolve({ id: 'a1' }) }
+const patch = (body: unknown) => PATCH(new Request('http://x', { method: 'PATCH', body: JSON.stringify(body) }), ctx)
+const base = { id: 'a1', mergedIntoId: null, addresses: [], workloadAddresses: [], stateChanges: [], powerWindows: [] }
+
+beforeEach(() => { h.admin = true; h.asset = null; h.events = []; h.where = null; h.updateCount = 1; h.patched = null; h.rows = []; h.env = []; h.envQuery = null })
+
+describe('GET /assets', () => {
+  it('rejects non-admins', async () => {
+    h.admin = false
+    expect((await list(new Request('http://x/api'))).status).toBe(401)
+  })
+  it('builds filters from the query and reports stale sources', async () => {
+    const res = await list(new Request('http://x/api?kind=nas&state=up&network=lab&unknown=1&q=AA-BB'))
+    const body = await res.json()
+    expect(h.where).toMatchObject({ mergedIntoId: null, kind: 'nas', state: 'up', vlan: 'lab', known: false })
+    expect(h.where.OR.some((c: any) => c.primaryMac?.contains === 'aa:bb')).toBe(true)
+    expect(body.sources[0]).toMatchObject({ source: 'unifi', status: 'down' })
+    expect(body.networks).toEqual(['lab'])
+  })
+})
+
+describe('GET /assets (limits and sources)', () => {
+  it('reports truncation only when more than the limit exist, and names the cluster of a per-environment source', async () => {
+    h.rows = Array.from({ length: 500 }, (_, i) => ({ id: `a${i}` }))
+    expect((await (await list(new Request('http://x/api'))).json()).truncated).toBe(false)
+    h.rows = Array.from({ length: 501 }, (_, i) => ({ id: `a${i}` }))
+    h.env = [{ source: 'k8s_inventory', lastSeenAt: null, staleAfterMs: 300_000, environmentId: 'e1', environment: { name: 'lab' } }]
+    const body = await (await list(new Request('http://x/api'))).json()
+    expect(body.truncated).toBe(true)
+    expect(body.assets).toHaveLength(500)
+    expect(body.sources).toContainEqual(expect.objectContaining({ source: 'k8s_inventory', environmentId: 'e1', environmentName: 'lab' }))
+  })
+})
+
+describe('GET /assets/[id]', () => {
+  it('rejects non-admins, 404s unknown ids, and redirects merged ones', async () => {
+    h.admin = false
+    expect((await one(new Request('http://x'), ctx)).status).toBe(401)
+    h.admin = true
+    expect((await one(new Request('http://x'), ctx)).status).toBe(404)
+    h.asset = { ...base, mergedIntoId: 'a2' }
+    expect(await (await one(new Request('http://x'), ctx)).json()).toEqual({ mergedIntoId: 'a2' })
+  })
+  it('flags an overdue, orphaned run and scopes alerts to dco.* events for this asset', async () => {
+    const opened = new Date(Date.now() - 3 * 86_400_000)
+    h.asset = { ...base, powerWindows: [{ name: 'nightly', ownerRef: 'systemd:x@example', maxDurationMin: 240, graceMin: 30, heartbeatEveryMin: 5,
+      runs: [{ id: 'r1', openedAt: opened, expectedOffAt: null, lastHeartbeatAt: opened, status: 'open' }] }] }
+    const body = await (await one(new Request('http://x'), ctx)).json()
+    expect(body.windows[0]).toMatchObject({ runId: 'r1', overdue: true, orphaned: true })
+    expect(h.where).toEqual({ type: { startsWith: 'dco.' }, rawEvent: { path: ['assetId'], equals: 'a1' } })
+  })
+  it('ignores a stale stored status when the heartbeat is current, and reports windows, BMC and the cluster inventory source', async () => {
+    const now = new Date()
+    h.asset = { ...base, environmentId: 'e1', probe: { bmcRef: 'bmc/x' }, powerWindows: [{ name: 'n', ownerRef: 'o', maxDurationMin: 240, graceMin: 30, heartbeatEveryMin: 5, runs: [{ id: 'r1', openedAt: now, expectedOffAt: null, lastHeartbeatAt: now, status: 'orphaned' }] }] }
+    h.env = [{ source: 'k8s_inventory', lastSeenAt: now }]
+    const body = await (await one(new Request('http://x'), ctx)).json()
+    expect(body.windows[0]).toMatchObject({ overdue: false, orphaned: false })
+    expect(body).toMatchObject({ windowNames: ['n'], hasBmc: true })
+    expect(h.envQuery).toEqual({ environmentId: 'e1', source: 'k8s_inventory' })
+    expect(body.sources.some((s: any) => s.source === 'k8s_inventory')).toBe(true)
+  })
+  it('reports a fresh run as neither overdue nor orphaned', async () => {
+    const now = new Date()
+    h.asset = { ...base, powerWindows: [{ name: 'n', ownerRef: 'o', maxDurationMin: 240, graceMin: 30, heartbeatEveryMin: 5, runs: [{ id: 'r1', openedAt: now, expectedOffAt: null, lastHeartbeatAt: now, status: 'open' }] }] }
+    const body = await (await one(new Request('http://x'), ctx)).json()
+    expect(body.windows[0]).toMatchObject({ overdue: false, orphaned: false })
+  })
+})
+
+describe('PATCH /assets/[id]', () => {
+  it('rejects non-admins and bad bodies', async () => {
+    h.admin = false
+    expect((await patch({ known: true })).status).toBe(401)
+    h.admin = true
+    expect((await patch({ known: 'yes' })).status).toBe(400)
+    expect(h.patched).toBeNull()
+  })
+  it('sets only `known` and 404s a missing asset', async () => {
+    expect((await patch({ known: true })).status).toBe(200)
+    expect(h.patched.data).toEqual({ known: true })
+    h.updateCount = 0
+    expect((await patch({ known: true })).status).toBe(404)
+  })
+})
