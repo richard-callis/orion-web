@@ -93,3 +93,13 @@ curl -fsS --max-time 10 -H @"$CREDENTIALS_DIRECTORY/orion-window" -H 'Content-Ty
 Do not send `close` from `ExecStopPost`: it runs on every stop, including a reboot of the timer host or a failed
 run. Do not close the window if the host was not shut down: an interrupted run stays open and Orion reports it as
 orphaned (and overdue when it runs over).
+
+## Longhorn backup jobs (slice 2a)
+
+No new job or installer step: the existing "DCO k8s inventory sync" (every minute, per environment enabled under Sources → Kubernetes) mirrors the `longhorn` part of
+`dco_k8s_snapshot` into `BackupJob` (progress, rolling rate, ETA, state) and creates the `longhorn_backups` health row on the first successful read (until then it shows
+as not configured). Events: `dco.backup.stalled` (50: no progress for more than max(30 min, 3 × the observed time per 1 %), or 2 h before any progress was seen),
+`dco.backup.failed` (60), `dco.backup.window_overrun` (50). Rule: `dco_backup`.
+
+To link running backups to the NAS's window, set `linkBackups = true` on that `PowerWindow`: the open run's `detail.backups` then lists the running backups and the last ETA,
+and an ETA past the run's expected-off (or `maxDurationMin`) raises the overrun event. Every backup in the environment is assumed to target that NAS.

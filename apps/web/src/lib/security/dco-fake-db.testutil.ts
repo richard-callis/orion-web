@@ -4,7 +4,7 @@ type Row = Record<string, any>
 let seq = 0
 
 export function fakeDb() {
-  const t: Record<string, Row[]> = { asset: [], assetAddress: [], securityEvent: [], securityConfig: [], workloadAddress: [], powerWindow: [], powerWindowRun: [], assetStateChange: [] }
+  const t: Record<string, Row[]> = { asset: [], assetAddress: [], securityEvent: [], securityConfig: [], workloadAddress: [], powerWindow: [], powerWindowRun: [], assetStateChange: [], backupJob: [] }
   const match = (name: string, row: Row, where: Row = {}): boolean => Object.entries(where).every(([k, c]) => {
     if (k === 'OR') return (c as Row[]).some(w => match(name, row, w))
     if (k === 'NOT') return !match(name, row, c)
@@ -46,7 +46,7 @@ export function fakeDb() {
   })
   const prisma = {
     asset: model('asset', () => ({ known: false, expectedPower: 'unknown', state: 'unknown', stateSince: null, muteUntil: null, powerState: null, environmentId: null, primaryIp: null })), assetAddress: model('assetAddress'), securityEvent: model('securityEvent'), securityConfig: model('securityConfig'), workloadAddress: model('workloadAddress'),
-    powerWindow: model('powerWindow'), powerWindowRun: model('powerWindowRun'), assetStateChange: model('assetStateChange'),
+    powerWindow: model('powerWindow'), powerWindowRun: model('powerWindowRun'), assetStateChange: model('assetStateChange'), backupJob: model('backupJob'),
   }
   return { prisma, t }
 }
