@@ -40,6 +40,32 @@ describe('seed', () => {
   })
 })
 
+describe('seed: transaction client', () => {
+  it('runs its reads and writes on the transaction client, not the global one', async () => {
+    const reads: string[] = []
+    for (const m of ['securityConfig', 'systemSetting']) for (const f of ['findFirst', 'findUnique', 'updateMany', 'create', 'upsert']) {
+      const orig = h.db.prisma[m][f]
+      if (orig) h.db.prisma[m][f] = (...a: unknown[]) => { reads.push(`${m}.${f}`); return orig(...a) }
+    }
+    await r.seedSettings()
+    expect(h.db.txUses).toEqual(expect.arrayContaining(['securityConfig', 'systemSetting']))
+    // Every model access during the seed went through the proxy: one per query.
+    expect(h.db.txUses.filter((u: string) => u === 'securityConfig' || u === 'systemSetting')).toHaveLength(reads.length)
+  })
+})
+
+describe('database errors', () => {
+  it('a reader falls back to the default; list and change reject without writing or auditing', async () => {
+    h.db.prisma.securityConfig.findFirst = async () => { throw new Error('db down') }
+    expect(await r.getSetting('dco.f.pvc.warnPct', { cached: false })).toBe(85)
+    await expect(r.listSettings()).rejects.toThrow('db down')
+    await expect(r.changeSetting('dco.f.pvc.warnPct', 70, admin)).rejects.toThrow('db down')
+    await expect(r.resetSetting('dco.f.pvc.warnPct', admin)).rejects.toThrow('db down')
+    expect(h.db.t.securityConfig).toHaveLength(0)
+    expect(h.audit).not.toHaveBeenCalled()
+  })
+})
+
 describe('seed: existing rows', () => {
   it('leaves a corrupt or null row alone instead of overwriting it', async () => {
     h.db.t.securityConfig.push({ key: 'dco.f.pvc.warnPct', environmentId: null, value: 'not json' })

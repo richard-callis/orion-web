@@ -4,6 +4,7 @@
  * Every read validates and falls back to the seeded default; every write is validated, audited and bumps a Redis revision.
  */
 import { isDeepStrictEqual } from 'node:util'
+import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { logAudit } from '@/lib/audit'
 import { getRedisClient } from '@/lib/rate-limit-redis'
@@ -55,25 +56,25 @@ export function describeSetting(d: SettingDef): string {
   }
 }
 
+type Db = Prisma.TransactionClient | typeof prisma
 /** The stored row, if any. `raw` is undefined for a missing row or one whose SecurityConfig text is not JSON. */
-async function readRow(d: SettingDef): Promise<{ exists: boolean; raw: unknown }> {
+async function readRow(d: SettingDef, db: Db = prisma): Promise<{ exists: boolean; raw: unknown }> {
   if (d.store === 'security') {
-    const row = await prisma.securityConfig.findFirst({ where: { environmentId: null, key: d.key }, orderBy: { updatedAt: 'desc' }, select: { value: true } })
+    const row = await db.securityConfig.findFirst({ where: { environmentId: null, key: d.key }, orderBy: { updatedAt: 'desc' }, select: { value: true } })
     if (!row) return { exists: false, raw: undefined }
     try { return { exists: true, raw: JSON.parse(row.value) } } catch { return { exists: true, raw: undefined } }
   }
-  const row = await prisma.systemSetting.findUnique({ where: { key: d.key } })
+  const row = await db.systemSetting.findUnique({ where: { key: d.key } })
   return { exists: !!row, raw: row?.value }
 }
 /** The stored row (raw and decoded), whether it exists, and whether it validates. */
 async function readState(d: SettingDef) {
-  let exists = false, raw: unknown
-  try { ({ exists, raw } = await readRow(d)) } catch { /* unreadable: treated as invalid */ }
+  const { exists, raw } = await readRow(d) // a read error propagates: only getSetting falls back to the default
   const stored = decode(d, raw)
   return { exists, raw, stored, valid: validSetting(d, stored) }
 }
-const writeRaw = (d: SettingDef, value: unknown) => d.store === 'security' ? setConfigJson(d.key, value)
-  : prisma.systemSetting.upsert({ where: { key: d.key }, update: { value: value as any }, create: { key: d.key, value: value as any } })
+const writeRaw = (d: SettingDef, value: unknown, db: Db = prisma) => d.store === 'security' ? setConfigJson(d.key, value, db)
+  : db.systemSetting.upsert({ where: { key: d.key }, update: { value: value as Prisma.InputJsonValue }, create: { key: d.key, value: value as Prisma.InputJsonValue } })
 
 // ── Revision: a Redis counter bumped on every write; readers re-check it every few seconds ──────────
 // A missed bump (Redis down for the writer, or restarted without persistence) must not leave a reader stale forever,
@@ -103,8 +104,9 @@ export async function getSetting<T = unknown>(key: string, opts: { cached?: bool
     const hit = cache.get(key)
     if (hit && Date.now() - hit.at < CACHE_MAX_AGE_MS) return hit.value as T
   }
-  const { stored, valid } = await readState(d)
-  const value = valid ? stored : d.default
+  let s: { stored: unknown; valid: boolean }
+  try { s = await readState(d) } catch { s = { stored: undefined, valid: false } } // a reader never breaks on a database error
+  const value = s.valid ? s.stored : d.default
   if (opts.cached !== false) cache.set(key, { value, at: Date.now() })
   return value as T
 }
@@ -138,9 +140,9 @@ export async function seedSettings(): Promise<string[]> {
   await prisma.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('orion:settings-seed'))`
     for (const d of SETTINGS) {
-      const row = await readRow(d)
-      if (!row.exists) { await writeRaw(d, d.default); added.push(d.key) }
-      else if (typeof row.raw === 'string' && d.type === 'quietHours' && validSetting(d, decode(d, row.raw))) await writeRaw(d, decode(d, row.raw))
+      const row = await readRow(d, tx)
+      if (!row.exists) { await writeRaw(d, d.default, tx); added.push(d.key) }
+      else if (typeof row.raw === 'string' && d.type === 'quietHours' && validSetting(d, decode(d, row.raw))) await writeRaw(d, decode(d, row.raw), tx)
     }
   }, { timeout: 30_000 })
   return added

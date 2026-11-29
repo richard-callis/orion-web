@@ -18,11 +18,11 @@ export async function getConfigJson<T>(key: string): Promise<T | null> {
   try { return JSON.parse(row.value) as T } catch { return null }
 }
 
-export async function setConfigJson(key: string, value: unknown): Promise<void> {
+export async function setConfigJson(key: string, value: unknown, db: Pick<typeof prisma, 'securityConfig'> = prisma): Promise<void> {
   const data = JSON.stringify(value)
   // The generic Security settings page can leave several null-env rows per key: write them all, read the newest.
-  const { count } = await prisma.securityConfig.updateMany({ where: { environmentId: null, key }, data: { value: data } })
-  if (count === 0) await prisma.securityConfig.create({ data: { key, value: data } })
+  const { count } = await db.securityConfig.updateMany({ where: { environmentId: null, key }, data: { value: data } })
+  if (count === 0) await db.securityConfig.create({ data: { key, value: data } })
 }
 
 export const getVlans = async (): Promise<Vlan[]> => (await getConfigJson<Vlan[]>('dco.vlans')) ?? []

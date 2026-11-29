@@ -7,6 +7,7 @@ const TABLES: Record<string, string> = { FlowRollup: 'flowRollup', FlowBatchSeen
 export function fakeDb() {
   const t: Record<string, Row[]> = { asset: [], assetAddress: [], securityEvent: [], securityConfig: [], workloadAddress: [], powerWindow: [], powerWindowRun: [], assetStateChange: [], expectedContainer: [], backupJob: [], flowRollup: [], flowBatchSeen: [], systemSetting: [], sourceHealth: [], environmentSourceHealth: [] }
   const txOptions: unknown[] = []
+  const txUses: string[] = [] // properties read through the client a transaction callback receives
   const match = (name: string, row: Row, where: Row = {}): boolean => Object.entries(where).every(([k, c]) => {
     if (k === 'OR') return (c as Row[]).some(w => match(name, row, w))
     if (k === 'NOT') return !match(name, row, c)
@@ -61,7 +62,7 @@ export function fakeDb() {
     $transaction: async (fn: unknown, opts?: unknown) => { txOptions.push(opts)
       if (Array.isArray(fn)) return Promise.all(fn)
       const snap = Object.fromEntries(Object.entries(t).map(([k, rs]) => [k, rs.map(r => ({ ...r }))]))
-      try { return await (fn as (tx: unknown) => Promise<unknown>)(prisma) } catch (e) { Object.assign(t, snap); throw e } // a failed transaction rolls back
+      try { return await (fn as (tx: unknown) => Promise<unknown>)(new Proxy(prisma, { get: (o, p) => { txUses.push(String(p)); return o[p as string] } })) } catch (e) { Object.assign(t, snap); throw e } // a failed transaction rolls back
     }, $executeRaw: async () => 0,
     // Understands the flow purge predicates only: `"bucketSec" = N AND "bucketStart" < $1` and `"<col>" < $1`.
     $executeRawUnsafe: async (sql: string, cutoff: Date) => {
@@ -73,5 +74,5 @@ export function fakeDb() {
       return n - t[table].length
     },
   } as Record<string, any>
-  return { prisma, t, txOptions }
+  return { prisma, t, txOptions, txUses }
 }
