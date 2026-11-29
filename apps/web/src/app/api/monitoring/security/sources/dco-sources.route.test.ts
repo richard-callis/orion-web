@@ -80,4 +80,21 @@ describe('sources route: DCO catalog', () => {
     h.env = [row('falco', 'envA', 1000), row('falco', 'envB', 2000)]
     expect((await sources()).filter(s => s.source === 'falco')).toHaveLength(1)
   })
+
+  it('gateway_inbound rows stay per environment (one fresh, one stale), with names and their own status', async () => {
+    h.envs = [{ id: 'envA', name: 'prod' }, { id: 'envB', name: 'lab' }]
+    h.env = [row('gateway_inbound', 'envA', 1000, 180_000), row('gateway_inbound', 'envB', 10 * 60_000, 180_000)]
+    const gw = (await sources()).filter(s => s.source === 'gateway_inbound')
+    const by = Object.fromEntries(gw.map(s => [s.environmentId, s]))
+    expect(gw).toHaveLength(2)
+    expect(by.envA).toMatchObject({ status: 'healthy', environmentName: 'prod' })
+    expect(by.envB).toMatchObject({ status: 'down', environmentName: 'lab' })
+  })
+
+  it('returns the catalog label for integration sources and null for others', async () => {
+    h.global = [row('vault_reach', null, 1000), row('mystery_src', null, 1000)]
+    const out = await sources()
+    expect(out.find(s => s.source === 'vault_reach')).toMatchObject({ label: 'Vault reachable' })
+    expect(out.find(s => s.source === 'mystery_src')).toMatchObject({ label: null })
+  })
 })

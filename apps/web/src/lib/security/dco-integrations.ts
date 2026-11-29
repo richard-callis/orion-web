@@ -145,7 +145,7 @@ export function outageMessage(failure: FailureClass, code: string, url: string, 
 /** Fixed phrases for the Environments header (never the error text, URL or code): what failed, by target kind (diagnose's `targetKind`). */
 const TARGET_PHRASE: Record<string, string> = { gateway: 'the gateway', vault: 'Vault', dispatcher: 'the dispatcher', 'git server': 'the Git server' }
 const FAILURE_PHRASE: Record<FailureClass, string> = {
-  dns: 'name does not resolve', tcp_timeout: 'connection timed out', tcp_refused: 'connection refused', tcp_unreachable: 'no route to host', tls: 'TLS check failed',
+  dns: 'name does not resolve', tcp_timeout: 'connection timed out', tcp_refused: 'connection refused', tcp_unreachable: 'host unreachable or connection reset', tls: 'TLS check failed',
   auth: 'credentials rejected', http_4xx: 'request rejected', http_5xx: 'target failing', response_timeout: 'timeout', other: 'unclassified failure',
 }
 
@@ -160,13 +160,22 @@ export function outageReason(failureClass: unknown, targetKind: unknown): string
 export async function gatewayOutageReasons(environmentIds: string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>()
   if (environmentIds.length === 0) return out
-  const events = await prisma.securityEvent.findMany({
-    where: { type: 'dco.integration.down', source: 'gateway_inbound', environmentId: { in: environmentIds } },
-    select: { environmentId: true, rawEvent: true }, orderBy: { lastSeen: 'desc' }, take: 5 * environmentIds.length,
-  })
+  let events
+  try {
+    events = await prisma.securityEvent.findMany({
+      where: { type: 'dco.integration.down', source: 'gateway_inbound', environmentId: { in: environmentIds } },
+      select: { environmentId: true, rawEvent: true }, orderBy: { lastSeen: 'desc' }, take: 5 * environmentIds.length,
+    })
+  } catch (e) {
+    console.error('[dco-integrations] outage reasons:', e instanceof Error ? e.name : 'error')
+    return out
+  }
+  const seen = new Set<string>()
   for (const ev of events) {
+    if (!ev.environmentId || seen.has(ev.environmentId)) continue
+    seen.add(ev.environmentId) // only the newest event counts; an older open one is an orphan
     const raw = ev.rawEvent as Record<string, unknown> | null
-    if (!ev.environmentId || out.has(ev.environmentId) || !raw || raw.recoveredAt) continue
+    if (!raw || raw.recoveredAt) continue
     const reason = outageReason(raw.failureClass, raw.targetKind)
     if (reason) out.set(ev.environmentId, reason)
   }

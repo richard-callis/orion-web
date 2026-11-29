@@ -102,7 +102,7 @@ describe('outageMessage (the Infrastructure page)', () => {
 
 describe('outageReason', () => {
   it.each<[FailureClass, string]>([
-    ['dns', 'name does not resolve'], ['tcp_timeout', 'connection timed out'], ['tcp_refused', 'connection refused'], ['tcp_unreachable', 'no route to host'], ['tls', 'TLS check failed'],
+    ['dns', 'name does not resolve'], ['tcp_timeout', 'connection timed out'], ['tcp_refused', 'connection refused'], ['tcp_unreachable', 'host unreachable or connection reset'], ['tls', 'TLS check failed'],
     ['auth', 'credentials rejected'], ['http_4xx', 'request rejected'], ['http_5xx', 'target failing'], ['response_timeout', 'timeout'], ['other', 'unclassified failure'],
   ])('%s has a fixed phrase', (f, phrase) => { expect(outageReason(f, 'gateway')).toBe(`Orion can't reach the gateway (${phrase})`) })
 
@@ -116,17 +116,36 @@ describe('outageReason', () => {
 
   it('withOutageReasons reads the open gateway outage of error environments only', async () => {
     const findMany = vi.fn(async () => [
-      { environmentId: 'e1', rawEvent: { failureClass: 'tcp_timeout', targetKind: 'gateway', recoveredAt: '2026-01-01T00:00:00Z' } },
       { environmentId: 'e1', rawEvent: { failureClass: 'tls', targetKind: 'gateway' } },
+      { environmentId: 'e1', rawEvent: { failureClass: 'tcp_timeout', targetKind: 'gateway', recoveredAt: '2026-01-01T00:00:00Z' } },
       { environmentId: 'e2', rawEvent: { failureClass: 'weird', targetKind: 'gateway' } },
     ])
     Object.assign(prisma, { securityEvent: { findMany } })
     const out = await withOutageReasons([{ id: 'e1', status: 'error' }, { id: 'e2', status: 'error' }, { id: 'e3', status: 'connected' }, { id: 'e4', status: 'error' }])
     expect(out.map(e => e.outageReason)).toEqual(["Orion can't reach the gateway (TLS check failed)", null, null, null])
     expect(findMany).toHaveBeenCalledOnce()
-    expect(findMany.mock.calls[0][0].where.environmentId).toEqual({ in: ['e1', 'e2', 'e4'] })
+    expect((findMany.mock.calls[0] as any[])[0].where).toEqual({ type: 'dco.integration.down', source: 'gateway_inbound', environmentId: { in: ['e1', 'e2', 'e4'] } })
     findMany.mockClear()
     await withOutageReasons([{ id: 'e3', status: 'connected' }])
     expect(findMany).not.toHaveBeenCalled()
+  })
+
+  it('an open event older than a newer recovered one is an orphan and gives no reason', async () => {
+    const findMany = vi.fn(async () => [
+      { environmentId: 'e1', rawEvent: { failureClass: 'tcp_timeout', targetKind: 'gateway', recoveredAt: '2026-01-01T00:00:00Z' } },
+      { environmentId: 'e1', rawEvent: { failureClass: 'tls', targetKind: 'gateway' } },
+    ])
+    Object.assign(prisma, { securityEvent: { findMany } })
+    const out = await withOutageReasons([{ id: 'e1', status: 'error' }])
+    expect(out[0].outageReason).toBeNull()
+  })
+
+  it('a failing lookup leaves every outageReason null instead of throwing', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    Object.assign(prisma, { securityEvent: { findMany: vi.fn(async () => { throw new Error('db down at 10.0.0.9') }) } })
+    const out = await withOutageReasons([{ id: 'e1', status: 'error' }, { id: 'e2', status: 'error' }])
+    expect(out.map(e => e.outageReason)).toEqual([null, null])
+    expect(err).toHaveBeenCalledWith('[dco-integrations] outage reasons:', 'Error')
+    err.mockRestore()
   })
 })

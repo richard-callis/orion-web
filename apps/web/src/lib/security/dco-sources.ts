@@ -29,6 +29,13 @@ export const DCO_ENV_SOURCES: Readonly<Record<string, number>> = {
   hubble: 5 * 60_000,
 }
 
+/**
+ * Per-environment sources whose rows are reported per (environment, source) by the sources route:
+ * the catalog ones plus ORION's own per-environment integration checks (written for every
+ * environment with a gateway / ESO, so they are not in the catalog and never "not configured").
+ */
+export const PER_ENV_REPORTED: ReadonlySet<string> = new Set([...Object.keys(DCO_ENV_SOURCES), 'gateway_inbound', 'eso_sync'])
+
 export interface NotConfiguredSource {
   source: string
   environmentId: string | null

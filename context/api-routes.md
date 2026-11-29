@@ -112,7 +112,7 @@ lib/k8s.ts internal state:
 
 | Method | Route | DB Ops | External | Returns |
 |--------|-------|--------|----------|---------|
-| GET | `/environments` | `environment.findMany()` | — | Environment[] |
+| GET | `/environments` | `environment.findMany()`, + `securityEvent.findMany()` (open `dco.integration.down` gateway events of error envs) | — | Environment[] with `outageReason` |
 | POST | `/environments` | `environment.create()` | — | Environment (201) |
 | GET/PUT/DELETE | `/environments/[id]` | standard CRUD | — | Environment |
 | POST | `/environments/[id]/join-token` | `environmentJoinToken.create()` | — | Token |

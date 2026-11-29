@@ -173,7 +173,7 @@ export default function SourceHealthPanel() {
               >
                 <div className="flex items-center gap-3 mb-2">
                   <Icon size={16} className={notConfigured ? `${statusColor} opacity-60` : statusColor} />
-                  <span className="text-sm font-medium text-text-primary" title={label !== source.source ? source.source : undefined}>{label}</span>
+                  <span className="text-sm font-medium text-text-primary">{label}</span>
                   {source.alertCount24h > 0 && (
                     <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-status-warning/15 text-status-warning">
                       {source.alertCount24h} alerts/24h

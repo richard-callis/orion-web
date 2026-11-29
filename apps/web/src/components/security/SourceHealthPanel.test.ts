@@ -59,16 +59,16 @@ describe('SourceHealthPanel', () => {
     expect(render()).not.toContain('healthy')
   })
 
-  it('shows the catalog label for integration sources, keeps the raw key as a tooltip, and falls back to the key', () => {
+  it('shows the catalog label for integration sources and falls back to the key', () => {
     h.swr.data = { sources: [
       src({ source: 'gateway_inbound', label: 'Gateway reachable', status: 'healthy', lastSeenAt: new Date().toISOString() }),
       src({ source: 'eso_sync', label: 'Secret sync (ESO)', status: 'healthy', lastSeenAt: new Date().toISOString() }),
       src({ source: 'mystery_src', status: 'healthy', lastSeenAt: new Date().toISOString() }),
     ] }
     const html = render()
-    expect(html).toContain('title="gateway_inbound">Gateway reachable<')
-    expect(html).toContain('title="eso_sync">Secret sync (ESO)<')
+    expect(html).toContain('>Gateway reachable<')
+    expect(html).toContain('>Secret sync (ESO)<')
     expect(html).toMatch(/>mystery_src</)
-    expect(html).not.toContain('title="mystery_src"')
+    expect(html).not.toContain('title="')
   })
 })
