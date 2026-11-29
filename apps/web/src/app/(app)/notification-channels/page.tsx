@@ -1,6 +1,6 @@
 'use client'
 import { useState, useEffect } from 'react'
-import { Bell, Plus, Trash2, Send, X } from 'lucide-react'
+import { Bell, Plus, Trash2, Send, X, Lock } from 'lucide-react'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
 
 type Channel = {
@@ -9,6 +9,8 @@ type Channel = {
   type: string
   webhookUrl: string
   events: string
+  minSeverity: number | null
+  inVault: boolean
   agentFilter: string | null
   enabled: boolean
   createdAt: string
@@ -19,6 +21,14 @@ const EVENT_OPTIONS = [
   { value: 'task_failed',          label: 'Task Failed' },
   { value: 'budget_exceeded',      label: 'Budget Exceeded' },
   { value: 'plan_approval_needed', label: 'Plan Approval Needed' },
+  { value: 'security_alert',       label: 'Security / DCO alerts' },
+]
+
+const SEVERITY_OPTIONS = [
+  { value: 0,  label: 'All alerts' },
+  { value: 40, label: 'Medium and above (40+)' },
+  { value: 70, label: 'High and above (70+)' },
+  { value: 90, label: 'Critical only (90+)' },
 ]
 
 const TYPE_LABELS: Record<string, string> = {
@@ -46,7 +56,9 @@ export default function NotificationChannelsPage() {
   const [type, setType] = useState('slack')
   const [webhookUrl, setWebhookUrl] = useState('')
   const [selectedEvents, setSelectedEvents] = useState<string[]>(['task_completed', 'task_failed'])
+  const [minSeverity, setMinSeverity] = useState(40)
   const [saving, setSaving] = useState(false)
+  const [formError, setFormError] = useState('')
 
   async function load() {
     const res = await fetch('/api/notification-channels')
@@ -60,7 +72,8 @@ export default function NotificationChannelsPage() {
     e.preventDefault()
     if (!name.trim() || !webhookUrl.trim()) return
     setSaving(true)
-    await fetch('/api/notification-channels', {
+    setFormError('')
+    const res = await fetch('/api/notification-channels', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -68,8 +81,15 @@ export default function NotificationChannelsPage() {
         type,
         webhookUrl: webhookUrl.trim(),
         events: JSON.stringify(selectedEvents),
+        ...(selectedEvents.includes('security_alert') ? { minSeverity } : {}),
       }),
     })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({})) as { error?: string }
+      setFormError(err.error ?? `Failed to create channel (${res.status})`)
+      setSaving(false)
+      return
+    }
     setName('')
     setWebhookUrl('')
     setSelectedEvents(['task_completed', 'task_failed'])
@@ -82,6 +102,19 @@ export default function NotificationChannelsPage() {
   async function handleDelete(id: string) {
     if (!(await confirmDialog({ title: 'Delete channel?', message: 'Delete this notification channel?', confirmLabel: 'Delete' }))) return
     await fetch(`/api/notification-channels/${id}`, { method: 'DELETE' })
+    await load()
+  }
+
+  async function handleMoveToVault(id: string) {
+    const res = await fetch(`/api/notification-channels/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ moveToVault: true }),
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({})) as { error?: string }
+      setTestError(s => ({ ...s, [id]: err.error ?? 'Could not move the URL to Vault' }))
+    }
     await load()
   }
 
@@ -118,7 +151,7 @@ export default function NotificationChannelsPage() {
           <Bell size={20} className="text-accent" />
           <div>
             <h1 className="text-lg font-semibold text-text-primary">Notification Channels</h1>
-            <p className="text-sm text-text-muted">Send Slack, Discord, or webhook alerts on task events.</p>
+            <p className="text-sm text-text-muted">Send Slack, Discord, or webhook alerts on task events, and send security / DCO alerts to Discord. Webhook URLs are kept in Vault.</p>
           </div>
         </div>
         <button
@@ -163,7 +196,7 @@ export default function NotificationChannelsPage() {
             <input
               value={webhookUrl}
               onChange={e => setWebhookUrl(e.target.value)}
-              placeholder="https://hooks.slack.com/..."
+              placeholder={type === 'discord' ? 'https://discord.com/api/webhooks/...' : 'https://hooks.slack.com/...'}
               required
               type="url"
               className="w-full px-3 py-1.5 text-sm rounded-sm border border-border-subtle bg-bg-base text-text-primary focus:outline-hidden focus:ring-1 focus:ring-accent"
@@ -185,6 +218,20 @@ export default function NotificationChannelsPage() {
               ))}
             </div>
           </div>
+          {selectedEvents.includes('security_alert') && (
+            <div>
+              <label className="block text-xs text-text-muted mb-1">Minimum alert severity (Discord)</label>
+              <select
+                value={minSeverity}
+                onChange={e => setMinSeverity(Number(e.target.value))}
+                className="px-3 py-1.5 text-sm rounded-sm border border-border-subtle bg-bg-base text-text-primary focus:outline-hidden focus:ring-1 focus:ring-accent"
+              >
+                {SEVERITY_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+              <p className="text-xs text-text-muted mt-1">Alerts of severity 90+ are also sent during quiet hours.</p>
+            </div>
+          )}
+          {formError && <p className="text-xs text-red-400">{formError}</p>}
           <div className="flex justify-end">
             <button
               type="submit"
@@ -234,9 +281,18 @@ export default function NotificationChannelsPage() {
                       <div className="flex flex-wrap gap-1">
                         {evts.map(e => (
                           <span key={e} className="px-1.5 py-0.5 rounded-sm text-xs bg-bg-raised border border-border-subtle text-text-secondary">
-                            {e.replace(/_/g, ' ')}
+                            {e.replace(/_/g, ' ')}{e === 'security_alert' && ch.minSeverity ? ` ≥${ch.minSeverity}` : ''}
                           </span>
                         ))}
+                        {!ch.inVault && (
+                          <button
+                            onClick={() => handleMoveToVault(ch.id)}
+                            title="The webhook URL is stored in the database. Move it to Vault."
+                            className="flex items-center gap-1 px-1.5 py-0.5 rounded-sm text-xs border border-yellow-500/40 text-yellow-300 hover:bg-bg-raised"
+                          >
+                            <Lock size={10} /> Move URL to Vault
+                          </button>
+                        )}
                       </div>
                     </td>
                     <td className="px-3 py-2">
