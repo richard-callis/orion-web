@@ -64,6 +64,7 @@ check_auth() {
     # The legacy login lives at the volume root (orion-claude mounts it as /root/.claude)
     mkdir -p "$HOME/.claude"
     cp "$CREDS_DIR/.credentials.json" "$HOME/.claude/.credentials.json"
+    cp "$CREDS_DIR/.credentials.json" "$HOME/.claude/.credentials.json.orig"
   fi
   OUT_FILE="$(mktemp)"; ERR_FILE="$(mktemp)"
   RC=0
@@ -75,8 +76,11 @@ check_auth() {
   if [ "$RC" -eq 0 ] && ! grep -q '"is_error": *true' "$OUT_FILE"; then
     echo "[claude-refresh] Auth check OK (source=$SOURCE)"
     write_status true "$SOURCE" ""
-    # Copy refreshed credentials back to shared volume
-    if [ "$SOURCE" = credentials-file ] && [ -f "$HOME/.claude/.credentials.json" ]; then
+    # Copy refreshed credentials back to the shared volume, only if the CLI changed the file and
+    # the volume copy is still the one we read (orion-claude may have rotated it meanwhile)
+    if [ "$SOURCE" = credentials-file ] && [ -f "$HOME/.claude/.credentials.json.orig" ] \
+      && ! cmp -s "$HOME/.claude/.credentials.json" "$HOME/.claude/.credentials.json.orig" \
+      && cmp -s "$CREDS_DIR/.credentials.json" "$HOME/.claude/.credentials.json.orig"; then
       cp "$HOME/.claude/.credentials.json" "$CREDS_DIR/.credentials.json.tmp" \
         && mv "$CREDS_DIR/.credentials.json.tmp" "$CREDS_DIR/.credentials.json"
       echo "[claude-refresh] Credentials written to $CREDS_DIR/.credentials.json"
@@ -92,7 +96,7 @@ check_auth() {
     echo "[claude-refresh] ERROR: Claude auth check failed (source=$SOURCE): $MSG"
     write_status false "$SOURCE" "$MSG"
   fi
-  rm -f "$OUT_FILE" "$ERR_FILE"
+  rm -f "$OUT_FILE" "$ERR_FILE" "$HOME/.claude/.credentials.json.orig"
   TOKEN=""
 }
 

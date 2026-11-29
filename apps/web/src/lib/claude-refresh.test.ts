@@ -10,21 +10,24 @@ const SCRIPT = path.resolve(__dirname, '../../../../deploy/claude-refresh/refres
 const TOKEN = 'sk-ant-oat01-refresh-test-0000000000'
 
 let dir: string
-beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-refresh-')); fs.mkdirSync(path.join(dir, 'bin')) })
+beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-refresh-')); fs.mkdirSync(path.join(dir, 'bin')); fs.mkdirSync(path.join(dir, 'creds')); fs.mkdirSync(path.join(dir, 'home')) })
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }))
+
+/** Keep refresh.sh off the machine's real /claude-creds and $HOME. */
+const hermetic = () => ({ CLAUDE_CREDS_DIR: path.join(dir, 'creds'), HOME: path.join(dir, 'home') })
 
 function run(claudeStub: string) {
   fs.writeFileSync(path.join(dir, 'bin', 'claude'), `#!/bin/sh\n${claudeStub}\n`, { mode: 0o755 })
   const statusFile = path.join(dir, 'token-status.json')
   const r = spawnSync('sh', [SCRIPT], {
-    env: { PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, CLAUDE_REFRESH_ONCE: '1', CLAUDE_TOKEN_STATUS_FILE: statusFile, ANTHROPIC_API_KEY: 'k' },
+    env: { PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, CLAUDE_REFRESH_ONCE: '1', CLAUDE_TOKEN_STATUS_FILE: statusFile, ANTHROPIC_API_KEY: 'k', ...hermetic() },
     encoding: 'utf8',
   })
   const status = fs.existsSync(statusFile) ? JSON.parse(fs.readFileSync(statusFile, 'utf8')) : null
   return { out: r.stdout + r.stderr, code: r.status, status }
 }
 
-describe('claude-refresh auth check', () => {
+describe('claude-refresh auth check', { timeout: 30_000 }, () => {
   it('logs the error and records ok:false when claude fails (token redacted)', () => {
     const r = run(`echo "Invalid bearer ${TOKEN} — please run /login" >&2; exit 1`)
     expect(r.code).toBe(0)
@@ -56,7 +59,7 @@ describe('claude-refresh auth check', () => {
     fs.writeFileSync(path.join(dir, 'bin', 'claude'), `#!/bin/sh\necho "$CLAUDE_CODE_OAUTH_TOKEN" > "${path.join(dir, 'seen')}"; echo "denied" >&2; exit 1\n`, { mode: 0o755 })
     const statusFile = path.join(dir, 'token-status.json')
     const child = spawn('sh', [SCRIPT], { env: {
-      PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, CLAUDE_REFRESH_ONCE: '1', CLAUDE_TOKEN_STATUS_FILE: statusFile,
+      PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, CLAUDE_REFRESH_ONCE: '1', CLAUDE_TOKEN_STATUS_FILE: statusFile, ...hermetic(),
       ORION_URL: `http://127.0.0.1:${(srv.address() as { port: number }).port}`, ORION_MCP_TOKEN: 'mcp-secret',
     } })
     let out = ''
@@ -83,7 +86,7 @@ describe('claude-refresh auth check', () => {
     const statusFile = path.join(dir, 'token-status.json')
     const child = spawn('sh', [SCRIPT], { env: {
       PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, CLAUDE_REFRESH_ONCE: '1', CLAUDE_TOKEN_STATUS_FILE: statusFile,
-      CLAUDE_REFRESH_VAULT_TRIES: '2', CLAUDE_REFRESH_VAULT_DELAY: '0', ORION_URL: url, ORION_MCP_TOKEN: 'mcp-secret', ...extraEnv,
+      ...hermetic(), CLAUDE_REFRESH_VAULT_TRIES: '2', CLAUDE_REFRESH_VAULT_DELAY: '0', ORION_URL: url, ORION_MCP_TOKEN: 'mcp-secret', ...extraEnv,
     } })
     let out = ''
     child.stdout.on('data', d => { out += d }); child.stderr.on('data', d => { out += d })
@@ -108,24 +111,48 @@ describe('claude-refresh auth check', () => {
     expect(r.status.error).toContain('HTTP 401')
   })
 
+  it('does not fall back to the credentials file when Orion answers 503 (Vault sealed)', async () => {
+    const r = await runWithOrion((_q, res) => { res.statusCode = 503; res.end('{}') })
+    expect(r.status).toMatchObject({ ok: false, source: 'orion-unreachable' })
+    expect(r.status.error).toContain('HTTP 503')
+    expect(fs.existsSync(path.join(dir, 'ran'))).toBe(false)
+  })
+
   it('falls back to the credentials file when Vault has no token (404)', async () => {
     const r = await runWithOrion((_q, res) => { res.statusCode = 404; res.end('{}') })
     expect(r.status).toMatchObject({ ok: false, source: 'credentials-file' })
   })
 
-  it('copies the legacy credentials from the volume root into $HOME/.claude on every check', async () => {
+  /** Runs the credentials-file path once; the claude stub is the given shell snippet. */
+  function runLegacy(stubBody: string) {
     const creds = path.join(dir, 'creds'); const home = path.join(dir, 'home')
-    fs.mkdirSync(creds); fs.mkdirSync(home)
     fs.writeFileSync(path.join(creds, '.credentials.json'), '{"legacy":true}')
-    fs.writeFileSync(path.join(dir, 'bin', 'claude'), `#!/bin/sh\ncp "$HOME/.claude/.credentials.json" "${path.join(dir, 'seen-creds')}"; echo '{"is_error":false,"result":"OK"}'\n`, { mode: 0o755 })
+    fs.writeFileSync(path.join(dir, 'bin', 'claude'), `#!/bin/sh\n${stubBody}\necho '{"is_error":false,"result":"OK"}'\n`, { mode: 0o755 })
     const statusFile = path.join(dir, 'token-status.json')
     const r = spawnSync('sh', [SCRIPT], { encoding: 'utf8', env: {
-      PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, CLAUDE_REFRESH_ONCE: '1', CLAUDE_TOKEN_STATUS_FILE: statusFile,
-      CLAUDE_CREDS_DIR: creds, HOME: home,
+      PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, CLAUDE_REFRESH_ONCE: '1', CLAUDE_TOKEN_STATUS_FILE: statusFile, ...hermetic(),
     } })
+    return { r, creds, home, statusFile }
+  }
+
+  it('copies the legacy credentials in, and writes back what the CLI changed', () => {
+    const { r, creds, home, statusFile } = runLegacy(`cp "$HOME/.claude/.credentials.json" "${path.join(dir, 'seen-creds')}"; echo '{"legacy":2}' > "$HOME/.claude/.credentials.json"`)
     expect(fs.readFileSync(path.join(dir, 'seen-creds'), 'utf8')).toBe('{"legacy":true}')
     expect(JSON.parse(fs.readFileSync(statusFile, 'utf8'))).toMatchObject({ ok: true, source: 'credentials-file' })
     expect(r.stdout).toContain(`Credentials written to ${creds}/.credentials.json`)
-    expect(fs.existsSync(path.join(creds, '.credentials.json'))).toBe(true)
+    expect(fs.readFileSync(path.join(creds, '.credentials.json'), 'utf8').trim()).toBe('{"legacy":2}')
+    expect(fs.existsSync(path.join(home, '.claude', '.credentials.json.orig'))).toBe(false)
+  })
+
+  it('does not write the credentials back when the CLI left them unchanged', () => {
+    const { r, creds } = runLegacy(':')
+    expect(r.stdout).not.toContain('Credentials written')
+    expect(fs.readFileSync(path.join(creds, '.credentials.json'), 'utf8')).toBe('{"legacy":true}')
+  })
+
+  it('does not overwrite a volume file that changed while the CLI ran', () => {
+    const { r, creds } = runLegacy(`echo '{"legacy":2}' > "$HOME/.claude/.credentials.json"; echo '{"rotated":true}' > "${path.join(dir, 'creds', '.credentials.json')}"`)
+    expect(r.stdout).not.toContain('Credentials written')
+    expect(fs.readFileSync(path.join(creds, '.credentials.json'), 'utf8').trim()).toBe('{"rotated":true}')
   })
 })
