@@ -1,6 +1,6 @@
 /**
  * GET /api/monitoring/security/assets: Inventory list (docs/design/dco-visibility.md §8).
- * Filters: kind, state, network (VLAN), unknown=1 (known=false only), q (IP / MAC / hostname, live or past).
+ * Filters: kind, state, network (VLAN), unknown=1 (known=false only), q (IP / MAC in colon, dash, dotted or bare form / hostname, live or past).
  * Also returns the health of the inventory sources so the UI can show per-source staleness.
  */
 import { NextResponse } from 'next/server'
@@ -21,12 +21,11 @@ const INVENTORY_SOURCES = ['unifi', 'k8s_inventory']
  * keeps the case/dash-only normalisation.
  */
 function macSearchTerm(q: string): string {
-  const t = q.trim()
-  if (/^[0-9a-f:.-]+$/i.test(t)) {
-    const hex = t.replace(/[^0-9a-f]/gi, '').toLowerCase()
+  if (/^[0-9a-f:.-]+$/i.test(q)) {
+    const hex = q.replace(/[^0-9a-f]/gi, '').toLowerCase()
     if (hex.length === 12) return hex.match(/../g)!.join(':')
   }
-  return normMac(t)
+  return normMac(q)
 }
 
 export async function GET(request: Request) {

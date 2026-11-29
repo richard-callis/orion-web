@@ -3,8 +3,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-const h = vi.hoisted(() => ({ swr: {} as any }))
+const h = vi.hoisted(() => ({ swr: {} as any, dq: '' }))
 vi.mock('swr', () => ({ default: () => h.swr }))
+vi.mock('@/hooks/useDebounced', () => ({ useDebounced: () => h.dq }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn() }) }))
 
 import { InventoryTab } from './tabs/InventoryTab'
@@ -18,7 +19,7 @@ const asset = (over: Record<string, unknown> = {}) => ({
   vlan: 'lab', known: false, expectedPower: 'scheduled', lastSeen: new Date().toISOString(), addresses: [], workloadAddresses: [], stateChanges: [], ...over,
 })
 
-beforeEach(() => { h.swr = { data: undefined, error: undefined, isLoading: false, mutate: vi.fn() } })
+beforeEach(() => { h.dq = ''; h.swr = { data: undefined, error: undefined, isLoading: false, mutate: vi.fn() } })
 
 describe('InventoryTab', () => {
   it('shows skeleton rows while loading', () => {
@@ -32,11 +33,26 @@ describe('InventoryTab', () => {
     expect(html).toContain('/security?tab=sources#dco-sources')
     expect(html).toContain('/admin/environments')
   })
-  it('says the first sync is pending, naming the source, when a source is configured but no assets exist yet', () => {
-    h.swr.data = { assets: [], networks: [], sources: [{ source: 'unifi', status: 'healthy', lastSeenAt: null }, { source: 'unifi', status: 'healthy', lastSeenAt: null }] }
+  it('says the first sync is pending, naming each source, when sources are configured but no assets exist yet', () => {
+    const now = new Date().toISOString()
+    h.swr.data = { assets: [], networks: [], sources: [{ source: 'unifi', status: 'healthy', lastSeenAt: now },
+      { source: 'k8s_inventory', status: 'healthy', lastSeenAt: now, environmentId: 'e1', environmentName: 'lab' }] }
     const html = inv()
-    expect(html).toContain('Waiting for the first sync… (UniFi configured)')
+    expect(html).toContain('Waiting for the first sync… (UniFi, K8s inventory (lab) configured)')
+    expect(html).toContain('/security?tab=sources#dco-sources')
     expect(html).not.toContain('configure UniFi')
+  })
+  it('says the first sync has not succeeded when the only source is stale', () => {
+    h.swr.data = { assets: [], networks: [], sources: [{ source: 'unifi', status: 'stale', lastSeenAt: new Date(Date.now() - 600_000).toISOString() }] }
+    const html = inv()
+    expect(html).toContain('has not succeeded')
+    expect(html).not.toContain('Waiting for the first sync')
+    expect(html).toContain('#dco-sources')
+  })
+  it('shows the filter message over the first-sync message when a source is configured', () => {
+    h.swr.data = { assets: [], networks: [], sources: [{ source: 'unifi', status: 'healthy', lastSeenAt: new Date().toISOString() }] }
+    h.dq = '00:00:5e:00:53:01'
+    expect(inv()).toContain('No assets match the filters')
   })
   it('shows the error banner with retry and keeps last data', () => {
     h.swr.error = new Error('boom')
