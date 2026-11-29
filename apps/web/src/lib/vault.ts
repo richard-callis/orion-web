@@ -264,3 +264,36 @@ export async function updateVaultSecret(
   }
   throw new Error('Vault secret changed concurrently; update aborted after 3 attempts')
 }
+
+/**
+ * Permanently delete a KV v2 secret: every version and its metadata (a plain delete or a
+ * field removal leaves old versions readable in history). A missing secret is not an error.
+ */
+export async function deleteVaultSecretMetadata(kvPath: string): Promise<void> {
+  const token = await resolveVaultAdminToken()
+  const normalised = kvPath.replace(/^secret\/(data\/)?/, '')
+  const res = await vaultFetch(`${VAULT_ADDR}/v1/secret/metadata/${normalised}`, {
+    method: 'DELETE',
+    headers: { 'X-Vault-Token': token },
+  })
+  if (!res.ok && res.status !== 404) throw new Error(`Vault metadata delete responded ${res.status}`)
+}
+
+/** Destroy every KV v2 version of a secret except the current one (e.g. after rotating a credential). */
+export async function destroyOldVaultVersions(kvPath: string): Promise<void> {
+  const token = await resolveVaultAdminToken()
+  const normalised = kvPath.replace(/^secret\/(data\/)?/, '')
+  const meta = await vaultFetch(`${VAULT_ADDR}/v1/secret/metadata/${normalised}`, { headers: { 'X-Vault-Token': token } })
+  if (meta.status === 404) return
+  if (!meta.ok) throw new Error(`Vault metadata read responded ${meta.status}`)
+  const body = await meta.json() as { data?: { current_version?: number } }
+  const current = body.data?.current_version ?? 0
+  if (current <= 1) return
+  const versions = Array.from({ length: current - 1 }, (_, i) => i + 1)
+  const res = await vaultFetch(`${VAULT_ADDR}/v1/secret/destroy/${normalised}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Vault-Token': token },
+    body: JSON.stringify({ versions }),
+  })
+  if (!res.ok) throw new Error(`Vault destroy responded ${res.status}`)
+}

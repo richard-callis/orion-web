@@ -312,6 +312,7 @@ Auth TOTP/MFA (`/api/auth/totp/verify|disable|recovery`, `/api/auth/mfa/verify`,
 | Source | Producer | Auth | Secret |
 |--------|----------|------|--------|
 | `host_agent` | Vector (`deploy/host-agent/vector.toml`) | HMAC-SHA256, `X-Signature: sha256=<hex>` | `HOST_AGENT_WEBHOOK_SECRET` env var |
+| `dco` flows/heartbeats | Vector (`/api/monitoring/security/webhooks/dco`) | HMAC-SHA256 over the body envelope, `batch_id` replay dedup | `FLOW_WEBHOOK_SECRET` env var |
 | `falco` | Falcosidekick | Bearer token, `X-Orion-Falco-Signature` | `FALCO_WEBHOOK_SECRET` env var |
 | `gateway_audit` | Gateway dispatcher (`gateway-audit.ts`) | HMAC over body | `GATEWAY_AUDIT_SECRET` env var |
 | `crowdsec` / `wazuh` | External (not deployed) | HMAC per source | `SecurityConfig` DB row |

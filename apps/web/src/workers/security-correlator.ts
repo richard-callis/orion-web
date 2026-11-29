@@ -19,6 +19,7 @@ import { triggerRoomAgentReplies } from '@/lib/room-agents'
 import { extractFromEvents, computeLinkConfidence } from '@/lib/security/extract-observables'
 import {
   notifyIncidentLinked,
+  sendNotification,
   notifyStatusChanged,
   notifyMaliciousObservable,
   notifyWardenNote,
@@ -335,6 +336,18 @@ async function correlateEnvironment(
         return inc
       })
 
+      // Alert channels (ntfy / Slack / Discord): fire-and-forget so a slow webhook can't stall the loop.
+      // rootCauseSummary / attackerKey come from Falco/CrowdSec/Wazuh payloads, so sanitise them first.
+      const alertText = sanitizeContextNote('incident.rootCauseSummary', incident.rootCauseSummary ?? incident.attackerKey ?? 'New incident')
+      void sendNotification({
+        title: `Security incident (severity ${incident.severity})`,
+        body: alertText.slice(0, 1000),
+        severity: incident.severity,
+        priority: incident.severity >= 90 ? 5 : incident.severity >= 70 ? 4 : 3,
+        source: 'correlator',
+        link: `/security/incidents/${incident.id}`,
+      }).catch(() => {})
+
       // Notify Warden in the security room. The typed `incidentId` link
       // (added in 14_chatmessage_incident_link) lets the UI look up the
       // incident chat by foreign key — no need to embed the id in body text.
@@ -526,7 +539,7 @@ async function extractAndLinkObservables(
               payload: { incidentId: incident.id, confidence: bestMatch.suggestion.confidence },
             },
           })
-          await notifyIncidentLinked(incident.id, bestMatch.investigationId, bestMatch.suggestion.reason)
+          void notifyIncidentLinked(incident.id, bestMatch.investigationId, bestMatch.suggestion.reason, incident.severity).catch(() => {})
         }
       } else {
         // Suggestion: create timeline entry for analyst review
@@ -602,7 +615,7 @@ async function extractAndLinkObservables(
         // Notify on high-confidence hash observables
         for (const obs of extracted) {
           if (obs.confidence >= 90 && ['file_hash_md5', 'file_hash_sha1', 'file_hash_sha256', 'mutex'].includes(obs.category)) {
-            await notifyMaliciousObservable(inv.id, obs.value, obs.category, obs.confidence)
+            void notifyMaliciousObservable(inv.id, obs.value, obs.category, obs.confidence).catch(() => {})
           }
         }
       }
