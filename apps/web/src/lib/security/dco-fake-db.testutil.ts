@@ -4,7 +4,7 @@ type Row = Record<string, any>
 let seq = 0
 
 export function fakeDb() {
-  const t: Record<string, Row[]> = { asset: [], assetAddress: [], securityEvent: [], securityConfig: [], workloadAddress: [], powerWindow: [], powerWindowRun: [], assetStateChange: [], backupJob: [] }
+  const t: Record<string, Row[]> = { asset: [], assetAddress: [], securityEvent: [], securityConfig: [], workloadAddress: [], powerWindow: [], powerWindowRun: [], assetStateChange: [], expectedContainer: [], backupJob: [] }
   const match = (name: string, row: Row, where: Row = {}): boolean => Object.entries(where).every(([k, c]) => {
     if (k === 'OR') return (c as Row[]).some(w => match(name, row, w))
     if (k === 'NOT') return !match(name, row, c)
@@ -16,6 +16,8 @@ export function fakeDb() {
       if ('gte' in c) return v !== null && v >= c.gte
       if ('in' in c) return c.in.includes(v)
       if ('notIn' in c) return !c.notIn.includes(v)
+      if ('has' in c) return Array.isArray(v) && v.includes(c.has)
+      if ('endsWith' in c) return typeof v === 'string' && v.endsWith(c.endsWith)
       if ('startsWith' in c) return typeof v === 'string' && v.startsWith(c.startsWith)
     }
     return v === c
@@ -47,7 +49,8 @@ export function fakeDb() {
   })
   const prisma = {
     asset: model('asset', () => ({ known: false, expectedPower: 'unknown', state: 'unknown', stateSince: null, muteUntil: null, powerState: null, environmentId: null, primaryIp: null })), assetAddress: model('assetAddress'), securityEvent: model('securityEvent'), securityConfig: model('securityConfig'), workloadAddress: model('workloadAddress'),
-    powerWindow: model('powerWindow'), powerWindowRun: model('powerWindowRun'), assetStateChange: model('assetStateChange'), backupJob: model('backupJob'),
+    powerWindow: model('powerWindow'), powerWindowRun: model('powerWindowRun'), assetStateChange: model('assetStateChange'), expectedContainer: model('expectedContainer', () => ({ enabled: true, expectedState: 'running', restartCount: 0, observedState: null, health: null })),
+    backupJob: model('backupJob'),
   }
   return { prisma, t }
 }

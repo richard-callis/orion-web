@@ -47,6 +47,8 @@ async function syncNode(envId: string, n: K8sSnapshot['nodes'][number], baseline
   }
   await touch(asset.id, 'k8s_node', alias, 'k8s', now)
   for (const v of ips) await touch(asset.id, 'ipv4', v, 'k8s', now)
+  // The snapshot owns the node's current IPs: a binding first made by the UniFi sync is vouched for from now on, one for an IP the node lost stays `unifi:` (the random-MAC exemption only trusts `k8s`).
+  await prisma.assetAddress.updateMany({ where: { assetId: asset.id, kind: 'ipv4', validTo: null, value: { in: ips }, source: { not: 'k8s' } }, data: { source: 'k8s' } })
   await prisma.assetAddress.updateMany({ where: { assetId: asset.id, kind: 'ipv4', source: 'k8s', validTo: null, value: { notIn: ips } }, data: { validTo: now } })
   // The IP only counts as changed when none of the node's addresses is the old primary (a second NIC reordering is not a change).
   if (ip && asset.primaryIp && !ips.includes(asset.primaryIp) && baselined) {
