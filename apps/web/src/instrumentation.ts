@@ -107,6 +107,10 @@ export async function register() {
       const { ensureSocConfig } = await import('./lib/seed-soc-config')
       await ensureSocConfig()
     })
+    await step('seedFlowSettings', async () => {
+      const { seedFlowSettings } = await import('./lib/security/dco-flows')
+      await seedFlowSettings()
+    })
     await step('migrateTotpToEncrypted', async () => {
       // SOC2 [M-002]: Backfill encrypted TOTP columns for any users with plaintext values.
       const { migrateTotpToEncrypted } = await import('./lib/totp-migration')
