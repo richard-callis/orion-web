@@ -101,7 +101,35 @@ describe('POST /webhooks/dco', () => {
     expect((await send(flows('w2', '192.0.2.1'))).status).toBe(200)
   })
 
-  it('rejects a malformed batch with 400', async () => {
+  it('rejects a malformed batch with 400 naming the field, and accepts a numeric proto', async () => {
     expect((await send({ type: 'flows', batch_id: 'm', exporter: '192.0.2.1' })).status).toBe(400)
+    const bad = await send({ type: 'flows', batch_id: 'm2', exporter: '192.0.2.1', records: [{ ...rec, ts: '2026-11-29T10:00:00' }] })
+    expect(bad.status).toBe(400)
+    expect((await bad.json()).error).toContain('records.0.ts')
+    expect((await send({ type: 'flows', batch_id: 'm3', exporter: '192.0.2.1', records: [{ ...rec, proto: 6 }] })).status).toBe(200)
+    expect(h.db.t.flowRollup[0].proto).toBe('6')
+  })
+
+  it('a non-string payload or sig is a 401, not a crash', async () => {
+    const post = (env: object) => { const body = JSON.stringify(env); return POST(new NextRequest('http://x/dco', { method: 'POST', body, headers: { 'content-length': String(body.length) } })) }
+    expect((await post({ payload: {}, sig: 'x' })).status).toBe(401)
+    expect((await post({ payload: JSON.stringify(flows('a', '192.0.2.1')), sig: 5 })).status).toBe(401)
+  })
+
+  it('an empty batch does not refresh flow health', async () => {
+    expect((await send({ type: 'flows', batch_id: 'e1', exporter: '192.0.2.1', records: [] })).status).toBe(200)
+    expect(health('flows_edge')).toBeUndefined()
+  })
+
+  it('a health-update failure after the rollup commits is not retried into a double count', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    h.db.prisma.sourceHealth.upsert = async () => { throw new Error('db blip') }
+    expect((await send(flows('c1', '192.0.2.1'))).status).toBe(200)
+    expect((await send(flows('c1', '192.0.2.1'))).status).toBe(409)
+    expect(h.db.t.flowRollup[0].bytesOut).toBe(10n)
+  })
+
+  it('an unknown exporter 403 names the address', async () => {
+    expect((await (await send(flows('u1', '203.0.113.200'))).json()).error).toContain('203.0.113.200')
   })
 })

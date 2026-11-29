@@ -121,8 +121,8 @@ if ! grep -q "^FLOW_WEBHOOK_SECRET=" "$DEPLOY_DIR/.env" || \
   echo "Generated FLOW_WEBHOOK_SECRET."
   # Same Vault reference copy as the host-agent secret
   if [[ -n "${VAULT_TOKEN:-}" ]]; then
-    $COMPOSE exec -T vault vault kv put secret/orion/dco-flows \
-      webhook_secret="${TOKEN}" >/dev/null 2>&1 || \
+    printf '%s' "${TOKEN}" | $COMPOSE exec -T vault vault kv put secret/orion/dco-flows \
+      webhook_secret=- >/dev/null 2>&1 || \
       echo "NOTE: Could not write DCO flow secret to Vault (Vault may not be unsealed yet)."
   fi
 fi

@@ -11,7 +11,8 @@ const S: FlowSettings = { topN: 50, retention5mDays: 30, retention1hDays: 365, b
 const T = '2026-11-29T10:02:30Z'
 const BUCKET = new Date('2026-11-29T10:00:00Z')
 const rec = (o: Record<string, unknown> = {}) => ({ ts: T, src_ip: '192.0.2.50', dst_ip: '203.0.113.9', dst_port: 443, proto: 'tcp', bytes_out: 100, bytes_in: 10, packets: 2, flows: 1, ...o }) as any
-const batch = (records: any[], exporter = '192.0.2.1') => ({ type: 'flows' as const, batch_id: 'b', exporter, records })
+let n = 0
+const batch = (records: any[], exporter = '192.0.2.1', batch_id = `b${++n}`) => ({ type: 'flows' as const, batch_id, exporter, records })
 
 beforeEach(() => { h.db = fakeDb() })
 
@@ -24,7 +25,9 @@ describe('classifyScope', () => {
     expect(classifyScope('192.0.2.50', '10.9.9.9', cfg)).toBe('lan') // private, but one end is in no known VLAN
     expect(classifyScope('192.0.2.50', '10.244.1.5', cfg)).toBe('lan') // LAN host to a pod: only one end is in the cluster
     expect(classifyScope('192.0.2.50', '2001:db8::1', cfg)).toBe('wan')
-    expect(classifyScope('2001:db8::2', 'fd00::1', cfg)).toBe('lan')
+    expect(classifyScope('2001:db8::2', 'fd00::1', cfg)).toBe('wan') // a public source is WAN too
+    expect(classifyScope('203.0.113.7', '192.168.1.10', cfg)).toBe('wan') // inbound port-forward: public source, private destination
+    expect(classifyScope('fd00::2', 'fd00::1', cfg)).toBe('lan')
   })
 })
 
@@ -79,7 +82,7 @@ describe('ingestFlows', () => {
     const env = { environmentId: 'env-a' }
     const t = (s: string) => new Date(s)
     await h.db.prisma.securityConfig.create({ data: { key: 'dco.vlans', value: JSON.stringify([{ name: 'lan', cidr: '192.0.2.0/24', trust: 'trusted' }]) } })
-    await h.db.prisma.workloadAddress.create({ data: { environmentId: 'env-a', podUid: 'p1', ip: '10.244.1.5', namespace: 'media', pod: 'web-1', ownerKind: 'Deployment', ownerName: 'web', nodeAssetId: 'node-1', hostNetwork: false, validFrom: t('2026-11-29T09:00:00Z'), validTo: t('2026-11-29T10:30:00Z') } })
+    await h.db.prisma.workloadAddress.create({ data: { environmentId: 'env-a', podUid: 'p1', ip: '10.244.1.5', namespace: 'media', pod: 'web-1', ownerKind: 'ReplicaSet', ownerName: 'web-5d8f7c9b4', nodeAssetId: 'node-1', hostNetwork: false, validFrom: t('2026-11-29T09:00:00Z'), validTo: t('2026-11-29T10:30:00Z') } })
     await h.db.prisma.workloadAddress.create({ data: { environmentId: 'env-a', podUid: 'p2', ip: '10.244.1.5', namespace: 'batch', pod: 'job-9', ownerKind: 'Job', ownerName: 'job', nodeAssetId: 'node-1', hostNetwork: false, validFrom: t('2026-11-29T10:30:00Z'), validTo: null } })
     const old = await asset('old-owner', 'iot', '192.0.2.70', env, t('2026-11-01T00:00:00Z'), t('2026-11-29T10:20:00Z'))
     await asset('new-owner', 'iot', '192.0.2.70', env, t('2026-11-29T10:20:00Z'))
@@ -90,6 +93,30 @@ describe('ingestFlows', () => {
     const early = rows().find(r => r.bucketStart.getTime() === BUCKET.getTime())
     expect(early).toMatchObject({ srcWorkload: 'media/web', srcAssetId: 'node-1', dstAssetId: old.id, dstName: 'old-owner', scope: 'lan' })
     expect(rows().find(r => r.srcWorkload === 'batch/job')).toBeTruthy()
+  })
+
+  it('runs in one transaction with an explicit timeout and claims the batch id inside it', async () => {
+    await ingestFlows(batch([rec()], '192.0.2.1', 'dup'), S)
+    expect(h.db.txOptions).toEqual([{ timeout: 60_000, maxWait: 15_000 }])
+    expect(h.db.t.flowBatchSeen.map((r: any) => r.batchId)).toEqual(['dup'])
+    expect(await ingestFlows(batch([rec()], '192.0.2.1', 'dup'), S)).toEqual({ records: 0, rows: 0, duplicate: true })
+    expect(rows()[0].bytesOut).toBe(100n) // the replay added nothing
+  })
+
+  it('a failed ingest rolls the batch id claim back', async () => {
+    h.db.prisma.flowRollup.findMany = async () => { throw new Error('db down') }
+    await expect(ingestFlows(batch([rec()]), S)).rejects.toThrow('db down')
+    expect(h.db.t.flowBatchSeen).toHaveLength(0)
+  })
+
+  it('does not rewrite unchanged rows and removes evicted ones', async () => {
+    const s = { ...S, topN: 1 }
+    await ingestFlows(batch([rec({ dst_ip: '203.0.113.1', bytes_out: 500 })]), s)
+    const spy = vi.spyOn(h.db.prisma.flowRollup, 'upsert')
+    await ingestFlows(batch([rec({ dst_ip: '203.0.113.2', bytes_out: 900 })]), s)
+    expect(spy).not.toHaveBeenCalled() // .2 is new (createMany); .1 is evicted into other, never rewritten
+    expect(rows().map(r => r.dstIp).sort()).toEqual(['0.0.0.0', '203.0.113.2'])
+    expect(rows().find(r => r.dstName === 'other')!.bytesOut).toBe(500n)
   })
 
   it('does not attribute host-network pods as workloads', async () => {
@@ -108,6 +135,11 @@ describe('settings', () => {
     // and the new value drives ingest without a restart
     await ingestFlows(batch([rec({ dst_ip: '203.0.113.1' }), rec({ dst_ip: '203.0.113.2' }), rec({ dst_ip: '203.0.113.3' })]), await getFlowSettings())
     expect(h.db.t.flowRollup).toHaveLength(3) // 2 kept + other
+  })
+  it('accepts a numeric string written through the generic settings API', async () => {
+    await h.db.prisma.systemSetting.create({ data: { key: 'dco.flows.topN', value: '20' } })
+    await h.db.prisma.systemSetting.create({ data: { key: 'dco.flows.batchDedupHours', value: 'abc' } })
+    expect(await getFlowSettings()).toEqual({ ...S, topN: 20 })
   })
 })
 

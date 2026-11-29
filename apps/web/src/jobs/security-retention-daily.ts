@@ -7,6 +7,8 @@
  * - ActionAudit: 365 days
  * - Operational tables (AgentTrace, ToolExecution, logs, ...): see
  *   OPERATIONAL_RETENTION below; overridable via SystemSetting retention.<Model>.days
+ * - FlowRollup (5-min / 1-hour buckets) and FlowBatchSeen: SystemSetting dco.flows.retention5mDays /
+ *   retention1hDays / batchDedupHours (defaults 30 d / 365 d / 24 h), see purgeFlowData
  *
  * Hook: on success, triggers S3 audit-export via existing path.
  *
@@ -23,6 +25,7 @@ import { prisma } from '@/lib/db'
 import { startJob, startJobOnce, utcDateKey } from '@/lib/job-runner'
 import type { JobLogger } from '@/lib/job-runner'
 import { purgeFlowData } from '@/lib/security/dco-flows'
+import { purgeInBatches, PURGE_BATCH_SIZE, PURGE_MAX_BATCHES } from '@/lib/db-purge'
 
 // ── Configuration ─────────────────────────────────────────────────────────────
 
@@ -167,9 +170,6 @@ export async function runSecurityRetentionJob(log: JobLogger): Promise<void> {
 // deliberately not purged. Deletes run in batches so a large backlog never
 // holds long locks or one huge transaction.
 
-const PURGE_BATCH_SIZE = 5000
-const PURGE_MAX_BATCHES = 200 // caps one run at 1M rows per table; the rest goes next day
-
 interface OperationalRetention {
   model: string
   defaultDays: number
@@ -211,19 +211,6 @@ async function getRetentionDays(key: string, fallback: number): Promise<number> 
 
 function cutoffFor(days: number): Date {
   return new Date(Date.now() - days * 24 * 60 * 60 * 1000)
-}
-
-async function purgeInBatches(table: string, where: string, cutoff: Date): Promise<number> {
-  let total = 0
-  for (let i = 0; i < PURGE_MAX_BATCHES; i++) {
-    const n = await prisma.$executeRawUnsafe(
-      `DELETE FROM "${table}" WHERE ctid IN (SELECT ctid FROM "${table}" WHERE ${where} LIMIT ${PURGE_BATCH_SIZE})`,
-      cutoff,
-    )
-    total += n
-    if (n < PURGE_BATCH_SIZE) break
-  }
-  return total
 }
 
 export async function purgeOperationalData(log: JobLogger): Promise<void> {

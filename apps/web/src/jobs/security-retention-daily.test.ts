@@ -35,8 +35,6 @@ vi.mock('@/lib/db', () => ({
     vulnerabilityFinding: {
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
     },
-    flowRollup: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
-    flowBatchSeen: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
     systemSetting: {
       findUnique: vi.fn().mockResolvedValue(null),
       findMany: vi.fn().mockResolvedValue([]),
@@ -121,11 +119,15 @@ describe('runSecurityRetentionJob', () => {
   it('purges DCO flow rollups (5 min 30 d, 1 h 365 d) and batch ids (24 h) from the SystemSetting windows', async () => {
     vi.mocked(prisma.systemSetting.findMany).mockResolvedValueOnce([{ key: 'dco.flows.retention5mDays', value: 7 }] as any)
     await runSecurityRetentionJob(vi.fn())
-    const calls = vi.mocked(prisma.flowRollup.deleteMany).mock.calls.map(c => c[0]!.where as any)
-    const days = (w: any) => Math.round((Date.now() - w.bucketStart.lt.getTime()) / 86400_000)
-    expect([calls[0].bucketSec, days(calls[0])]).toEqual([300, 7]) // admin-set
-    expect([calls[1].bucketSec, days(calls[1])]).toEqual([3600, 365])
-    expect(prisma.flowBatchSeen.deleteMany).toHaveBeenCalledOnce()
+    const calls = vi.mocked(prisma.$executeRawUnsafe).mock.calls.filter(c => String(c[0]).includes('"Flow'))
+    const days = (c: any) => Math.round((Date.now() - c[1].getTime()) / 86400_000)
+    expect(String(calls[0][0])).toContain('DELETE FROM "FlowRollup"')
+    expect(String(calls[0][0])).toContain('"bucketSec" = 300')
+    expect(days(calls[0])).toBe(7) // admin-set
+    expect(String(calls[1][0])).toContain('"bucketSec" = 3600')
+    expect(days(calls[1])).toBe(365)
+    expect(String(calls[2][0])).toContain('DELETE FROM "FlowBatchSeen"')
+    expect(days(calls[2])).toBe(1)
   })
 
   it('deletes incidents older than 365 days', async () => {
