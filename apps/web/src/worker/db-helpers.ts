@@ -92,7 +92,7 @@ export async function findOrCreateFeatureRoom(featureId: string, agentId: string
   const feature = await prisma.feature.findUnique({ where: { id: featureId }, select: { title: true } })
   const existing = await prisma.chatRoom.findUnique({ where: { featureId }, select: { id: true } })
   const room = existing ?? await prisma.chatRoom.create({
-    data: { name: feature?.title ?? '', featureId, type: 'feature', createdBy: agentId },
+    data: { name: feature?.title ?? '', featureId, type: 'feature', createdBy: agentId, metadata: { adminManaged: true } },
     select: { id: true },
   })
   if (!existing) {

@@ -25,6 +25,7 @@
  */
 
 import { prisma } from './db'
+import type { Prisma } from '@prisma/client'
 
 interface SystemFeatureDef {
   title:       string
@@ -151,13 +152,25 @@ export async function ensureSystemEpic(): Promise<void> {
       await addActiveAdminsToRoom(room.id)
     }
 
-    // 5c. Feature rooms with no human member (created by the worker or a gateway-token
-    //     call) hold agents' task progress; give them active admins as members too.
+    // 5c. Feature rooms with no human creator and no human member (created by the worker
+    //     or a gateway-token call) hold agents' task progress: mark them adminManaged, so
+    //     syncSystemRoomMembership keeps their admin members in line with roles, and add
+    //     the active admins. Rooms already marked are skipped (one backfill per room).
+    const agentIds = (await prisma.agent.findMany({ select: { id: true } })).map(a => a.id)
     const orphanRooms = await prisma.chatRoom.findMany({
-      where:  { type: 'feature', members: { none: { userId: { not: null } } } },
-      select: { id: true },
+      where:  {
+        type: 'feature',
+        OR: [{ createdBy: 'system' }, { createdBy: { in: agentIds } }],
+        members: { none: { userId: { not: null } } },
+      },
+      select: { id: true, metadata: true },
     })
-    for (const r of orphanRooms) await addActiveAdminsToRoom(r.id)
+    for (const r of orphanRooms) {
+      const meta = (r.metadata ?? {}) as Record<string, unknown>
+      if (meta.adminManaged === true) continue
+      await prisma.chatRoom.update({ where: { id: r.id }, data: { metadata: { ...meta, adminManaged: true } as Prisma.InputJsonValue } })
+      await addActiveAdminsToRoom(r.id)
+    }
     // 6. Seed default ORION system service URLs (create-only — admin can override via UI)
     //    Uses internal Docker network hostnames so checks work from inside the container.
     const systemServices: Record<string, string> = {
@@ -202,6 +215,12 @@ const SYSTEM_ROOM_KEYS = SYSTEM_FEATURES.map(f => f.settingKey)
 export async function syncSystemRoomMembership(userId: string, isActiveAdmin: boolean): Promise<void> {
   const settings = await prisma.systemSetting.findMany({ where: { key: { in: SYSTEM_ROOM_KEYS } } })
   const roomIds = settings.map(s => s.value).filter((v): v is string => typeof v === 'string')
+  // Agent-only feature rooms whose admin members follow the admin role (see step 5c).
+  const managed = await prisma.chatRoom.findMany({
+    where:  { metadata: { path: ['adminManaged'], equals: true } },
+    select: { id: true },
+  })
+  roomIds.push(...managed.map(r => r.id))
   if (!isActiveAdmin) {
     if (roomIds.length) await prisma.chatRoomMember.deleteMany({ where: { userId, roomId: { in: roomIds } } })
     return

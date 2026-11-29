@@ -9,7 +9,7 @@ type Member = { roomId: string; userId?: string | null; agentId?: string | null;
 
 const { db, prisma, user } = vi.hoisted(() => {
   const db = {
-    rooms: [] as Array<{ id: string; featureId: string; name: string; type?: string }>,
+    rooms: [] as Array<{ id: string; featureId: string; name: string; type?: string; createdBy?: string; metadata?: Record<string, unknown> | null }>,
     features: [] as Array<{ id: string; title: string }>,
     settings: new Map<string, string>(),
     members: [] as Member[],
@@ -31,10 +31,14 @@ const { db, prisma, user } = vi.hoisted(() => {
       findUnique: vi.fn(async ({ where }: any) => db.rooms.find(r => r.featureId === where.featureId) ?? null),
       findMany: vi.fn(async ({ where }: any) => db.rooms
         .filter(r => !where.featureId || r.featureId === where.featureId)
-        .filter(r => (where.members.none
+        .filter(r => !where.metadata || r.metadata?.[where.metadata.path[0]] === where.metadata.equals)
+        .filter(r => !where.OR || where.OR.some((c: any) =>
+          typeof c.createdBy === 'string' ? r.createdBy === c.createdBy : c.createdBy.in.includes(r.createdBy)))
+        .filter(r => (!where.members ? true : where.members.none
           ? r.type === where.type && !db.members.some(m => m.roomId === r.id && m.userId)
           : db.members.some(m => m.roomId === r.id && m.userId === where.members.some.userId)))
         .map(r => ({ ...r, messages: [], members: [] }))),
+      update: vi.fn(async ({ where, data }: any) => { const r = db.rooms.find(x => x.id === where.id)!; Object.assign(r, data); return r }),
     },
     task: { findUnique: vi.fn(async () => ({ feature: { id: 'feat-w' } })) },
     agentMessage: { create: vi.fn(async () => ({})) },
@@ -45,7 +49,8 @@ const { db, prisma, user } = vi.hoisted(() => {
         [...db.settings].filter(([k]) => where.key.in.includes(k)).map(([key, value]) => ({ key, value }))),
       create: vi.fn(),
     },
-    agent: { findMany: vi.fn(async () => [{ id: 'warden', name: 'Warden' }]) },
+    agent: { findMany: vi.fn(async ({ where }: any) => [{ id: 'warden', name: 'Warden' }, { id: 'agent-1', name: 'Agent 1' }]
+      .filter(a => !where?.name || where.name.in.includes(a.name))) },
     user: {
       findMany: vi.fn(async ({ where }: any) =>
         db.users.filter(u => u.role === where.role && u.active === where.active).map(u => ({ id: u.id }))),
@@ -129,6 +134,16 @@ describe('syncSystemRoomMembership', () => {
     expect(db.members.some(m => m.userId === 'user-1')).toBe(false)
     expect(isMember(executionRoom(), 'admin-1')).toBe(true)
   })
+
+  it('adds a new admin to, and removes a demoted one from, an adminManaged feature room', async () => {
+    const roomId = (await findOrCreateFeatureRoom('feat-w', 'agent-1'))!
+    db.users.push({ id: 'admin-new', role: 'admin', active: true })
+    await syncSystemRoomMembership('admin-new', true)
+    expect(isMember(roomId, 'admin-new')).toBe(true)
+    await syncSystemRoomMembership('admin-new', false)
+    expect(isMember(roomId, 'admin-new')).toBe(false)
+    expect(isMember(roomId, 'admin-1')).toBe(true)
+  })
 })
 
 describe('feature rooms with no human member', () => {
@@ -146,11 +161,30 @@ describe('feature rooms with no human member', () => {
   })
 
   it('ensureSystemEpic backfills admins into agent-only feature rooms, not into rooms with a human member', async () => {
-    db.rooms.push({ id: 'orphan', featureId: 'f-a', name: 'A', type: 'feature' }, { id: 'owned', featureId: 'f-b', name: 'B', type: 'feature' })
+    db.rooms.push(
+      { id: 'orphan', featureId: 'f-a', name: 'A', type: 'feature', createdBy: 'agent-1' },
+      { id: 'owned', featureId: 'f-b', name: 'B', type: 'feature', createdBy: 'user-1' },
+    )
     db.members.push({ roomId: 'orphan', agentId: 'agent-1', role: 'member' }, { roomId: 'owned', userId: 'user-1', role: 'lead' })
     await ensureSystemEpic()
     expect(isMember('orphan', 'admin-1')).toBe(true)
     expect(isMember('orphan', 'admin-off')).toBe(false)
     expect(isMember('owned', 'admin-1')).toBe(false)
+    expect(db.rooms.find(r => r.id === 'orphan')!.metadata).toEqual({ adminManaged: true })
+  })
+
+  it('does not give admins a user-created feature room that its creator left', async () => {
+    db.rooms.push({ id: 'left', featureId: 'f-c', name: 'C', type: 'feature', createdBy: 'user-1' })
+    db.members.push({ roomId: 'left', agentId: 'agent-1', role: 'member' })
+    await ensureSystemEpic()
+    expect(db.members.some(m => m.roomId === 'left' && m.userId)).toBe(false)
+  })
+
+  it('backfills an adminManaged room only once, so an admin who left stays out', async () => {
+    db.rooms.push({ id: 'orphan', featureId: 'f-a', name: 'A', type: 'feature', createdBy: 'agent-1' })
+    await ensureSystemEpic()
+    db.members = db.members.filter(m => !(m.roomId === 'orphan' && m.userId === 'admin-1'))
+    await ensureSystemEpic()
+    expect(isMember('orphan', 'admin-1')).toBe(false)
   })
 })

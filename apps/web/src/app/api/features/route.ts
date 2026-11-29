@@ -47,7 +47,7 @@ export async function POST(req: NextRequest) {
         featureId: f.id,
         ...(data.epicId ? { epicId: data.epicId } : {}),
         createdBy: caller?.id ?? 'system',
-        ...(caller ? { members: { create: [{ userId: caller.id, role: 'lead' }] } } : {}),
+        ...(caller ? { members: { create: [{ userId: caller.id, role: 'lead' }] } } : { metadata: { adminManaged: true } }),
       },
     })
 
