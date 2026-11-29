@@ -21,6 +21,38 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('ArgoCDWatcher', () => {
+  it('reports the last operation, the images and only the resources that explain a problem (bounded), and a rollout step is a change', async () => {
+    const report = vi.fn(async () => {})
+    const w = new ArgoCDWatcher(report)
+    const res = (n: string, kind: string, status: string, health?: string, message?: string) => ({ kind, name: n, namespace: 'prod', status, ...(health ? { health: { status: health, message } } : {}) })
+    const resources = [res('cm', 'ConfigMap', 'Synced'), res('child', 'Application', 'Synced', 'Degraded', 'x'.repeat(1000)), res('api', 'Deployment', 'Synced', 'Healthy'), res('svc', 'Service', 'Synced', 'Healthy'), ...Array.from({ length: 40 }, (_, i) => res(`p${i}`, 'Pod', 'OutOfSync'))]
+    const item = (phase: string) => ({ ...app('Degraded'), status: { ...app().status, health: { status: 'Degraded' }, resources, summary: { images: ['ghcr.io/example/a:1', 7] }, operationState: { phase, message: 'm', startedAt: 's', finishedAt: 'f', syncResult: { revision: 'r0' } } } })
+    run.mockResolvedValue({ stdout: JSON.stringify({ items: [item('Running')] }), stderr: '' })
+    await w.poll()
+    const [[apps]] = report.mock.calls as unknown as [[Array<Record<string, any>>]]
+    expect(apps[0]).toMatchObject({ images: ['ghcr.io/example/a:1'], operation: { phase: 'Running', revision: 'r0', startedAt: 's' } })
+    expect(apps[0].resources).toHaveLength(20)
+    expect(apps[0].resources[0]).toMatchObject({ kind: 'Application', name: 'child', health: 'Degraded' })
+    expect(apps[0].resources[0].message).toHaveLength(200)
+    expect(apps[0].resources.some((r: any) => r.name === 'cm' || r.name === 'svc')).toBe(false)
+    run.mockResolvedValue({ stdout: JSON.stringify({ items: [item('Failed')] }), stderr: '' })
+    await w.poll()
+    expect(report).toHaveBeenCalledTimes(2)
+    expect(report).toHaveBeenLastCalledWith(expect.anything(), { refresh: true }) // a rollout step is not a sync/health change: it must not close GitOps PRs
+    run.mockResolvedValue({ stdout: JSON.stringify({ items: [{ ...item('Failed'), status: { ...item('Failed').status, health: { status: 'Healthy' } } }] }), stderr: '' })
+    await w.poll()
+    expect(report).toHaveBeenLastCalledWith(expect.anything()) // a health change is
+  })
+
+  it('keeps every image of a large app (not just the first 20)', async () => {
+    const report = vi.fn(async () => {})
+    const images = Array.from({ length: 50 }, (_, i) => `ghcr.io/example/s${i}:1`)
+    run.mockResolvedValue({ stdout: JSON.stringify({ items: [{ ...app(), status: { ...app().status, summary: { images } } }] }), stderr: '' })
+    await new ArgoCDWatcher(report).poll()
+    const [[apps]] = report.mock.calls as unknown as [[Array<Record<string, any>>]]
+    expect(apps[0].images).toEqual(images)
+  })
+
   it('reports a change at once, then re-sends unchanged state as a refresh', async () => {
     const report = vi.fn(async () => {})
     const w = new ArgoCDWatcher(report)
@@ -80,7 +112,7 @@ describe('ArgoCDWatcher', () => {
     expect(report).toHaveBeenCalledTimes(3) // polls 0, 4 and 8
   })
 
-  it('drops a removed app on the next refresh, and sends nothing for an empty list', async () => {
+  it('drops a removed app on the next refresh, and reports an empty list once', async () => {
     const report = vi.fn(async () => {})
     const w = new ArgoCDWatcher(report)
     const two = { ...app(), metadata: { name: 'b', namespace: 'argocd' } }
@@ -93,7 +125,28 @@ describe('ArgoCDWatcher', () => {
     run.mockResolvedValue({ stdout: JSON.stringify({ items: [] }), stderr: '' })
     vi.advanceTimersByTime(REPORT_REFRESH_MS)
     await w.poll()
-    expect(report).toHaveBeenCalledTimes(2)
+    expect(report).toHaveBeenCalledTimes(3)
+    expect(report).toHaveBeenLastCalledWith([])
+    vi.advanceTimersByTime(REPORT_REFRESH_MS)
+    await w.poll()
+    expect(report).toHaveBeenCalledTimes(3)
+  })
+
+  it('reports an empty list once on a first empty poll, and when the Application CRD is gone', async () => {
+    const report = vi.fn(async () => {})
+    const w = new ArgoCDWatcher(report)
+    run.mockResolvedValue({ stdout: JSON.stringify({ items: [] }), stderr: '' })
+    await w.poll()
+    await w.poll()
+    expect(report).toHaveBeenCalledTimes(1)
+    expect(report).toHaveBeenLastCalledWith([])
+    run.mockResolvedValue(argo())
+    await w.poll()
+    run.mockRejectedValue(new Error(`error: the server doesn't have a resource type "applications"`))
+    await w.poll()
+    await w.poll()
+    expect(report).toHaveBeenCalledTimes(3)
+    expect(report).toHaveBeenLastCalledWith([])
   })
 
   it('reports nothing when ArgoCD cannot be read, so the state does go stale', async () => {

@@ -17,7 +17,7 @@ RUN mkdir -p /root/.claude
 WORKDIR /app
 COPY package.json ./
 RUN npm install
-COPY server.js prompt.js ./
+COPY server.js prompt.js setup-token.js ./
 
 EXPOSE 3100
 CMD ["node", "server.js"]

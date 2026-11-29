@@ -197,16 +197,37 @@ A failing channel is logged and does not stop the others or the count. An unconf
 which is why the channel is an open question for the owner. The check cannot tell "Orion is down" from "the host is down"; a host that is off needs an
 external prober (design §7 option 3), which this does not replace.
 
+## Discord channel
+
+`notify-discord.sh` (installed as `/usr/local/bin/orion-notify-discord`) posts the same subject and message to a Discord webhook (design `docs/design/discord-integration.md` §2.3, path C). It needs only this host, so it works with Orion, Vault and the database down. Use a webhook of its own in a private `heartbeat` channel, not the alerts webhook.
+
+Setup, as root, after creating the webhook (Discord: channel → Integrations → Webhooks → New Webhook → Copy URL):
+
+```sh
+install -m 755 /opt/orion/deploy/dco/notify-discord.sh /usr/local/bin/orion-notify-discord   # unless bootstrap.sh ran as root (see Manual install)
+read -r -s -p 'Webhook URL: ' u; echo
+( umask 077; printf '%s\n' "$u" > /etc/orion/discord-heartbeat ); unset u
+grep -q '^NOTIFY_CMD=' /etc/orion/heartbeat.env || printf '\nNOTIFY_CMD=/usr/local/bin/orion-notify-discord\n' >> /etc/orion/heartbeat.env   # NOTIFY_CMD takes one command: if another is set, Discord is not wired
+```
+
+A later `bootstrap.sh` run as root adds the `NOTIFY_CMD` line itself once the file exists (never over a `NOTIFY_CMD` you set; `NOTIFY_CMD` takes a single command, so another one there means Discord is not wired, and bootstrap prints a NOTE). Test it: `( set -a; . /etc/orion/heartbeat.env; /usr/local/bin/orion-notify-discord Test 'Heartbeat test' ); echo $?` and watch the channel; the exit status is 0 on success.
+
+- **Change the target at runtime** (new channel, rotated or deleted webhook): write the new URL to the same file (`install -m 600` or the `umask 077` line above). The script reads the file on every call, so the next message goes to the new target with no restart and no redeploy. To use another path, set `DISCORD_WEBHOOK_FILE=/path` in `heartbeat.env`. Removing the file stops this channel only (ntfy and the journal go on).
+- **The URL is a secret.** First line of a root-only file; the script refuses a file with any group or other permission, or not owned by root (exit 2), and follows a symlink to its target for both checks, and takes the URL from a curl config on stdin, so it is in no argv, environment, journal or output. Only `https://discord.com/api/webhooks/<id>/<token>` and `discordapp.com` URLs are accepted.
+- **Behaviour.** Plain text, `**subject**` then the message, the subject cut at 200 and the message at 1700 characters (Discord's limit is 2000), with `allowed_mentions: {parse: []}`: it never pings anyone (not `@everyone`, `@here` or a role). 10 s timeout; one retry after HTTP 429, waiting the `retry_after` Discord names (a wait over 10 s is not retried). Exit 0 posted, 1 Discord or the network failed, 2 the file or URL is unusable. The heartbeat discards NOTIFY_CMD's output and only logs "NOTIFY_CMD failed" to the journal; run the script by hand to see the reason.
+- If the webhook file does not exist yet, `NOTIFY_CMD` fails on each alert attempt; the heartbeat retries the alert on later failed runs only while no channel has accepted it (with ntfy working, Discord misses that alert and gets the next reminder): so create the file first (the installer wires `NOTIFY_CMD` only when it exists).
+
 ## Manual install (as root)
 
 `bootstrap.sh` installs the heartbeat only when run as root with systemd. A non-root deploy (for example the CI runner) neither installs nor updates it, and later non-root deploys do not update `/usr/local/bin/orion-heartbeat`. As root, from the repository's `deploy/` directory:
 
 ```sh
 install -m 755 dco/orion-heartbeat.sh /usr/local/bin/orion-heartbeat
+install -m 755 dco/notify-discord.sh /usr/local/bin/orion-notify-discord
 install -m 644 dco/orion-heartbeat.service dco/orion-heartbeat.timer /etc/systemd/system/
 install -d /etc/orion
 install -m 600 /dev/null /etc/orion/heartbeat.env   # then fill in DEPLOY_DIR and HEALTH_URL (and the channel)
 systemctl daemon-reload && systemctl enable --now orion-heartbeat.timer
 ```
 
-Re-run the first two `install` lines after a deploy that changes the script or units.
+Re-run the first three `install` lines after a deploy that changes the script or units.

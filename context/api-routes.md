@@ -112,9 +112,9 @@ lib/k8s.ts internal state:
 
 | Method | Route | DB Ops | External | Returns |
 |--------|-------|--------|----------|---------|
-| GET | `/environments` | `environment.findMany()` | — | Environment[] |
+| GET | `/environments` | `environment.findMany()`, + `securityEvent.findMany()` (open `dco.integration.down` gateway events of error envs) | — | Environment[] with `outageReason` |
 | POST | `/environments` | `environment.create()` | — | Environment (201) |
-| GET/PUT/DELETE | `/environments/[id]` | standard CRUD | — | Environment |
+| GET/PUT/DELETE | `/environments/[id]` | standard CRUD, + `securityEvent.findMany()` on GET/PUT (open `dco.integration.down` gateway event when in error) | — | Environment (GET/PUT with `outageReason`) |
 | POST | `/environments/[id]/join-token` | `environmentJoinToken.create()` | — | Token |
 | POST | `/environments/[id]/bootstrap` | various creates | gateway bootstrap calls | Bootstrap result |
 | GET | `/environments/[id]/infrastructure` | `environment.findUnique()`, `environmentSourceHealth.findUnique()` (`gateway_inbound`, only when the gateway call fails to connect) | gateway `kubectl_get` nodes + `nodes.metrics.k8s.io`, `kubectl_get_pods` | `{ nodes, pods, metrics, metricsError? }`; 502 `{ error }` (gateway answered with an error), or 502 `{ error, detail, diagnosis: { failureClass, errorCode } }` when ORION could not connect or timed out (class, target, last success, heartbeat age) |

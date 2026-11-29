@@ -33,6 +33,8 @@ export interface Environment {
   hasFederationToken?: boolean
   hasTalosConfig?: boolean
   status: string
+  /** Why status is 'error' (a fixed phrase from the integration-health check); null/absent when unknown. */
+  outageReason?: string | null
   lastSeen: string | null
   tools: McpTool[]
   agents: AgentEnv[]

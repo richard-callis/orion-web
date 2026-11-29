@@ -19,7 +19,7 @@ import { classifyError, diagnose, esoProblems, HEARTBEAT_FRESH_MS, INTEGRATION_S
 
 type Env = { id: string; name: string; type: string; status: string; gatewayUrl: string | null; gatewayToken: string | null; lastSeen: Date | null }
 const ESO_STOPPED_ABSENT = 'ExternalSecret check stopped: ExternalSecrets not installed'
-const ESO_ABSENT = /doesn't have a resource type|server could not find the requested resource/
+const ESO_ABSENT = /doesn't have a resource type|server could not find the requested resource|no matches for kind/
 
 const gatewayCheck = (id: string): Check => ({ key: `gateway:${id}`, source: 'gateway_inbound', environmentId: id, severity: 70, up: 'Gateway reachable from ORION again' })
 const esoCheck = (id: string): Check => ({ key: `eso:${id}`, source: 'eso_sync', environmentId: id, severity: 60, up: 'ExternalSecret sync recovered' })

@@ -28,7 +28,16 @@ export const DCO_ENV_SOURCES: Readonly<Record<string, number>> = {
   longhorn_backups: 3 * 60_000,
   flows_cluster: 5 * 60_000,
   hubble: 5 * 60_000,
+  // Argo CD state reported by the gateway watcher (changes arrive within ~1 min, unchanged state is re-sent about every 4 min; stale after 10 min); row exists only while the environment has data.
+  argocd: 10 * 60_000,
 }
+
+/**
+ * Per-environment sources whose rows are reported per (environment, source) by the sources route:
+ * the catalog ones plus ORION's own per-environment integration checks (written for every
+ * environment with a gateway / ESO, so they are not in the catalog and never "not configured").
+ */
+export const PER_ENV_REPORTED: ReadonlySet<string> = new Set([...Object.keys(DCO_ENV_SOURCES), 'gateway_inbound', 'eso_sync'])
 
 export interface NotConfiguredSource {
   source: string
@@ -59,4 +68,13 @@ export function listNotConfigured(
     }
   }
   return out
+}
+
+/** Readable names for ORION's own integration checks (slice 1d-c), which are not in the catalogs above; the sources route sends them as `label`. */
+export const DCO_SOURCE_LABELS: Readonly<Record<string, string>> = {
+  gateway_inbound: 'Gateway reachable',
+  vault_reach: 'Vault reachable',
+  eso_sync: 'Secret sync (ESO)',
+  dispatcher_reach: 'Agent dispatcher reachable',
+  gitea_reach: 'Gitea reachable',
 }

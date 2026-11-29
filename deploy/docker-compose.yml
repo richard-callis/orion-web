@@ -84,6 +84,8 @@ x-orion-env: &orion-env
     ORION_CLAUDE_URL: ${ORION_CLAUDE_URL:-http://orion-claude:3100}
     # MCP service token — shared with orion-claude so Claude can call ORION tools via MCP
     ORION_MCP_TOKEN: ${ORION_MCP_TOKEN:-}
+    # Vault KV path of the shared Claude token (`claude setup-token`); also read by the agent dispatcher
+    CLAUDE_TOKEN_VAULT_PATH: ${CLAUDE_TOKEN_VAULT_PATH:-claude/oauth-token}
     # Host-agent webhook secret — must match the value passed to the vector service
     HOST_AGENT_WEBHOOK_SECRET: ${HOST_AGENT_WEBHOOK_SECRET:-}
     # DCO flow webhook secret (Vector → /api/monitoring/security/webhooks/dco)
@@ -514,10 +516,16 @@ services:
       context: ./claude-refresh
       dockerfile: Dockerfile
     restart: unless-stopped
+    depends_on:
+      orion:
+        condition: service_healthy
     volumes:
       - orion-claude-creds:/claude-creds
     environment:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # The auth check reads the shared Vault token through Orion
+      ORION_URL: http://orion:3000
+      ORION_MCP_TOKEN: ${ORION_MCP_TOKEN:-}
     deploy:
       resources:
         limits:

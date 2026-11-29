@@ -19,7 +19,7 @@ import { NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/auth'
 import { prisma } from '@/lib/db'
 import { computeSourceStatus } from '@/lib/security/source-health-utils'
-import { DCO_ENV_SOURCES, listNotConfigured } from '@/lib/security/dco-sources'
+import { DCO_SOURCE_LABELS, PER_ENV_REPORTED, listNotConfigured } from '@/lib/security/dco-sources'
 
 export const dynamic = 'force-dynamic'
 
@@ -53,8 +53,8 @@ export async function GET() {
 
   // Per-env DCO sources are reported per (environment, source); the legacy
   // per-env sources (falco, k8s_events) are collapsed per name below.
-  const dcoEnvRows = envSources.filter(s => s.source in DCO_ENV_SOURCES)
-  const legacyEnvRows = envSources.filter(s => !(s.source in DCO_ENV_SOURCES))
+  const dcoEnvRows = envSources.filter(s => PER_ENV_REPORTED.has(s.source))
+  const legacyEnvRows = envSources.filter(s => !PER_ENV_REPORTED.has(s.source))
 
   // Deduplicate per-env sources by name, keeping the most recently seen row
   const envBySource = new Map<string, typeof envSources[number]>()
@@ -81,7 +81,8 @@ export async function GET() {
     select: { id: true, name: true },
     orderBy: { name: 'asc' },
   })
-  const envNames = new Map(environments.map(e => [e.id, e.name]))
+  const allEnvironments = await prisma.environment.findMany({ select: { id: true, name: true } })
+  const envNames = new Map(allEnvironments.map(e => [e.id, e.name]))
   const notConfigured = listNotConfigured(
     new Set(globalSources.map(s => s.source)),
     new Set(dcoEnvRows.map(s => `${s.environmentId}:${s.source}`)),
@@ -111,13 +112,14 @@ export async function GET() {
     const status = computeSourceStatus(lastSeen, now, s.staleAfterMs)
     return {
       source: s.source,
+      label: DCO_SOURCE_LABELS[s.source] ?? null,
       lastSeenAt: s.lastSeenAt,
       lastWatermark: s.lastWatermark,
       staleAfterMs: s.staleAfterMs,
       environmentId: s.environmentId,
-      environmentName: s.source in DCO_ENV_SOURCES ? (envNames.get(s.environmentId ?? '') ?? s.environmentId) : null,
+      environmentName: PER_ENV_REPORTED.has(s.source) ? (envNames.get(s.environmentId ?? '') ?? s.environmentId) : null,
       status,
-      alertCount24h: s.source in DCO_ENV_SOURCES
+      alertCount24h: PER_ENV_REPORTED.has(s.source)
         ? (envAlertCountMap.get(`${s.environmentId}:${s.source}`) ?? 0)
         : (alertCountMap.get(s.source) ?? 0),
     }
@@ -125,6 +127,7 @@ export async function GET() {
 
   const unconfigured = notConfigured.map(n => ({
     ...n,
+    label: DCO_SOURCE_LABELS[n.source] ?? null,
     lastSeenAt: null,
     lastWatermark: null,
     status: 'not_configured' as const,

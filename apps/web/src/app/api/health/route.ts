@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { coreApi } from '@/lib/k8s'
 import { getCurrentUser } from '@/lib/auth'
+import { getClaudeOAuthToken } from '@/lib/claude-token'
 
 export const dynamic = 'force-dynamic'
 
@@ -14,21 +15,6 @@ export async function GET() {
     coreApi.listNamespace().then(() => true).catch(() => false),
     prisma.$queryRaw`SELECT 1`.then(() => true).catch(() => false),
   ])
-
-  // Claude: check creds file exists AND has a valid session token
-  let claude = false
-  try {
-    const { existsSync, readFileSync } = await import('fs')
-    const credPath = process.env.CLAUDE_CREDENTIALS_PATH ?? '/claude-creds/.credentials.json'
-    // turbopackIgnore: runtime-mounted file outside the project — don't trace
-    if (existsSync(/*turbopackIgnore: true*/ credPath)) {
-      const raw = readFileSync(/*turbopackIgnore: true*/ credPath, 'utf8')
-      const parsed = JSON.parse(raw)
-      // Valid if it has a non-empty claudeAiOauth or oauthToken
-      const token = parsed?.claudeAiOauth?.accessToken ?? parsed?.oauthToken ?? parsed?.accessToken ?? ''
-      claude = typeof token === 'string' && token.length > 10
-    }
-  } catch { claude = false }
 
   // External models health
   const extModels = await prisma.externalModel.findMany({ where: { enabled: true } })
@@ -68,6 +54,23 @@ export async function GET() {
     // Public callers only get a simple status — no internal topology
     return NextResponse.json({ status: healthy ? 'ok' : 'degraded' }, { status: healthy ? 200 : 503 })
   }
+
+  // Claude: a Vault token, else a credentials file with a non-empty session token
+  // Bounded: a hung Vault must not stall this endpoint
+  const vaultToken = await Promise.race([getClaudeOAuthToken(), new Promise<null>(r => setTimeout(() => r(null), 2000))])
+  let claude = vaultToken !== null  // Vault token wins; else the creds file
+  try {
+    const { existsSync, readFileSync } = await import('fs')
+    const credPath = process.env.CLAUDE_CREDENTIALS_PATH ?? '/claude-creds/.credentials.json'
+    // turbopackIgnore: runtime-mounted file outside the project — don't trace
+    if (!claude && existsSync(/*turbopackIgnore: true*/ credPath)) {
+      const raw = readFileSync(/*turbopackIgnore: true*/ credPath, 'utf8')
+      const parsed = JSON.parse(raw)
+      // Valid if it has a non-empty claudeAiOauth or oauthToken
+      const token = parsed?.claudeAiOauth?.accessToken ?? parsed?.oauthToken ?? parsed?.accessToken ?? ''
+      claude = typeof token === 'string' && token.length > 10
+    }
+  } catch { /* unreadable creds file — keep the Vault result */ }
 
   return NextResponse.json({
     k8s, db, claude, externalModels: extHealth,

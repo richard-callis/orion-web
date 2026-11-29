@@ -8,7 +8,11 @@
  * is a real value there, and maps print as one-line JSON). jsonpath prints a string raw, so no
  * free-text string is projected: backups carry the whole .status map and recurringJobs the whole .spec map as JSON, parsed per listing. Output is never truncated:
  * the cap is turned off and the 16 MB maxBuffer fails the call loudly instead.
- * No Secret is ever listed.
+ * PVCs, EndpointSlices and cert-manager Certificates (DCO-F1): PVCs and EndpointSlices use
+ * tab-separated jsonpath because a cell can be blank (an empty storageClassName, a slice with
+ * no endpoints); custom-columns only for Certificates. EndpointSlice endpoints (not addresses)
+ * are counted, never returned. Each is best-effort like Longhorn: a missing CRD or a Forbidden
+ * gives a null listing, not a failure. No Secret is ever listed.
  */
 import { run } from './run.js'
 import { redactSensitive } from './redact.js'
@@ -25,10 +29,15 @@ const list = (name: string, resource: string, columns: string[], ns: readonly st
   args: ['get', resource, ...ns, ...(ns.length ? [] : ['-A']), `--chunk-size=${CHUNK_SIZE}`, '--no-headers', '-o', `custom-columns=${columns.map((c, i) => `C${i}:${c}`).join(',')}`],
 })
 
-const tabList = (name: string, resource: string, fields: string[]): Listing => ({
+// A field starting with `{` is a raw jsonpath expression (a nested range), otherwise a path.
+const tabList = (name: string, resource: string, fields: string[], ns: readonly string[] = ['-A']): Listing => ({
   name, cols: fields.length, tab: true,
-  args: ['get', resource, ...LH, `--chunk-size=${CHUNK_SIZE}`, '-o', `jsonpath={range .items[*]}${fields.map(f => `{${f}}`).join('{"\\t"}')}{"\\n"}{end}`],
+  args: ['get', resource, ...ns, `--chunk-size=${CHUNK_SIZE}`, '-o', `jsonpath={range .items[*]}${fields.map(f => (f.startsWith('{') ? f : `{${f}}`)).join('{"\\t"}')}{"\\n"}{end}`],
 })
+
+const SVC_LABEL = 'kubernetes.io/service-name'
+const SVC_HEADLESS = 'service.kubernetes.io/headless'
+const SVC_MANAGED_BY = 'endpointslice.kubernetes.io/managed-by'
 
 export const LISTINGS = {
   nodes: list('nodes', 'nodes', ['.metadata.name', '.status.addresses[?(@.type=="InternalIP")].address', '.status.conditions[?(@.type=="Ready")].status']),
@@ -37,9 +46,13 @@ export const LISTINGS = {
     '.metadata.ownerReferences[?(@.controller==true)].kind', '.metadata.ownerReferences[?(@.controller==true)].name',
     '.spec.nodeName', '.status.podIPs[*].ip', '.spec.hostNetwork',
   ]),
-  backups: tabList('backups', 'backups.longhorn.io', ['.metadata.name', '.status']),
-  volumes: tabList('volumes', 'volumes.longhorn.io', ['.metadata.name', '.spec.size', '.status.actualSize', '.metadata.labels']),
-  recurringJobs: tabList('recurringJobs', 'recurringjobs.longhorn.io', ['.metadata.name', '.spec']),
+  pvcs: tabList('pvcs', 'persistentvolumeclaims', ['.metadata.namespace', '.metadata.name', '.status.phase', '.status.capacity.storage', '.spec.storageClassName', '.spec.volumeName']),
+  // One "e<ready>," token per endpoint (not per address): etrue, efalse, or a bare e when ready is nil (counts as ready, per the API). A slice with `endpoints: null` gives an empty cell.
+  endpointSlices: tabList('endpointSlices', 'endpointslices.discovery.k8s.io', ['.metadata.namespace', '.addressType', '.metadata.labels', '{range .endpoints[*]}{"e"}{.conditions.ready}{","}{end}']),
+  certificates: list('certificates', 'certificates.cert-manager.io', ['.metadata.namespace', '.metadata.name', '.status.conditions[?(@.type=="Ready")].status', '.status.notAfter', '.status.renewalTime']),
+  backups: tabList('backups', 'backups.longhorn.io', ['.metadata.name', '.status'], LH),
+  volumes: tabList('volumes', 'volumes.longhorn.io', ['.metadata.name', '.spec.size', '.status.actualSize', '.metadata.labels'], LH),
+  recurringJobs: tabList('recurringJobs', 'recurringjobs.longhorn.io', ['.metadata.name', '.spec'], LH),
 } as const
 
 const val = (s: string | undefined): string | null => (s === undefined || s === '<none>' || s === '' ? null : s)
@@ -66,9 +79,40 @@ const jsonMap = (s: string | undefined): Record<string, unknown> | null => {
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null)
 const numOf = (v: unknown): number | null => num(v === undefined || v === null ? undefined : String(v))
 
+const condition = (s: string | undefined): 'True' | 'False' | 'Unknown' | null => (s === 'True' || s === 'False' || s === 'Unknown' ? s : null)
+
+/** The endpoint tokens of one slice: efalse is not ready; etrue or a bare e (nil ready) is ready. */
+const endpointCounts = (s: string | undefined): { ready: number; notReady: number } => {
+  const t = (s ?? '').split(',').filter(Boolean)
+  const notReady = t.filter(x => x === 'efalse').length
+  return { ready: t.length - notReady, notReady }
+}
+
 export interface Snapshot {
   nodes: Array<{ name: string; internalIPs: string[]; ready: 'True' | 'False' | 'Unknown' | null }>
   pods: Array<{ uid: string; namespace: string; name: string; ownerKind: string | null; ownerName: string | null; node: string | null; podIPs: string[]; hostNetwork: boolean }>
+  /** DCO-F1 listings. Each is null when it failed (CRD absent, Forbidden, too large); none holds a Secret. */
+  cluster: {
+    ok: boolean
+    /** One `<listing>: <reason>` per failed listing, joined by `; `. */
+    error?: string
+    /** The reason per failed listing, so a consumer need not parse `error`. */
+    errors: Partial<Record<'pvcs' | 'endpointSlices' | 'certificates', string>>
+    items: {
+      /** Usage is not available from kubectl get; Longhorn volumes carry actualSize. */
+      pvcs: Array<{ namespace: string; name: string; phase: string | null; capacity: string | null; storageClass: string | null; volume: string | null }> | null
+      /**
+       * Per Service: endpoints (not addresses) summed over its slices of one address family, then the
+       * max across families (a dual-stack Service has one slice per family with the same endpoints).
+       * Slices without the service-name label are skipped. notReady includes terminating endpoints
+       * (ready=false during a rollout). 0 ready / 0 notReady cannot tell scaled-to-zero apart from
+       * no matching pods, so F4 has to handle that case. headless: any slice carries
+       * service.kubernetes.io/headless; managedBy comes from the first slice.
+       */
+      endpointSlices: Array<{ namespace: string; service: string; ready: number; notReady: number; headless: boolean; managedBy: string | null }> | null
+      certificates: Array<{ namespace: string; name: string; ready: 'True' | 'False' | 'Unknown' | null; notAfter: string | null; renewalTime: string | null }> | null
+    }
+  }
   longhorn: {
     ok: boolean
     /** One `<listing>: <reason>` per failed listing, joined by `; `. */
@@ -97,12 +141,23 @@ const exec = async <T = string[]>(l: Listing, map: (r: string[]) => T = (r => r)
 
 /**
  * Nodes and pods must succeed (a failure, including output over maxBuffer, rejects).
- * Longhorn may be absent or forbidden: nodes and pods are still returned, with `longhorn.ok=false`
- * and each failed listing null.
+ * Longhorn and the cluster listings (PVCs, EndpointSlices, cert-manager Certificates) are best-effort:
+ * a listing that is absent, forbidden, too large or unparsable is null and its block has ok=false;
+ * nodes and pods are still returned.
  */
 export async function collectSnapshot(): Promise<Snapshot> {
-  const [nodes, pods, lh] = await Promise.all([
+  const [nodes, pods, cl, lh] = await Promise.all([
     exec(LISTINGS.nodes), exec(LISTINGS.pods),
+    Promise.allSettled([
+      exec(LISTINGS.pvcs, ([namespace, name, phase, capacity, storageClass, volume]) => ({ namespace, name, phase: val(phase), capacity: val(capacity), storageClass: val(storageClass), volume: val(volume) })),
+      exec(LISTINGS.endpointSlices, ([namespace, addressType, labels, endpoints]) => {
+        const lb = jsonMap(labels) ?? {}
+        return { namespace, addressType, service: str(lb[SVC_LABEL]), headless: SVC_HEADLESS in lb, managedBy: str(lb[SVC_MANAGED_BY]), ...endpointCounts(endpoints) }
+      }),
+      exec(LISTINGS.certificates, ([namespace, name, ready, notAfter, renewalTime]) => ({
+        namespace, name, ready: condition(ready), notAfter: val(notAfter), renewalTime: val(renewalTime),
+      })),
+    ]),
     Promise.allSettled([
       exec(LISTINGS.backups, ([name, status]) => {
         const st = jsonMap(status) ?? {}
@@ -117,12 +172,45 @@ export async function collectSnapshot(): Promise<Snapshot> {
       }),
     ]),
   ])
-  const failed = lh.flatMap(r => r.status === 'rejected' ? [(r.reason as Error).message] : [])
+  const failures = (rs: PromiseSettledResult<unknown>[]) => rs.flatMap(r => r.status === 'rejected' ? [(r.reason as Error).message] : [])
+  const failed = failures(lh), clFailed = failures(cl)
+  const names = ['pvcs', 'endpointSlices', 'certificates'] as const
+  const errors: Snapshot['cluster']['errors'] = {}
+  cl.forEach((r, i) => { if (r.status === 'rejected') errors[names[i]] = (r.reason as Error).message })
+  const families = new Map<string, Map<string, { ready: number; notReady: number }>>()
+  const services = new Map<string, { namespace: string; service: string; ready: number; notReady: number; headless: boolean; managedBy: string | null }>()
+  if (cl[1].status === 'fulfilled') {
+    for (const e of cl[1].value) {
+      if (e.service === null) continue
+      const k = `${e.namespace}/${e.service}`
+      const byType = families.get(k) ?? new Map<string, { ready: number; notReady: number }>()
+      const f = byType.get(e.addressType) ?? { ready: 0, notReady: 0 }
+      f.ready += e.ready; f.notReady += e.notReady
+      byType.set(e.addressType, f); families.set(k, byType)
+      const cur = services.get(k) ?? { namespace: e.namespace, service: e.service, ready: 0, notReady: 0, headless: false, managedBy: e.managedBy }
+      cur.headless ||= e.headless
+      services.set(k, cur)
+    }
+    for (const [k, byType] of families) {
+      const cur = services.get(k)!
+      for (const f of byType.values()) { cur.ready = Math.max(cur.ready, f.ready); cur.notReady = Math.max(cur.notReady, f.notReady) }
+    }
+  }
   return {
     nodes: nodes.map(([name, ips, ready]) => ({ name, internalIPs: csv(ips), ready: ready === 'True' || ready === 'False' || ready === 'Unknown' ? ready : null })),
     pods: pods.map(([uid, namespace, name, ownerKind, ownerName, node, ips, hostNet]) => ({
       uid, namespace, name, ownerKind: val(ownerKind), ownerName: val(ownerName), node: val(node), podIPs: csv(ips), hostNetwork: hostNet === 'true',
     })),
+    cluster: {
+      ok: clFailed.length === 0,
+      ...(clFailed.length ? { error: clFailed.join('; ') } : {}),
+      errors,
+      items: {
+        pvcs: cl[0].status === 'fulfilled' ? cl[0].value : null,
+        endpointSlices: cl[1].status === 'fulfilled' ? [...services.values()] : null,
+        certificates: cl[2].status === 'fulfilled' ? cl[2].value : null,
+      },
+    },
     longhorn: {
       ok: failed.length === 0,
       ...(failed.length ? { error: failed.join('; ') } : {}),

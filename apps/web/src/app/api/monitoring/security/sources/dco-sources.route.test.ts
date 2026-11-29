@@ -16,7 +16,7 @@ vi.mock('@/lib/db', () => ({
   prisma: {
     sourceHealth: { findMany: vi.fn(async () => h.global) },
     environmentSourceHealth: { findMany: vi.fn(async () => h.env) },
-    environment: { findMany: vi.fn(async () => h.envs) },
+    environment: { findMany: vi.fn(async (a?: any) => (a?.where?.type ? h.envs.filter((e: any) => e.type === a.where.type) : h.envs)) },
     securityEvent: { groupBy: vi.fn(async (): Promise<any[]> => []) },
   },
 }))
@@ -36,7 +36,7 @@ async function sources(): Promise<any[]> {
 beforeEach(() => {
   h.global = []
   h.env = []
-  h.envs = [{ id: 'envA', name: 'prod' }, { id: 'envB', name: 'lab' }]
+  h.envs = [{ id: 'envA', name: 'prod', type: 'cluster' }, { id: 'envB', name: 'lab', type: 'cluster' }]
 })
 
 describe('sources route: DCO catalog', () => {
@@ -56,7 +56,7 @@ describe('sources route: DCO catalog', () => {
   })
 
   it('env A stale + env B healthy shows both; an env without a row is not_configured', async () => {
-    h.envs.push({ id: 'envC', name: 'dev' })
+    h.envs.push({ id: 'envC', name: 'dev', type: 'cluster' })
     h.env = [row('k8s_inventory', 'envA', 5 * 60_000), row('k8s_inventory', 'envB', 1000)]
     const inv = (await sources()).filter(s => s.source === 'k8s_inventory')
     const by = Object.fromEntries(inv.map(s => [s.environmentId, s]))
@@ -79,5 +79,22 @@ describe('sources route: DCO catalog', () => {
   it('legacy per-env sources (falco) are still collapsed per name', async () => {
     h.env = [row('falco', 'envA', 1000), row('falco', 'envB', 2000)]
     expect((await sources()).filter(s => s.source === 'falco')).toHaveLength(1)
+  })
+
+  it('gateway_inbound rows stay per environment (one fresh, one stale), with names and their own status', async () => {
+    h.envs = [{ id: 'envA', name: 'prod', type: 'cluster' }, { id: 'envB', name: 'lab', type: 'docker' }]
+    h.env = [row('gateway_inbound', 'envA', 1000, 180_000), row('gateway_inbound', 'envB', 10 * 60_000, 180_000)]
+    const gw = (await sources()).filter(s => s.source === 'gateway_inbound')
+    const by = Object.fromEntries(gw.map(s => [s.environmentId, s]))
+    expect(gw).toHaveLength(2)
+    expect(by.envA).toMatchObject({ status: 'healthy', environmentName: 'prod' })
+    expect(by.envB).toMatchObject({ status: 'down', environmentName: 'lab' })
+  })
+
+  it('returns the catalog label for integration sources and null for others', async () => {
+    h.global = [row('vault_reach', null, 1000), row('mystery_src', null, 1000)]
+    const out = await sources()
+    expect(out.find(s => s.source === 'vault_reach')).toMatchObject({ label: 'Vault reachable' })
+    expect(out.find(s => s.source === 'mystery_src')).toMatchObject({ label: null })
   })
 })
