@@ -543,15 +543,17 @@ if [[ "$(id -u)" == "0" && -d /run/systemd/system ]]; then
   if [[ ! -f /etc/orion/heartbeat.env ]]; then
     install -d -m 755 /etc/orion
     ( umask 077
-      printf 'DEPLOY_DIR=%s\nHEALTH_URL=http://%s:3000/api/health\n' "$DEPLOY_DIR" "${ORION_BIND_ADDR:-127.0.0.1}"
-      [[ -n "${NTFY_URL:-}" ]] && printf 'NTFY_URL=%s\nNTFY_TOPIC=%s\n' "$NTFY_URL" "${NTFY_TOPIC:-orion-soc}"
-      true ) > /etc/orion/heartbeat.env
+      { printf 'DEPLOY_DIR=%s\nHEALTH_URL=http://%s:3000/api/health\n' "$DEPLOY_DIR" "${ORION_BIND_ADDR:-127.0.0.1}"
+        [[ -n "${NTFY_URL:-}" ]] && printf 'NTFY_URL=%s\nNTFY_TOPIC=%s\n' "$NTFY_URL" "${NTFY_TOPIC:-orion-soc}"
+        true; } > /etc/orion/heartbeat.env )
   fi
+  chmod 600 /etc/orion/heartbeat.env # also fixes a file an earlier run created world-readable
+  grep -q '^NTFY_URL=.' /etc/orion/heartbeat.env && ch=' and ntfy' || ch=''
   systemctl daemon-reload && systemctl enable --now orion-heartbeat.timer >/dev/null 2>&1 \
-    && echo "Host heartbeat timer enabled (alerts go to the journal${NTFY_URL:+ and ntfy}; see deploy/dco/README.md)." \
+    && echo "Host heartbeat timer enabled (alerts go to the journal${ch}; see deploy/dco/README.md)." \
     || echo "NOTE: could not enable orion-heartbeat.timer (see deploy/dco/README.md)."
 else
-  echo "NOTE: not root or no systemd — host heartbeat not installed (see deploy/dco/README.md)."
+  echo "NOTE: not root or no systemd — host heartbeat not installed or updated; see \"Manual install (as root)\" in deploy/dco/README.md."
 fi
 
 # Warn about unpinned image tags (SOC2 LOW finding)

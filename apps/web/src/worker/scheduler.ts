@@ -75,7 +75,7 @@ export function workerJobs(): ScheduledJob[] {
     { name: 'DCO k8s inventory sync',       intervalMs: MINUTE, fn: runK8sInventorySync },
     // Power probes (TCP, Redfish) and power-window checks (§5.3); writes nothing until an asset has a probe or a window is open.
     { name: 'DCO power probe',              intervalMs: MINUTE, fn: () => runPowerProbe() },
-    // Expected containers (docker-read-proxy) and Vault seal state (§7, §9); writes nothing until a host is tagged docker_read.
+    // Expected containers (docker-read-proxy) and Vault seal state (§7, §9); containers: writes nothing until a host is tagged docker_read; Vault: always checked, writes only on a seal.
     { name: 'DCO container and Vault health', intervalMs: MINUTE, fn: runDcoHealth },
     // Application-layer CrowdSec blocklist. Independent of the pollers so a slow
     // LAPI doesn't block event ingestion; has its own internal debounce.

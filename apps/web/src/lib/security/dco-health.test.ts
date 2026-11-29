@@ -82,6 +82,24 @@ describe('container health', () => {
     expect(events()[0].title).toMatch(/\(recovered\)$/)
   })
 
+  it('a problem still inside its grace does not retitle the open event: exited then removed stays open until the container runs', async () => {
+    await poll(0, { postgres: {} })
+    await poll(1, { postgres: { state: 'exited', exitCode: 1 } }); await poll(4, { postgres: { state: 'exited', exitCode: 1 } })
+    expect(events()).toHaveLength(1)
+    await poll(5, {}) // removed: 'missing' only fires after its own grace
+    expect(events()[0].title).toBe('Expected container not running: postgres')
+    await poll(6, { postgres: {} })
+    expect(events()[0].title).toBe('Expected container not running: postgres (recovered)')
+  })
+
+  it('a crash loop that ends with the container exited is not retitled recovered', async () => {
+    await poll(0, { postgres: {} })
+    for (const [m, n] of [[1, 1], [2, 2], [3, 3]] as const) await poll(m, { postgres: { restartCount: n } })
+    expect(events()[0].type).toBe('dco.container.restarting')
+    await poll(4, { postgres: { state: 'exited', restartCount: 3 } }); await poll(5, { postgres: { state: 'exited', restartCount: 3 } })
+    expect(events()[0].title).toBe('Expected container crash-looping: postgres')
+  })
+
   it('a stopped expectation, a disabled row, a muted host and a service name with "scan" never leak into titles', async () => {
     const [row] = h.db.t.expectedContainer, [asset] = h.db.t.asset
     row.expectedState = 'stopped'
@@ -130,6 +148,7 @@ describe('Vault seal state', () => {
 
   it('sealed = one sev-90 event, kept across polls; unsealed retitles the same event with the duration', async () => {
     expect(await runVaultHealth(at(0), fetcher({ sealed: true }))).toBe('sealed')
+    expect(events()).toEqual([]) // inside the grace: a Vault restart is sealed until the unsealer's next poll
     await runVaultHealth(at(5), fetcher({ sealed: true }))
     expect(events()).toHaveLength(1)
     expect(events()[0]).toMatchObject({ type: 'dco.vault.sealed', source: 'vault_seal', severity: 90, title: 'Vault is sealed' })
@@ -142,11 +161,28 @@ describe('Vault seal state', () => {
   })
 
   it('a second seal is a new event; an unreachable or malformed answer raises nothing and keeps the state', async () => {
-    await runVaultHealth(at(0), fetcher({ sealed: true }))
+    await runVaultHealth(at(0), fetcher({ sealed: true })); await runVaultHealth(at(2), fetcher({ sealed: true }))
     expect(await runVaultHealth(at(1), async () => { throw new Error('refused') })).toBe('unreachable')
     expect(await runVaultHealth(at(2), fetcher({ errors: ['x'] }))).toBe('unreachable')
     expect(JSON.parse(sealedAt().value)).toBe(at(0).toISOString())
-    await runVaultHealth(at(3), fetcher({ sealed: false })); await runVaultHealth(at(60), fetcher({ sealed: true }))
+    await runVaultHealth(at(3), fetcher({ sealed: false })); await runVaultHealth(at(60), fetcher({ sealed: true })); await runVaultHealth(at(62), fetcher({ sealed: true }))
     expect(events().map((e: any) => e.dedupKey)).toEqual([`dco.vault.sealed:${at(0).toISOString()}`, `dco.vault.sealed:${at(60).toISOString()}`])
+  })
+
+  it('a seal that ends inside the grace raises no event and clears the state; an uninitialized Vault (fresh install) is not a seal', async () => {
+    await runVaultHealth(at(0), fetcher({ sealed: true })); await runVaultHealth(at(1), fetcher({ sealed: false }))
+    expect(events()).toEqual([])
+    expect(JSON.parse(sealedAt().value)).toBeNull()
+    expect(await runVaultHealth(at(10), fetcher({ sealed: true, initialized: false }))).toBe('not_initialized')
+    await runVaultHealth(at(20), fetcher({ sealed: true, initialized: false }))
+    expect(events()).toEqual([])
+  })
+
+  it('a readable answer refreshes the vault_seal health row; an unreachable Vault does not', async () => {
+    h.db.prisma.sourceHealth.upsert.mockClear()
+    await runVaultHealth(at(0), async () => { throw new Error('refused') })
+    expect(h.db.prisma.sourceHealth.upsert).not.toHaveBeenCalled()
+    await runVaultHealth(at(1), fetcher({ sealed: false }))
+    expect(h.db.prisma.sourceHealth.upsert).toHaveBeenCalledWith(expect.objectContaining({ where: { source: 'vault_seal' } }))
   })
 })

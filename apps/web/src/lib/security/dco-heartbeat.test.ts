@@ -2,9 +2,10 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const SCRIPT = resolve(process.cwd(), '../../deploy/dco/orion-heartbeat.sh')
+const SCRIPT = fileURLToPath(new URL('../../../../../deploy/dco/orion-heartbeat.sh', import.meta.url))
 let dir: string
 const stub = (name: string, body: string) => { const p = join(dir, 'bin', name); writeFileSync(p, `#!/bin/bash\n${body}\n`); chmodSync(p, 0o755) }
 const fail = (what: 'curl' | 'docker', on: boolean) => { const f = join(dir, `${what}.fail`); if (on) writeFileSync(f, ''); else rmSync(f, { force: true }) }
@@ -26,6 +27,9 @@ describe('heartbeat decision logic', () => {
   it('alerts on exactly the FAIL_AFTER-th consecutive failure, reminds every REPEAT_EVERY runs after, and says nothing in between', () => {
     expect([0, 1, 2, 3, 4, 5, 6, 7, 8].map(n => decide(String(n), '1', 'fail'))).toEqual(['none', 'none', 'alert', 'none', 'none', 'none', 'remind', 'none', 'none'])
   })
+  it('an alert that was not delivered (alerted = 0) is retried on every later failed run', () => {
+    expect([2, 3, 4, 5].map(n => decide(String(n), '0', 'fail'))).toEqual(['alert', 'alert', 'alert', 'alert'])
+  })
   it('an OK run is silent unless an alert had gone out, then it reports recovery', () => {
     expect([decide('0', '0', 'ok'), decide('2', '0', 'ok'), decide('5', '1', 'ok')]).toEqual(['none', 'none', 'recovered'])
   })
@@ -40,6 +44,33 @@ describe('heartbeat script', () => {
     expect(r.stderr).toMatch(/^<3>orion-heartbeat: Orion is down on .*: Orion \/api\/health is failing; 3 checks in a row failed/)
     expect(run().stderr).toBe('') // already alerted: no repeat until REPEAT_EVERY
     expect(calls('ntfy.log')).toEqual([])
+  })
+
+  it('names every failing reason when both checks fail', () => {
+    fail('curl', true); fail('docker', true)
+    for (let i = 0; i < 2; i++) run()
+    expect(run().stderr).toContain("Orion /api/health is failing; Orion's Postgres is not ready; 3 checks")
+  })
+
+  it('an alert no external channel received is not recorded as sent and is retried on the next failed run', () => {
+    fail('curl', true); writeFileSync(join(dir, 'ntfy.fail'), '')
+    const env = { NTFY_URL: 'https://ntfy.example.com' }
+    run(env); run(env)
+    expect(run(env).stderr).toContain('ntfy notification failed')
+    expect(existsSync(join(dir, 'state', 'alerted'))).toBe(false)
+    expect(run(env).stderr).toContain('Orion is down on')
+    rmSync(join(dir, 'ntfy.fail'))
+    run(env)
+    expect(existsSync(join(dir, 'state', 'alerted'))).toBe(true)
+    expect(run(env).stderr).toBe('')
+  })
+
+  it('refuses a FAIL_AFTER or REPEAT_EVERY that is not a positive integer (an inline comment in the env file), with a journal error', () => {
+    for (const env of [{ FAIL_AFTER: '3  # x' }, { REPEAT_EVERY: '0' }, { FAIL_AFTER: '0' }]) {
+      const r = run(env)
+      expect(r.status).not.toBe(0)
+      expect(r.stderr).toMatch(/^<3>orion-heartbeat: /)
+    }
   })
 
   it('a Postgres that is not ready counts as down even though /api/health answers', () => {

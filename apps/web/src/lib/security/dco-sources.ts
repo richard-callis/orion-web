@@ -14,6 +14,7 @@ export const DCO_GLOBAL_SOURCES: Readonly<Record<string, number>> = {
   power_probe: 3 * 60_000,
   bmc: 10 * 60_000,
   containers: 3 * 60_000, // docker-read-proxy reads of the expected containers (slice 1d-b)
+  vault_seal: 3 * 60_000, // unauthenticated Vault seal-status reads (slice 1d-b)
   flows_edge: 5 * 60_000,
   dns: 10 * 60_000,
   udm_ids: 10 * 60_000,

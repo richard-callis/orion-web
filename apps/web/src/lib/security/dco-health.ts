@@ -75,7 +75,9 @@ async function applyContainer(a: AssetRow, row: Row, o: Obs, now: Date) {
   if (loop) loops.set(row.id, loop); else loops.delete(row.id)
   await prisma.expectedContainer.update({ where: { id: row.id }, data: { observedState: o.state, health: o.health, restartCount: o.restartCount, exitCode: o.exitCode, lastSeenAt: now, stateSince: since } })
   const problem = row.expectedState === 'running' ? classify(o, loop?.n ?? 0, since, now) : null
-  if (!problem) { if (changed || (prev && !loop)) await recover(row.id, now); return }
+  // Retitle only when the container is actually fine, not merely inside the grace of a new problem.
+  const allClear = row.expectedState !== 'running' || (o.state === 'running' && o.health !== 'unhealthy' && !loop)
+  if (!problem) { if (allClear && (changed || (prev && !loop))) await recover(row.id, now); return }
   if (a.muteUntil && a.muteUntil > now) return
   const key = `dco.container:${row.id}:${problem}:${(problem === 'restarting' ? loop!.since : since).toISOString()}`
   await emit(`dco.container.${problem}`, 'containers', SEVERITY[problem], WHAT[problem] + titleSlug(row.service), key,
@@ -97,16 +99,19 @@ export async function runContainerHealth(now = new Date(), get: Get | null = pro
 }
 
 const SEALED_KEY = 'dco.vault.sealedSince'
-/** A sealed Vault stops every secret read and every ExternalSecret sync: sev 90, one event per seal, retitled when unsealed. Unreachable Vault is not a seal state: it raises nothing here. */
+/** A sealed Vault stops every secret read and every ExternalSecret sync: sev 90, one event per seal that outlasts the grace (a Vault restart starts sealed until the unsealer's next poll), retitled when unsealed. An unreachable Vault raises nothing here; the vault_seal source goes stale. */
 export async function runVaultHealth(now = new Date(), fetcher: typeof vaultFetch = vaultFetch) {
-  let sealed: unknown
-  try { sealed = ((await (await fetcher(`${VAULT_ADDR}/v1/sys/seal-status`)).json()) as { sealed?: unknown }).sealed } catch { return 'unreachable' }
+  let b: { sealed?: unknown; initialized?: unknown }
+  try { b = (await (await fetcher(`${VAULT_ADDR}/v1/sys/seal-status`, { signal: AbortSignal.timeout(8000) })).json()) as typeof b } catch { return 'unreachable' }
+  const sealed = b.sealed
   if (typeof sealed !== 'boolean') return 'unreachable'
+  await prisma.sourceHealth.upsert({ where: { source: 'vault_seal' }, update: { lastSeenAt: now }, create: { source: 'vault_seal', lastSeenAt: now, staleAfterMs: DCO_GLOBAL_SOURCES.vault_seal } })
+  if (b.initialized === false) return 'not_initialized' // a fresh install reports sealed until the setup wizard has run
   const sinceIso = await getConfigJson<string>(SEALED_KEY)
   if (sealed) {
     const since = sinceIso ?? now.toISOString()
     if (!sinceIso) await setConfigJson(SEALED_KEY, since)
-    await emit('dco.vault.sealed', 'vault_seal', 90, 'Vault is sealed', `dco.vault.sealed:${since}`, { sealedSince: since }, now)
+    if (now.getTime() - Date.parse(since) >= GRACE_MS) await emit('dco.vault.sealed', 'vault_seal', 90, 'Vault is sealed', `dco.vault.sealed:${since}`, { sealedSince: since }, now)
   } else if (sinceIso) {
     const key = `dco.vault.sealed:${sinceIso}`
     const mins = Math.max(1, Math.round((now.getTime() - Date.parse(sinceIso)) / 60_000))
