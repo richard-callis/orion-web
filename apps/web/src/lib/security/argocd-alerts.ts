@@ -65,7 +65,7 @@ const explainedByChildren = (a: ArgoApp, cond: Cond, byName: ReadonlyMap<string,
   return unhealthy.length > 0 && unhealthy.every(r => { const c = r.kind === 'Application' && r.name !== a.name ? byName.get(r.name) : undefined; return !!c && conditionsOf(c).includes(cond) })
 }
 
-/** One environment's evaluation. 'skipped' = no Argo CD data, 'stale' = the watcher stopped reporting (the source-health row alerts; no app state is judged from old data). */
+/** One environment's evaluation. 'skipped' = no Argo CD data and no saved alert state (data that was dropped with alerts open resolves them as removed and returns 'ok'), 'stale' = the watcher stopped reporting (the source-health row alerts; no app state is judged from old data). */
 export async function evaluateArgoCD(env: { id: string; metadata: unknown }, now: Date): Promise<'skipped' | 'stale' | 'ok'> {
   const meta = ((env.metadata ?? {}) as { argocd?: ArgoMeta }).argocd
   const apps = Array.isArray(meta?.applications) ? meta.applications.filter(a => a && typeof a.name === 'string') : []

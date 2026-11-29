@@ -1,6 +1,7 @@
 /**
  * Argo CD alerting job (every minute): judges the Application state the gateway watcher already stored in
- * Environment.metadata.argocd. Writes nothing for an environment without Argo CD data; its `argocd` source-health
+ * Environment.metadata.argocd. Writes no source-health row for an environment without Argo CD data (if its data was
+ * just dropped, any open alerts are retitled "(removed)" and its alert state cleared); the `argocd` source-health
  * row (lastSeenAt = the watcher's last report) exists only while there is data, so the stale check alerts when
  * the watcher goes quiet and an environment that never had Argo CD stays "not configured".
  */
