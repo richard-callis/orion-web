@@ -48,6 +48,14 @@ describe('k8s nodes', () => {
     expect(h.db.t.asset).toHaveLength(1) // found through the alias from now on
   })
 
+  it('an upgraded node whose MAC is locally administered keeps exempting while it is in snapshots, so it is not flagged random', async () => {
+    const uni = (m: number) => syncUnifi({ clients: [{ mac: '52:54:00:00:00:11', ip: '10.0.0.11' }], users: [], devices: [], networks: [] }, [{ name: 'iot', cidr: '10.0.0.0/24', trust: 'iot' }], new Set(), at(m))
+    await uni(0)
+    await syncK8s(ENV, snap([node('n1', '10.0.0.11')]), at(1))
+    await uni(2)
+    expect(h.db.t.asset.find((a: any) => a.key === 'mac:52:54:00:00:00:11')).toMatchObject({ kind: 'k8s_node', macRandomised: false })
+  })
+
   it('a node whose second NIC was seen as its own client is merged into the node', async () => {
     await syncUnifi({ clients: [{ mac: 'aa:bb:cc:00:00:11', ip: '10.0.0.11' }, { mac: 'aa:bb:cc:00:00:12', ip: '10.0.1.11' }], users: [], devices: [], networks: [] }, [], new Set(), at(0))
     await syncK8s(ENV, snap([node('n1', '10.0.0.11', '10.0.1.11')]), at(1))

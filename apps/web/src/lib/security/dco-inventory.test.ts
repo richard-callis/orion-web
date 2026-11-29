@@ -311,6 +311,7 @@ describe('random-MAC exemptions and title hygiene (known gaps from #30)', () => 
     h.db.t.assetAddress.find((a: any) => a.value === '10.0.20.9').validTo = at(1) // the node now holds the IP
     const k8sNode = await h.db.prisma.asset.create({ data: { key: 'k8s:e/n', kind: 'k8s_node', name: 'n', firstSeen: at(1) } })
     await h.db.prisma.assetAddress.create({ data: { assetId: k8sNode.id, kind: 'ipv4', value: '10.0.20.9', source: 'k8s', firstSeen: at(1), lastSeen: at(1) } })
+    await h.db.prisma.assetAddress.create({ data: { assetId: k8sNode.id, kind: 'k8s_node', value: 'e/n', source: 'k8s', firstSeen: at(1), lastSeen: at(1) } })
     await later([{ mac: other, ip: '10.0.20.9' }])
     expect(find(other).macRandomised).toBe(false)
   })
