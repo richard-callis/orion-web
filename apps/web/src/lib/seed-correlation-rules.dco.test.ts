@@ -63,6 +63,15 @@ describe('DCO power/host correlation rules', () => {
     expect(drafts.every(d => d.hostKey === 'asset-1')).toBe(true) // the matched event's rawEvent.assetId
   })
 
+  it('container health (sev >= 50) and a sealed Vault (sev 90) match their own rules by type and source; other sources and low severities do not', async () => {
+    const names = ['dco_container', 'dco_vault_sealed']
+    for (const n of names) expect(h.upserts.find(u => u.name === n)).toMatchObject({ ruleType: 'pattern', environmentId: null, enabled: true, severity: 60 })
+    h.events = [ev({ type: 'dco.container.missing', source: 'unifi' }), ev({ type: 'dco.container.unhealthy', source: 'containers', severity: 40 }), ev({ type: 'dco.vault.sealed', source: 'vault_seal', severity: 50 }), ev({ type: 'dco.vault.sealed', source: 'containers', severity: 90 })]
+    expect((await run(names)).drafts).toEqual([])
+    h.events.push(ev({ type: 'dco.container.missing', source: 'containers', severity: 70 }), ev({ type: 'dco.container.unhealthy', source: 'containers', severity: 50 }), ev({ type: 'dco.vault.sealed', source: 'vault_seal', severity: 90, rawEvent: {} }))
+    expect((await run(names)).drafts.map(d => d.ruleName).sort()).toEqual(names)
+  })
+
   it('an event already linked to an incident is not matched again, so one dco.host.down yields exactly one incident', async () => {
     h.events = [ev({ type: 'dco.host.down' })]
     for (let i = 0; i < 4; i++) await runCorrelator() // the real linking step, then later runs
