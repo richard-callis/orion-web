@@ -204,17 +204,18 @@ external prober (design §7 option 3), which this does not replace.
 Setup, as root, after creating the webhook (Discord: channel → Integrations → Webhooks → New Webhook → Copy URL):
 
 ```sh
+install -m 755 /opt/orion/deploy/dco/notify-discord.sh /usr/local/bin/orion-notify-discord   # unless bootstrap.sh ran as root (see Manual install)
 read -r -s -p 'Webhook URL: ' u; echo
 ( umask 077; printf '%s\n' "$u" > /etc/orion/discord-heartbeat ); unset u
 echo 'NOTIFY_CMD=/usr/local/bin/orion-notify-discord' >> /etc/orion/heartbeat.env   # skip if a deploy already added it
 ```
 
-A later `bootstrap.sh` run adds the `NOTIFY_CMD` line itself once the file exists (never over a `NOTIFY_CMD` you set). Test it: `/usr/local/bin/orion-notify-discord "Test" "Heartbeat test"` and watch the channel; the exit status is 0 on success.
+A later `bootstrap.sh` run as root adds the `NOTIFY_CMD` line itself once the file exists (never over a `NOTIFY_CMD` you set; `NOTIFY_CMD` takes a single command, so another one there means Discord is not wired, and bootstrap prints a NOTE). Test it: `( set -a; . /etc/orion/heartbeat.env; /usr/local/bin/orion-notify-discord Test 'Heartbeat test' ); echo $?` and watch the channel; the exit status is 0 on success.
 
 - **Change the target at runtime** (new channel, rotated or deleted webhook): write the new URL to the same file (`install -m 600` or the `umask 077` line above). The script reads the file on every call, so the next message goes to the new target with no restart and no redeploy. To use another path, set `DISCORD_WEBHOOK_FILE=/path` in `heartbeat.env`. Removing the file stops this channel only (ntfy and the journal go on).
-- **The URL is a secret.** First line of a root-only file; the script refuses a file readable by group or others (exit 2), and takes the URL from a curl config on stdin, so it is in no argv, environment, journal or output. Only `https://discord.com/api/webhooks/<id>/<token>` and `discordapp.com` URLs are accepted.
-- **Behaviour.** Plain text, `**subject**` then the message, cut at 1500 characters, with `allowed_mentions: {parse: []}`: it never pings anyone (not `@everyone`, `@here` or a role). 10 s timeout; one retry after HTTP 429, waiting the `retry_after` Discord names (a wait over 10 s is not retried). Exit 0 posted, 1 Discord or the network failed, 2 the file or URL is unusable. The heartbeat discards NOTIFY_CMD's output and only logs "NOTIFY_CMD failed" to the journal; run the script by hand to see the reason.
-- If the webhook file does not exist yet, `NOTIFY_CMD` fails on each alert attempt and the heartbeat retries it on every failed run: so create the file first (the installer wires `NOTIFY_CMD` only when it exists).
+- **The URL is a secret.** First line of a root-only file; the script refuses a file with any group or other permission, or not owned by root (exit 2), and follows a symlink to its target for both checks, and takes the URL from a curl config on stdin, so it is in no argv, environment, journal or output. Only `https://discord.com/api/webhooks/<id>/<token>` and `discordapp.com` URLs are accepted.
+- **Behaviour.** Plain text, `**subject**` then the message, the subject cut at 200 and the message at 1700 characters (Discord's limit is 2000), with `allowed_mentions: {parse: []}`: it never pings anyone (not `@everyone`, `@here` or a role). 10 s timeout; one retry after HTTP 429, waiting the `retry_after` Discord names (a wait over 10 s is not retried). Exit 0 posted, 1 Discord or the network failed, 2 the file or URL is unusable. The heartbeat discards NOTIFY_CMD's output and only logs "NOTIFY_CMD failed" to the journal; run the script by hand to see the reason.
+- If the webhook file does not exist yet, `NOTIFY_CMD` fails on each alert attempt; the heartbeat retries the alert on later failed runs only while no channel has accepted it (with ntfy working, Discord misses that alert and gets the next reminder): so create the file first (the installer wires `NOTIFY_CMD` only when it exists).
 
 ## Manual install (as root)
 

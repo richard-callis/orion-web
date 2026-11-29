@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,7 +13,7 @@ const writeHook = (content: string, mode = 0o600) => { writeFileSync(hook, conte
 // curl stub: records argv and the stdin config, answers with the next code of the `codes` file (default 204), or exits with the code in `curl.exit`
 const stubCurl = (codes: string[], body = '', exitCode = 0) => {
   writeFileSync(join(dir, 'codes'), codes.join('\n') + '\n'); writeFileSync(join(dir, 'resp.json'), body)
-  stub('curl', `echo "$*" >> "${dir}/argv.log"; cat > "${dir}/stdin.log"; cp "${dir}/body.keep" /dev/null 2>/dev/null
+  stub('curl', `echo "$*" >> "${dir}/argv.log"; cat > "${dir}/stdin.log"
 for a in "$@"; do case "$prev" in --data-binary) cp "\${a#@}" "${dir}/body.json";; -o) cp "${dir}/resp.json" "$a";; esac; prev="$a"; done
 n=$(cat "${dir}/n" 2>/dev/null || echo 0); echo $((n+1)) > "${dir}/n"
 [ ${exitCode} -ne 0 ] && exit ${exitCode}
@@ -21,7 +21,7 @@ sed -n "$((n+1))p" "${dir}/codes" | grep . || echo 204`)
   stub('sleep', `echo "$*" >> "${dir}/sleep.log"`)
 }
 const run = (args: string[] = ['Orion is down', 'health failing'], env: Record<string, string> = {}) =>
-  spawnSync('bash', [SCRIPT, ...args], { encoding: 'utf8', env: { PATH: `${join(dir, 'bin')}:${process.env.PATH}`, DISCORD_WEBHOOK_FILE: hook, ...env } })
+  spawnSync('bash', [SCRIPT, ...args], { encoding: 'utf8', env: { PATH: `${join(dir, 'bin')}:${process.env.PATH}`, DISCORD_WEBHOOK_FILE: hook, DISCORD_WEBHOOK_OWNER_UID: String(process.getuid!()), ...env } })
 const read = (f: string) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8') : '')
 const noUrlAnywhere = (r: { stdout: string, stderr: string }) => {
   for (const t of [r.stdout, r.stderr, read('argv.log')]) { expect(t).not.toContain('webhooks'); expect(t).not.toContain('example') }
@@ -39,6 +39,7 @@ describe('notify-discord.sh', () => {
     expect(r.status).toBe(0)
     expect(JSON.parse(read('body.json'))).toEqual({ content: '**Orion is down on host**\nOrion /api/health is failing; 3 checks in a row failed.', allowed_mentions: { parse: [] } })
     expect(read('stdin.log')).toBe(`url = "${URL_OK}"\n`)
+    expect(read('argv.log')).toMatch(/^-q -K - /)
     expect(read('argv.log')).toMatch(/--max-time 10 /)
     expect(r.stdout + r.stderr).toBe('')
     noUrlAnywhere(r)
@@ -91,11 +92,27 @@ describe('notify-discord.sh', () => {
     expect(read('argv.log')).toBe('')
   })
 
+  it('cuts long arguments so the content stays within Discord\'s 2000 characters', () => {
+    const r = run(['s'.repeat(1500), 'é'.repeat(1800)])
+    expect(r.status).toBe(0)
+    const c = JSON.parse(read('body.json')).content as string
+    expect(c.length).toBeLessThanOrEqual(2000)
+    expect(c).toBe(`**${'s'.repeat(200)}**\n${'é'.repeat(1700)}`)
+  })
+
+  it('judges a symlink by its target and refuses a file owned by another user', () => {
+    const real = join(dir, 'real'); writeFileSync(real, URL_OK + '\n', { mode: 0o600 }); chmodSync(real, 0o600)
+    rmSync(hook); symlinkSync(real, hook)
+    expect(run().status).toBe(0)
+    const r = run(undefined, { DISCORD_WEBHOOK_OWNER_UID: String(process.getuid!() + 1) })
+    expect(r.status).toBe(2); expect(r.stderr).toContain('owned by root'); noUrlAnywhere(r)
+  })
+
   it('refuses anything but an https Discord webhook URL, without echoing it', () => {
     for (const bad of ['http://discord.com/api/webhooks/1/x', 'https://discord.com.evil.example/api/webhooks/1/x', 'https://example.com/api/webhooks/1/x',
       'https://discord.com/api/webhooks/1/x/../y', 'https://discord.com/api/webhooks/abc/x', 'https://discord.com/api/webhooks/1/x?a=b', 'not a url']) {
       writeHook(bad + '\n')
-      const r = run(); expect(r.status, bad).toBe(2); expect(r.stdout + r.stderr).not.toContain('evil'); expect(read('argv.log')).toBe('')
+      const r = run(); expect(r.status, bad).toBe(2); expect(r.stdout + r.stderr).not.toContain(bad); noUrlAnywhere(r); expect(read('argv.log')).toBe('')
     }
   })
 

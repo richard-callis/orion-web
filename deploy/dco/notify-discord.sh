@@ -14,31 +14,34 @@ MAX_WAIT=10 # seconds; a 429 asking for more than this is not retried
 
 die() { echo "notify-discord: $2" >&2; exit "$1"; }
 
-# JSON string body of $1: escape \ and ", newlines and tabs become \n and \t, other control characters go
+# JSON string body of $1, cut to $2 characters: escape \ and ", newlines and tabs become \n and \t, other control characters go
 esc() {
-  local s="${1:0:1500}"
+  local LC_ALL=C.UTF-8 # count characters, not bytes, so the cut never splits a UTF-8 sequence
+  local s="${1:0:$2}"
   s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; s="${s//$'\t'/\\t}"
   printf '%s' "$s" | tr -d '\000-\037'
 }
 
 main() {
   [ "$#" -ge 2 ] || die 2 "usage: notify-discord.sh <subject> <message>"
-  [ -f "$FILE" ] && [ -r "$FILE" ] || die 2 "webhook file is missing or unreadable"
-  local mode; mode="$(stat -c %a "$FILE" 2>/dev/null)" || die 2 "cannot stat the webhook file"
-  [ $((8#$mode & 8#077)) -eq 0 ] || die 2 "webhook file must not be readable by group or others (chmod 600)"
-  local url; IFS= read -r url < "$FILE" || [ -n "$url" ]
+  [ -f "$FILE" ] && [ -r "$FILE" ] || die 2 "webhook file $FILE is missing or unreadable"
+  # stat -L: a symlink is judged by its target. The owner must be root (DISCORD_WEBHOOK_OWNER_UID is for the tests).
+  local mode uid; read -r mode uid < <(stat -L -c '%a %u' "$FILE" 2>/dev/null) && [ -n "$uid" ] || die 2 "cannot stat the webhook file"
+  [ $((8#$mode & 8#077)) -eq 0 ] || die 2 "webhook file must be accessible by its owner only (chmod 600)"
+  [ "$uid" = "${DISCORD_WEBHOOK_OWNER_UID:-0}" ] || die 2 "webhook file must be owned by root (chown root:root)"
+  local url=""; IFS= read -r url < "$FILE" || [ -n "$url" ] || die 2 "webhook file is empty"
   url="${url//[[:space:]]/}"
   [[ "$url" =~ ^https://(discord|discordapp)\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+$ ]] || die 2 "webhook file does not hold a Discord webhook URL"
 
   dir="$(mktemp -d)" || die 1 "cannot create a temp dir"
   trap 'rm -rf "$dir"' EXIT
-  printf '{"content":"**%s**\\n%s","allowed_mentions":{"parse":[]}}' "$(esc "$1")" "$(esc "$2")" > "$dir/body"
+  printf '{"content":"**%s**\\n%s","allowed_mentions":{"parse":[]}}' "$(esc "$1" 200)" "$(esc "$2" 1700)" > "$dir/body"
 
   local try code
   for try in 1 2; do
     # config on stdin (printf is a builtin): the URL is in no argv; curl's own stderr is dropped
-    code="$(printf 'url = "%s"\n' "$url" | curl -K - -sS --max-time 10 --connect-timeout 5 -o "$dir/resp" -w '%{http_code}' \
-      -H 'Content-Type: application/json' --data-binary "@$dir/body" 2>/dev/null)" || die 1 "request to Discord failed"
+    code="$(printf 'url = "%s"\n' "$url" | curl -q -K - -sS --max-time 10 --connect-timeout 5 -o "$dir/resp" -w '%{http_code}' \
+      -H 'Content-Type: application/json' --data-binary "@$dir/body" 2>/dev/null)" || { rc=$?; die 1 "request to Discord failed (curl exit $rc)"; }
     case "$code" in
       2??) return 0 ;;
       429) [ "$try" = 1 ] || die 1 "rate limited twice"
