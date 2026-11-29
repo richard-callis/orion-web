@@ -25,11 +25,12 @@ describe('InventoryTab', () => {
     h.swr.isLoading = true
     expect(inv()).toContain('skeleton-row')
   })
-  it('shows the empty state with a link to the sources form, and a different one when filtered', () => {
+  it('shows the empty state with links to the sources form and to environments', () => {
     h.swr.data = { assets: [], networks: [], sources: [] }
     const html = inv()
-    expect(html).toContain('No assets yet: configure UniFi or connect a cluster')
-    expect(html).toContain('/security#dco-sources')
+    expect(html).toContain('No assets yet: configure UniFi in')
+    expect(html).toContain('/security?tab=sources#dco-sources')
+    expect(html).toContain('/admin/environments')
   })
   it('shows the error banner with retry and keeps last data', () => {
     h.swr.error = new Error('boom')
@@ -43,11 +44,13 @@ describe('InventoryTab', () => {
   })
   it('shows a banner per stale source and marks unknown assets', () => {
     h.swr.data = { assets: [{ id: 'a1', name: 'nas', kind: 'nas', state: 'up', primaryIp: null, primaryMac: null, vlan: null, lastSeen: null, known: false }],
-      networks: [], sources: [{ source: 'unifi', status: 'stale', lastSeenAt: new Date(Date.now() - 2 * 3_600_000).toISOString() }, { source: 'k8s_inventory', status: 'healthy', lastSeenAt: null }] }
+      networks: [], sources: [{ source: 'unifi', status: 'stale', lastSeenAt: new Date(Date.now() - 2 * 3_600_000).toISOString() }, { source: 'k8s_inventory', status: 'healthy', lastSeenAt: null },
+        { source: 'k8s_inventory', status: 'stale', lastSeenAt: null, environmentId: 'e1', environmentName: 'lab' }] }
     const html = inv()
     expect(html).toContain('UniFi last data 2h ago')
-    expect(html).not.toContain('K8s inventory last data')
-    expect(html).toContain('>unknown<')
+    expect(html).toContain('K8s inventory (lab) last data never')
+    expect(html.match(/K8s inventory/g)).toHaveLength(1)
+    expect(html).toContain('<span class="text-status-warning">unknown</span>')
   })
 })
 
@@ -67,29 +70,52 @@ describe('HostPage', () => {
   it('renders empty panels for a bare asset', () => {
     h.swr.data = { asset: asset(), windows: [], events: [], sources: [] }
     const html = host()
-    expect(html).toContain('No open power window')
+    expect(html).toContain('No power window configured')
     expect(html).toContain('No dco alerts for this host')
     expect(html).toContain('No workloads on this host')
     expect(html).toContain('No state changes recorded')
     expect(html).toContain('Mark as known')
+  })
+  it('distinguishes no window, no open run, and no BMC', () => {
+    h.swr.data = { asset: asset(), windows: [], windowNames: ['nightly'], hasBmc: true, events: [], sources: [] }
+    const html = host()
+    expect(html).toContain('No open run (windows: nightly)')
+    expect(html).not.toContain('no BMC configured')
+    h.swr.data = { asset: asset(), windows: [], windowNames: [], hasBmc: false, events: [], sources: [] }
+    expect(host()).toContain('No power window configured · no BMC configured')
+  })
+  it('keeps the last data under a refresh error', () => {
+    h.swr.data = { asset: asset(), windows: [], events: [], sources: [] }
+    h.swr.error = new Error('boom')
+    const html = host()
+    expect(html).toContain('Could not refresh: boom')
+    expect(html).toContain('showing last data')
+  })
+  it('shows a neutral status, not an error, for a merged asset', () => {
+    h.swr.data = { mergedIntoId: 'a2' }
+    const html = host()
+    expect(html).toContain('Redirecting to the merged asset')
+    expect(html).not.toContain('role="alert"')
   })
   it('shows window, flags, source age, addresses, workloads, history and alerts', () => {
     h.swr.data = {
       asset: asset({ known: true, addresses: [{ id: 'x', kind: 'mac', value: 'aa:bb:cc:00:00:01', source: 'unifi', firstSeen: new Date().toISOString(), lastSeen: new Date().toISOString(), validTo: null }],
         workloadAddresses: [{ id: 'w', namespace: 'media', pod: 'plex-0', ip: '10.0.0.9', ownerKind: 'StatefulSet', ownerName: 'plex' }],
         stateChanges: [{ id: 's', from: 'down', to: 'up', at: new Date().toISOString(), source: 'power_probe', reason: null }] }),
-      windows: [{ runId: 'r', name: 'nightly', ownerRef: 'systemd:backup@example', openedAt: new Date().toISOString(), expectedOffAt: null, status: 'open', heartbeatAgeMin: 4320, overdue: true, orphaned: true }],
-      events: [{ id: 'e1', type: 'dco.power.window', severity: 50, title: 'nas: window overdue', acknowledged: false, createdAt: new Date().toISOString() }],
+      windows: [{ runId: 'r', name: 'nightly', ownerRef: 'systemd:backup@example', openedAt: new Date().toISOString(), expectedOffAt: null, status: 'open', lastHeartbeatAt: new Date(Date.now() - 3 * 86_400_000).toISOString(), overdue: true, orphaned: true }],
+      events: [{ id: 'e1', type: 'dco.power.window', severity: 50, title: 'nas: power window', acknowledged: false, createdAt: new Date().toISOString() }],
       sources: [{ source: 'power_probe', lastSeenAt: new Date(Date.now() - 600_000).toISOString() }],
     }
     const html = host()
     expect(html).toContain('opened by systemd:backup@example')
-    expect(html).toContain('overdue')
+    expect(html).toContain('font-medium">overdue</span>')
+    expect(html).toContain('heartbeat 3d ago')
     expect(html).toContain('owner heartbeat lost')
     expect(html).toContain('probe data 10m ago')
     expect(html).toContain('media/plex-0')
     expect(html).toContain('down → up')
     expect(html).toContain('/security/alerts/e1')
+    expect(html).toContain('Mark as unknown')
     expect(html).not.toContain('Mark as known')
   })
 })

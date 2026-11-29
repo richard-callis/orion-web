@@ -1,17 +1,17 @@
 /** Assets API: admin auth, filters, host page payload, merged redirect, known PATCH. */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-const h = vi.hoisted(() => ({ admin: true, asset: null as any, events: [] as any[], where: null as any, updateCount: 1, patched: null as any, aliasOnly: false }))
+const h = vi.hoisted(() => ({ admin: true, asset: null as any, events: [] as any[], where: null as any, updateCount: 1, patched: null as any, aliasOnly: false, rows: [] as any[], env: [] as any[], envQuery: null as any }))
 vi.mock('@/lib/auth', () => ({ requireAdmin: vi.fn(async () => { if (!h.admin) throw new Error('no'); return {} }) }))
 vi.mock('@/lib/db', () => ({
   prisma: {
     asset: {
-      findMany: vi.fn(async (a: any) => { if (a.distinct) return [{ vlan: 'lab' }]; h.where = a.where; return [] }),
+      findMany: vi.fn(async (a: any) => { if (a.distinct) return [{ vlan: 'lab' }]; h.where = a.where; return h.rows }),
       findUnique: vi.fn(async () => h.asset),
       updateMany: vi.fn(async (a: any) => { h.patched = a; return { count: h.updateCount } }),
     },
     sourceHealth: { findMany: vi.fn(async () => [{ source: 'unifi', lastSeenAt: new Date(Date.now() - 3_600_000), staleAfterMs: 300_000 }]) },
-    environmentSourceHealth: { findMany: vi.fn(async () => []) },
+    environmentSourceHealth: { findMany: vi.fn(async (a: any) => { h.envQuery = a.where; return h.env }) },
     securityEvent: { findMany: vi.fn(async (a: any) => { h.where = a.where; return h.events }) },
   },
 }))
@@ -23,7 +23,7 @@ const ctx = { params: Promise.resolve({ id: 'a1' }) }
 const patch = (body: unknown) => PATCH(new Request('http://x', { method: 'PATCH', body: JSON.stringify(body) }), ctx)
 const base = { id: 'a1', mergedIntoId: null, addresses: [], workloadAddresses: [], stateChanges: [], powerWindows: [] }
 
-beforeEach(() => { h.admin = true; h.asset = null; h.events = []; h.where = null; h.updateCount = 1; h.patched = null })
+beforeEach(() => { h.admin = true; h.asset = null; h.events = []; h.where = null; h.updateCount = 1; h.patched = null; h.rows = []; h.env = []; h.envQuery = null })
 
 describe('GET /assets', () => {
   it('rejects non-admins', async () => {
@@ -37,6 +37,19 @@ describe('GET /assets', () => {
     expect(h.where.OR.some((c: any) => c.primaryMac?.contains === 'aa:bb')).toBe(true)
     expect(body.sources[0]).toMatchObject({ source: 'unifi', status: 'down' })
     expect(body.networks).toEqual(['lab'])
+  })
+})
+
+describe('GET /assets (limits and sources)', () => {
+  it('reports truncation only when more than the limit exist, and names the cluster of a per-environment source', async () => {
+    h.rows = Array.from({ length: 500 }, (_, i) => ({ id: `a${i}` }))
+    expect((await (await list(new Request('http://x/api'))).json()).truncated).toBe(false)
+    h.rows = Array.from({ length: 501 }, (_, i) => ({ id: `a${i}` }))
+    h.env = [{ source: 'k8s_inventory', lastSeenAt: null, staleAfterMs: 300_000, environmentId: 'e1', environment: { name: 'lab' } }]
+    const body = await (await list(new Request('http://x/api'))).json()
+    expect(body.truncated).toBe(true)
+    expect(body.assets).toHaveLength(500)
+    expect(body.sources).toContainEqual(expect.objectContaining({ source: 'k8s_inventory', environmentId: 'e1', environmentName: 'lab' }))
   })
 })
 
@@ -56,6 +69,16 @@ describe('GET /assets/[id]', () => {
     const body = await (await one(new Request('http://x'), ctx)).json()
     expect(body.windows[0]).toMatchObject({ runId: 'r1', overdue: true, orphaned: true })
     expect(h.where).toEqual({ type: { startsWith: 'dco.' }, rawEvent: { path: ['assetId'], equals: 'a1' } })
+  })
+  it('ignores a stale stored status when the heartbeat is current, and reports windows, BMC and the cluster inventory source', async () => {
+    const now = new Date()
+    h.asset = { ...base, environmentId: 'e1', probe: { bmcRef: 'bmc/x' }, powerWindows: [{ name: 'n', ownerRef: 'o', maxDurationMin: 240, graceMin: 30, heartbeatEveryMin: 5, runs: [{ id: 'r1', openedAt: now, expectedOffAt: null, lastHeartbeatAt: now, status: 'orphaned' }] }] }
+    h.env = [{ source: 'k8s_inventory', lastSeenAt: now }]
+    const body = await (await one(new Request('http://x'), ctx)).json()
+    expect(body.windows[0]).toMatchObject({ overdue: false, orphaned: false })
+    expect(body).toMatchObject({ windowNames: ['n'], hasBmc: true })
+    expect(h.envQuery).toEqual({ environmentId: 'e1', source: 'k8s_inventory' })
+    expect(body.sources.some((s: any) => s.source === 'k8s_inventory')).toBe(true)
   })
   it('reports a fresh run as neither overdue nor orphaned', async () => {
     const now = new Date()

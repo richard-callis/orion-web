@@ -6,6 +6,7 @@
 import { NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/auth'
 import { prisma } from '@/lib/db'
+import { normMac } from '@/lib/security/dco-inventory'
 import { computeSourceStatus } from '@/lib/security/source-health-utils'
 
 export const dynamic = 'force-dynamic'
@@ -17,7 +18,7 @@ export async function GET(request: Request) {
   try { await requireAdmin() } catch { return NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   const sp = new URL(request.url).searchParams
   const q = (sp.get('q') ?? '').trim().slice(0, 100)
-  const mac = q.toLowerCase().replace(/-/g, ':')
+  const mac = normMac(q)
   const where = {
     mergedIntoId: null,
     ...(sp.get('kind') ? { kind: sp.get('kind')! } : {}),
@@ -32,19 +33,21 @@ export async function GET(request: Request) {
       { addresses: { some: { value: { contains: mac } } } },
     ] } : {}),
   }
-  const [assets, health, envHealth, vlans] = await Promise.all([
+  const [rows, health, envHealth, vlans] = await Promise.all([
     prisma.asset.findMany({
-      where, orderBy: { name: 'asc' }, take: LIMIT,
+      where, orderBy: { name: 'asc' }, take: LIMIT + 1,
       select: { id: true, name: true, kind: true, state: true, primaryIp: true, primaryMac: true, vlan: true, lastSeen: true, known: true },
     }),
     prisma.sourceHealth.findMany({ where: { source: { in: INVENTORY_SOURCES } }, select: { source: true, lastSeenAt: true, staleAfterMs: true } }),
-    prisma.environmentSourceHealth.findMany({ where: { source: { in: INVENTORY_SOURCES } }, select: { source: true, lastSeenAt: true, staleAfterMs: true } }),
+    prisma.environmentSourceHealth.findMany({ where: { source: { in: INVENTORY_SOURCES } }, select: { source: true, lastSeenAt: true, staleAfterMs: true, environmentId: true, environment: { select: { name: true } } } }),
     prisma.asset.findMany({ where: { mergedIntoId: null, vlan: { not: null } }, distinct: ['vlan'], select: { vlan: true } }),
   ])
+  const truncated = rows.length > LIMIT
+  const assets = rows.slice(0, LIMIT)
   const now = Date.now()
-  const sources = [...health, ...envHealth].map(s => ({
-    source: s.source, lastSeenAt: s.lastSeenAt,
+  const sources = [...health.map(s => ({ ...s, environmentId: null, environment: null })), ...envHealth].map(s => ({
+    source: s.source, lastSeenAt: s.lastSeenAt, environmentId: s.environmentId, environmentName: s.environment?.name ?? null,
     status: computeSourceStatus(s.lastSeenAt ? new Date(s.lastSeenAt).getTime() : 0, now, s.staleAfterMs),
   }))
-  return NextResponse.json({ assets, truncated: assets.length === LIMIT, sources, networks: vlans.map(v => v.vlan).filter(Boolean).sort() })
+  return NextResponse.json({ assets, truncated, sources, networks: vlans.map(v => v.vlan).filter(Boolean).sort() })
 }

@@ -4,6 +4,7 @@ import { useState } from 'react'
 import useSWR from 'swr'
 import Link from 'next/link'
 import { errorMessage } from '@/lib/api'
+import { useDebounced } from '@/hooks/useDebounced'
 import { ago, SOURCE_NAMES, STATE_TONE } from '../hostFormat'
 
 export interface InventoryAsset {
@@ -12,7 +13,7 @@ export interface InventoryAsset {
 }
 interface Inventory {
   assets: InventoryAsset[]; truncated: boolean; networks: string[]
-  sources: { source: string; status: string; lastSeenAt: string | null }[]
+  sources: { source: string; status: string; lastSeenAt: string | null; environmentId?: string | null; environmentName?: string | null }[]
 }
 
 const KINDS = ['host', 'k8s_node', 'nas', 'network', 'iot', 'vip', 'unknown']
@@ -25,9 +26,10 @@ export function InventoryTab() {
   const [state, setState] = useState('')
   const [network, setNetwork] = useState('')
   const [unknown, setUnknown] = useState(false)
-  const filtered = !!(q || kind || state || network || unknown)
-  const qs = new URLSearchParams({ ...(q && { q }), ...(kind && { kind }), ...(state && { state }), ...(network && { network }), ...(unknown && { unknown: '1' }) })
-  const { data, error, isLoading, mutate } = useSWR<Inventory>(`/api/monitoring/security/assets?${qs}`, { keepPreviousData: true })
+  const dq = useDebounced(q.trim())
+  const filtered = !!(dq || kind || state || network || unknown)
+  const qs = new URLSearchParams({ ...(dq && { q: dq }), ...(kind && { kind }), ...(state && { state }), ...(network && { network }), ...(unknown && { unknown: '1' }) })
+  const { data, error, isLoading, isValidating, mutate } = useSWR<Inventory>(`/api/monitoring/security/assets?${qs}`, { keepPreviousData: true })
   const stale = (data?.sources ?? []).filter(s => s.status !== 'healthy')
 
   return (
@@ -51,12 +53,12 @@ export function InventoryTab() {
       {error && (
         <div role="alert" className="flex items-center justify-between rounded border border-status-error/30 bg-status-error/5 px-3 py-2 text-xs text-status-error">
           <span>Could not load inventory: {errorMessage(error)}{data ? ' (showing last data)' : ''}</span>
-          <button onClick={() => mutate()} className="underline">Retry</button>
+          <button type="button" onClick={() => { void mutate() }} disabled={isValidating} aria-busy={isValidating} className="underline disabled:opacity-60">{isValidating ? 'Retrying…' : 'Retry'}</button>
         </div>
       )}
       {stale.map(s => (
-        <div key={s.source} role="status" className="rounded border border-status-warning/30 bg-status-warning/5 px-3 py-2 text-xs text-status-warning">
-          {SOURCE_NAMES[s.source] ?? s.source} last data {ago(s.lastSeenAt)}
+        <div key={`${s.source}:${s.environmentId ?? ''}`} role="status" className="rounded border border-status-warning/30 bg-status-warning/5 px-3 py-2 text-xs text-status-warning">
+          {SOURCE_NAMES[s.source] ?? s.source}{s.environmentName ? ` (${s.environmentName})` : ''} last data {ago(s.lastSeenAt)}
         </div>
       ))}
 
@@ -72,7 +74,7 @@ export function InventoryTab() {
             ))}
             {data?.assets.map(a => (
               <tr key={a.id} className="hover:bg-bg-raised">
-                <td className="px-3 py-2 text-xs"><Link href={`/infrastructure/hosts/${a.id}`} className="text-accent hover:underline">{a.name}</Link></td>
+                <td className="px-3 py-2 text-xs"><Link href={`/infrastructure/hosts/${encodeURIComponent(a.id)}`} className="text-accent hover:underline">{a.name}</Link></td>
                 <td className="px-3 py-2 text-xs text-text-secondary">{a.kind}</td>
                 <td className={`px-3 py-2 text-xs font-medium ${STATE_TONE[a.state] ?? ''}`}>{a.state}</td>
                 <td className="px-3 py-2 text-xs font-mono">{a.primaryIp ?? '—'}</td>
@@ -85,7 +87,7 @@ export function InventoryTab() {
             {data && !data.assets.length && !error && (
               <tr><td colSpan={8} className="px-3 py-8 text-center text-sm text-text-muted">
                 {filtered ? 'No assets match the filters'
-                  : <>No assets yet: configure UniFi or connect a cluster in <Link href="/security#dco-sources" className="text-accent underline">Security sources</Link></>}
+                  : <>No assets yet: configure UniFi in <Link href="/security?tab=sources#dco-sources" className="text-accent underline">Security sources</Link> or connect a cluster in <Link href="/admin/environments" className="text-accent underline">Environments</Link></>}
               </td></tr>
             )}
           </tbody>

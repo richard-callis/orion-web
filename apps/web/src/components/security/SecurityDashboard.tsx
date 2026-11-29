@@ -7,6 +7,7 @@ import { useEventSource } from '@/hooks/useSSE'
 import type { AlertEvent } from './AlertFeed'
 import { Shield, AlertTriangle, Zap, CheckCircle2, Loader2, Info } from 'lucide-react'
 import Link from 'next/link'
+import { useSearchParams } from 'next/navigation'
 import AlertFeed from './AlertFeed'
 import FlowTable from './FlowTable'
 import SourceHealthPanel from './SourceHealthPanel'
@@ -83,8 +84,11 @@ interface Overview {
 
 type Tab = 'incidents' | 'investigations' | 'alerts' | 'approvals' | 'flows' | 'sources' | 'logs' | 'settings'
 
+const TABS: Tab[] = ['incidents', 'investigations', 'alerts', 'approvals', 'flows', 'sources', 'logs', 'settings']
+
 export default function SecurityDashboard() {
-  const [tab, setTab] = useState<Tab>('incidents')
+  const sp = useSearchParams()
+  const [tab, setTab] = useState<Tab>(() => TABS.find(t => t === sp.get('tab')) ?? 'incidents')
   // Polled every 30s (paused while the tab is hidden) plus SSE nudges below.
   const { data, error: loadError, isLoading: loading, mutate } =
     useSWR<Overview>('/api/monitoring/security/overview', { refreshInterval: 30_000 })

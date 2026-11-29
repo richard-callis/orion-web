@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/auth'
 import { prisma } from '@/lib/db'
+import { alertAssetId } from '@/lib/security/asset-id'
 
 export const dynamic = 'force-dynamic'
 
@@ -65,7 +66,7 @@ export async function GET(request: Request) {
       description: a.description,
       acknowledged: a.acknowledged,
       acknowledgedAt: a.acknowledgedAt,
-      assetId: typeof (a.rawEvent as { assetId?: unknown } | null)?.assetId === 'string' ? (a.rawEvent as { assetId: string }).assetId : null,
+      assetId: alertAssetId(a.type, a.rawEvent),
       createdAt: a.createdAt,
     })),
     pagination: { page, limit, total, pages: Math.ceil(total / limit) },

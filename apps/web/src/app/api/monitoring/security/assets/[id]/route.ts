@@ -1,17 +1,16 @@
 /**
  * GET /api/monitoring/security/assets/[id]: host page data (docs/design/dco-visibility.md §8).
- * PATCH { known: boolean }: the only write path of the Inventory UI. "Known" is set here and on the
- * Inventory page only; acking an alert never touches it.
+ * PATCH { known: boolean }: the only write path of the Inventory UI, used by the host page. Acking an alert never touches it (design §7/§9).
  */
 import { NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/auth'
 import { prisma } from '@/lib/db'
+import { runFlags } from '@/lib/security/dco-power'
 
 export const dynamic = 'force-dynamic'
 
 type Ctx = { params: Promise<{ id: string }> }
 const unauthorized = () => NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-const min = (ms: number) => Math.round(ms / 60_000)
 
 export async function GET(_req: Request, { params }: Ctx) {
   try { await requireAdmin() } catch { return unauthorized() }
@@ -28,28 +27,27 @@ export async function GET(_req: Request, { params }: Ctx) {
   if (!asset) return NextResponse.json({ error: 'Asset not found' }, { status: 404 })
   if (asset.mergedIntoId) return NextResponse.json({ mergedIntoId: asset.mergedIntoId })
 
-  const now = Date.now()
+  const now = new Date()
   const runs = asset.powerWindows.flatMap(w => w.runs.map(r => ({ w, r })))
   const windows = runs.map(({ w, r }) => {
-    const limit = Math.min(r.expectedOffAt?.getTime() ?? Infinity, r.openedAt.getTime() + w.maxDurationMin * 60_000)
-    const beat = r.lastHeartbeatAt?.getTime() ?? r.openedAt.getTime()
     return {
       runId: r.id, name: w.name, ownerRef: w.ownerRef, openedAt: r.openedAt, expectedOffAt: r.expectedOffAt, status: r.status,
-      heartbeatAgeMin: min(now - beat),
-      overdue: r.status === 'overdue' || now > limit + w.graceMin * 60_000,
-      orphaned: r.status === 'orphaned' || now - beat > 3 * w.heartbeatEveryMin * 60_000,
+      lastHeartbeatAt: r.lastHeartbeatAt ?? r.openedAt, ...runFlags(w, r, now),
     }
   })
-  const { powerWindows: _pw, ...rest } = asset
-  const [events, health] = await Promise.all([
+  const { powerWindows: pw, ...rest } = asset
+  const [events, health, envHealth] = await Promise.all([
     prisma.securityEvent.findMany({
       where: { type: { startsWith: 'dco.' }, rawEvent: { path: ['assetId'], equals: id } },
       orderBy: { createdAt: 'desc' }, take: 20,
       select: { id: true, type: true, severity: true, title: true, acknowledged: true, createdAt: true },
     }),
     prisma.sourceHealth.findMany({ where: { source: { in: ['unifi', 'power_probe', 'bmc'] } }, select: { source: true, lastSeenAt: true } }),
+    asset.environmentId
+      ? prisma.environmentSourceHealth.findMany({ where: { environmentId: asset.environmentId, source: 'k8s_inventory' }, select: { source: true, lastSeenAt: true } })
+      : [],
   ])
-  return NextResponse.json({ asset: rest, windows, events, sources: health })
+  return NextResponse.json({ asset: rest, windows, events, sources: [...health, ...envHealth], windowNames: pw.map(w => w.name), hasBmc: !!(asset.probe as { bmcRef?: string } | null)?.bmcRef })
 }
 
 export async function PATCH(request: Request, { params }: Ctx) {

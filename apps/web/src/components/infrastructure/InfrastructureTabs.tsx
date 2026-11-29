@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { useSearchParams } from 'next/navigation'
 import { Server, KeyRound, HardDrive, FileText, GitBranch, Bell, ServerCrash } from 'lucide-react'
 import { IngressPage } from '@/components/ingress/IngressPage'
 import { GitOpsPage } from '@/components/gitops/GitOpsPage'
@@ -40,7 +41,8 @@ function EmptyState({ children }: { children: React.ReactNode }) {
 }
 
 export function InfrastructureTabs() {
-  const [activeTab, setActiveTab] = useState<InfraTab>('overview')
+  const sp = useSearchParams()
+  const [activeTab, setActiveTab] = useState<InfraTab>(() => tabs.find(t => t.key === sp.get('tab'))?.key ?? 'overview')
   const { environments, envId, setEnvId: setPickedEnvId, loading: envsLoading } = useClusterEnvironments()
 
   const showEnvSelector = ENV_TABS.includes(activeTab)

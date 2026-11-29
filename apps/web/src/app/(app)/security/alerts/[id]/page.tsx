@@ -140,8 +140,8 @@ export default function AlertDetailPage() {
           )}
         </div>
 
-        {typeof event.rawEvent?.assetId === 'string' && (
-          <Link href={`/infrastructure/hosts/${event.rawEvent.assetId}`} className="inline-flex items-center gap-1.5 text-xs text-accent hover:underline mr-4">
+        {event.type.startsWith('dco.') && typeof event.rawEvent?.assetId === 'string' && (
+          <Link href={`/infrastructure/hosts/${encodeURIComponent(event.rawEvent.assetId)}`} aria-label={`Open host for ${event.title}`} className="inline-flex items-center gap-1.5 text-xs text-accent hover:underline mr-4">
             <ExternalLink size={12} />
             Open host
           </Link>
