@@ -132,6 +132,23 @@ describe('ArgoCDWatcher', () => {
     expect(report).toHaveBeenCalledTimes(3)
   })
 
+  it('reports an empty list once on a first empty poll, and when the Application CRD is gone', async () => {
+    const report = vi.fn(async () => {})
+    const w = new ArgoCDWatcher(report)
+    run.mockResolvedValue({ stdout: JSON.stringify({ items: [] }), stderr: '' })
+    await w.poll()
+    await w.poll()
+    expect(report).toHaveBeenCalledTimes(1)
+    expect(report).toHaveBeenLastCalledWith([])
+    run.mockResolvedValue(argo())
+    await w.poll()
+    run.mockRejectedValue(new Error(`error: the server doesn't have a resource type "applications"`))
+    await w.poll()
+    await w.poll()
+    expect(report).toHaveBeenCalledTimes(3)
+    expect(report).toHaveBeenLastCalledWith([])
+  })
+
   it('reports nothing when ArgoCD cannot be read, so the state does go stale', async () => {
     const report = vi.fn(async () => {})
     const w = new ArgoCDWatcher(report)

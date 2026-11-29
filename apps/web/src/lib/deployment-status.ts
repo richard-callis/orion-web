@@ -20,7 +20,7 @@ const sameRev = (have: string | null | undefined, want: string) => { const h = (
 /** An image matches exactly or, when the expectation has no registry host, as the tail of the image in use. */
 const sameImage = (have: string, want: string) => have === want || have.endsWith(`/${want}`)
 
-/** The single verdict, in priority order: stale > failed sync > syncing > expectation not reached (pending) > degraded > progressing > healthy. */
+/** The single verdict, in priority order: stale > failed sync or comparison error > syncing > expectation not reached (pending) > degraded > progressing > healthy. */
 export function verdictOf(a: ArgoApp | undefined, ageMs: number, want: Expected): { verdict: Verdict; reason: string } {
   if (ageMs === Infinity) return { verdict: 'stale', reason: 'no Argo CD data for this environment (no cluster gateway or Argo CD not installed)' }
   if (ageMs > ARGOCD_STALE_MS) return { verdict: 'stale', reason: 'the gateway has not reported Argo CD state recently; this status may be out of date' }
@@ -31,6 +31,7 @@ export function verdictOf(a: ArgoApp | undefined, ageMs: number, want: Expected)
   const older = (!!want.revision && !!a.operation?.revision && !sameRev(a.operation.revision, want.revision)) || (!!want.since && finished < Date.parse(want.since))
   if ((phase === 'Failed' || phase === 'Error') && !older) return { verdict: 'failed', reason: `the last sync operation ${phase === 'Error' ? 'errored' : 'failed'}` }
   if (phase === 'Running' || phase === 'Terminating') return { verdict: 'syncing', reason: 'a sync operation is running' }
+  if (a.syncStatus === 'Unknown' && a.message) return { verdict: 'failed', reason: `Argo CD cannot compare the app: ${clip(a.message, 200)}` }
   const synced = a.syncStatus === 'Synced' ? a.revision : a.operation?.revision
   if (want.revision && !sameRev(synced, want.revision)) return sameRev(a.revision, want.revision) ? { verdict: 'syncing', reason: 'Argo CD sees the expected revision but has not applied it yet' } : { verdict: 'pending', reason: 'Argo CD has not seen the expected revision yet (it refreshes about every 3 minutes)' }
   if (want.image && !(a.images ?? []).some(i => sameImage(i, want.image!))) return { verdict: 'pending', reason: 'the expected image is not used by the application yet' }
@@ -40,7 +41,6 @@ export function verdictOf(a: ArgoApp | undefined, ageMs: number, want: Expected)
   if ((want.image || want.revision) && a.healthStatus === 'Healthy') return { verdict: 'healthy', reason: a.syncStatus === 'Synced' ? 'synced and healthy' : `expected change is running and healthy; the app is ${a.syncStatus} (drift outside this change)` }
   if (a.syncStatus === 'OutOfSync') return { verdict: 'pending', reason: 'the live state differs from git and no sync is running' }
   if (a.healthStatus === 'Healthy' && a.syncStatus === 'Synced') return { verdict: 'healthy', reason: 'synced and healthy' }
-  if (a.syncStatus === 'Unknown' && a.message) return { verdict: 'failed', reason: `Argo CD cannot compare the app: ${clip(a.message, 200)}` }
   return { verdict: 'progressing', reason: `health ${a.healthStatus}, sync ${a.syncStatus}` }
 }
 

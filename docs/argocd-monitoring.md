@@ -17,7 +17,7 @@ The same event is retitled "(recovered)" when the condition clears; an episode t
 | `unknown` | sync or health Unknown | 10 min | 30 |
 | `suspended` | a known app becomes Suspended | none | 20 |
 
-Grace periods are overridable per condition in the global SecurityConfig row (environmentId null) `dco.argocd.graceMin` (`{"degraded": 2}`, minutes); only finite, non-negative numbers are used, anything else keeps the default. Alert state lives in `dco.argocd.alerts.<environmentId>`.
+Grace periods are overridable per condition by writing the global SecurityConfig row (environmentId null) `dco.argocd.graceMin` directly in the database (e.g. `{"degraded": 2}`, minutes; there is no UI for it); only finite, non-negative numbers are used, anything else keeps the default. Alert state lives in `dco.argocd.alerts.<environmentId>`.
 Only `cluster` environments are judged: Docker/localhost gateways write the same `metadata.argocd` (containers), which is ignored.
 A failed sync stays one episode while a retry is Running/Terminating; it recovers on Succeeded. An app that leaves the report has its alert retitled "(removed)".
 A parent app whose Degraded/Missing is only the echo of child Applications that alert themselves raises no event of its own.

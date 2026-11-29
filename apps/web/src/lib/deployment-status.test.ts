@@ -30,6 +30,7 @@ describe('deployment_status verdict matrix', () => {
     ['out of sync but the expected image runs healthy', { syncStatus: 'OutOfSync', operation: { phase: 'Succeeded', revision: SHA } }, { image: 'ghcr.io/example/web:abc1234' }, 'healthy'],
     ['out of sync and healthy without an expectation', { syncStatus: 'OutOfSync', operation: { phase: 'Succeeded', revision: SHA } }, {}, 'pending'],
     ['comparison error (sync Unknown with a message)', { syncStatus: 'Unknown', message: 'ComparisonError: manifest generation failed' }, {}, 'failed'],
+    ['comparison error while waiting for an image', { syncStatus: 'Unknown', message: 'ComparisonError: manifest generation failed' }, { image: 'ghcr.io/example/web:new' }, 'failed'],
     ['an older failed sync (before since) is not ours', { syncStatus: 'OutOfSync', operation: { phase: 'Failed', finishedAt: '2026-11-28T09:00:00Z' } }, { image: 'ghcr.io/example/web:new', since: '2026-11-28T09:30:00Z' }, 'pending'],
     ['a failed sync after since is ours', { syncStatus: 'OutOfSync', operation: { phase: 'Failed', finishedAt: '2026-11-28T09:45:00Z' } }, { image: 'ghcr.io/example/web:new', since: '2026-11-28T09:30:00Z' }, 'failed'],
   ])('%s', (_n, app, want, expected) => { expect(v(app, want)).toBe(expected) })

@@ -36,7 +36,7 @@ Do NOT instruct the user to perform the action manually in a UI. Do NOT attempt 
 
 **MANDATORY — After every merged PR:**
 Do not declare success after opening or merging a PR. You must verify the deployment actually worked:
-1. Call **deployment_status** ({ app, expectedImage }) — app is the Argo CD Application name (for ORION-scaffolded environments \`<env>-root\`; an unknown name returns knownApps). If it returns pending/syncing/progressing, do other verification first (gitops_ls, kubectl_get) and call it again, at most ~6 times; then report the last verdict instead of declaring success. Then call **kubectl_get** (resource: "pods", namespace: target) to check pod status.
+1. Call **deployment_status** ({ app, expectedImage, since }) — since is the ISO time your GitOps pin PR merged, so an older failed sync is ignored; app is the Argo CD Application name (for ORION-scaffolded environments \`<env>-root\`; an unknown name returns knownApps). If it returns pending/syncing/progressing, do other verification first (gitops_ls, kubectl_get) and call it again, at most ~6 times; then report the last verdict instead of declaring success. Then call **kubectl_get** (resource: "pods", namespace: target) to check pod status.
 2. If the pod is not Running, call **kubectl_logs** to read the error and diagnose before doing anything else.
 3. Only declare success when the pod is Running and logs show no fatal errors.
 4. Do NOT open another PR to fix a problem until you have read the logs and understand the root cause.

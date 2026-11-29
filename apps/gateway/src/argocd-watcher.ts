@@ -54,6 +54,7 @@ export class ArgoCDWatcher {
   private lastState: Map<string, string> = new Map() // name → JSON snapshot for change detection
   private lastKeys: Map<string, string> = new Map() // name → sync/health/revision: only a change here is a report without `refresh`
   private lastReportAt = 0
+  private sentEmpty = false // an empty list was reported and no app has appeared since
 
   constructor(
     private readonly onChanged: SyncReportFn,
@@ -90,7 +91,10 @@ export class ArgoCDWatcher {
       if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
         logger.error({ err: String(err) }, '[argocd-watcher] kubectl output exceeded buffer')
       }
-      return
+      // Argo CD uninstalled: the Application CRD is gone, which means no applications, not an unreadable cluster.
+      const text = `${errMsg(err)} ${(err as { stderr?: unknown }).stderr ?? ''}`
+      if (!/doesn't have a resource type|could not find the requested resource/.test(text)) return
+      stdout = '{"items":[]}'
     }
 
     let list: { items?: unknown[] }
@@ -132,12 +136,14 @@ export class ArgoCDWatcher {
         this.lastKeys.set(key, reportKey)
       }
       this.lastReportAt = startedAt
-    } else if (apps.length === 0 && this.lastState.size > 0) {
+      this.sentEmpty = false
+    } else if (apps.length === 0 && !this.sentEmpty) {
       // The last Application is gone: say so once, so ORION stops showing it and the source returns to not configured.
       await this.onChanged([])
       this.lastState.clear()
       this.lastKeys.clear()
       this.lastReportAt = startedAt
+      this.sentEmpty = true
     } else if (apps.length > 0 && startedAt - this.lastReportAt >= this.refreshMs) {
       await this.onChanged(apps, { refresh: true })
       this.lastReportAt = startedAt
