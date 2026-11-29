@@ -2228,6 +2228,28 @@ model PowerWindowRun {
   @@index([status])
 }
 
+// Mirror of Longhorn Backup CRs (DCO slice 2a). Written only by the k8s snapshot poller.
+// `samples` = [[epochMs, progress%], ...], one per observed progress change (rolling, capped); rate/ETA derive from it.
+model BackupJob {
+  id            String    @id @default(uuid())
+  environmentId String
+  name          String
+  volume        String
+  state         String
+  progress      Int       @default(0)
+  sizeBytes     BigInt?
+  rateBps       BigInt? // bytes/s; only meaningful for a full backup (progress of an incremental one counts changed blocks, the size here is the volume's)
+  etaAt         DateTime?
+  startedAt     DateTime?
+  completedAt   DateTime?
+  samples       Json?
+  windowRunId   String? // open PowerWindowRun this backup keeps alive (plain id, no FK: runs are pruned independently)
+  updatedAt     DateTime  @updatedAt
+
+  @@unique([environmentId, name])
+  @@index([environmentId, state])
+}
+
 // Container health (owner addition, slice 1d consumes it). One row per container the operator
 // expects on a host asset: what should run (expected*) plus the latest observation (observed*).
 // No per-sample history: transitions surface as alert events, and `restartCount` deltas between

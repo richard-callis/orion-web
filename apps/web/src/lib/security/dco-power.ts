@@ -106,7 +106,7 @@ export async function checkWindows(now: Date) {
       continue
     }
     if (muted(a, now)) continue
-    const raw = { assetId: a.id, src_ip: a.primaryIp, runId: r.id, windowId: w.id, window: w.name, ownerRef: w.ownerRef, openedAt: r.openedAt, expectedOffAt: r.expectedOffAt, lastHeartbeatAt: r.lastHeartbeatAt, overdue, orphaned }
+    const raw = { assetId: a.id, src_ip: a.primaryIp, runId: r.id, windowId: w.id, window: w.name, ownerRef: w.ownerRef, openedAt: r.openedAt, expectedOffAt: r.expectedOffAt, lastHeartbeatAt: r.lastHeartbeatAt, overdue, orphaned, backups: (r.detail as { backups?: unknown } | null)?.backups ?? null, backupsEtaAt: (r.detail as { backupsEtaAt?: unknown } | null)?.backupsEtaAt ?? null, backupRuns: (r.detail as { runs?: unknown } | null)?.runs ?? null }
     const key = `dco.power.window:${r.id}`
     if (status === 'open') {
       // Heartbeats resumed on a run that had alerted: retitle its event once, as host recovery does.

@@ -1,7 +1,7 @@
 /** Sources form API: credentials go to Vault only, saving creates the health row, disabling deletes it. */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-const h = vi.hoisted(() => ({ cfg: new Map<string, string>(), vault: null as Record<string, string> | null, vaultWrites: [] as any[], health: [] as any[], fail: false, readFails: false, envHealth: [] as any[], envs: [{ id: 'e1', name: 'prod', type: 'cluster' }, { id: 'e2', name: 'lab', type: 'cluster' }, { id: 'e3', name: 'local', type: 'localhost' }] }))
+const h = vi.hoisted(() => ({ cfg: new Map<string, string>(), vault: null as Record<string, string> | null, vaultWrites: [] as any[], health: [] as any[], backupDeletes: [] as any[], fail: false, readFails: false, envHealth: [] as any[], envs: [{ id: 'e1', name: 'prod', type: 'cluster' }, { id: 'e2', name: 'lab', type: 'cluster' }, { id: 'e3', name: 'local', type: 'localhost' }] }))
 
 vi.mock('@/lib/auth', () => ({ requireAdmin: vi.fn(async () => ({})) }))
 vi.mock('@/lib/db', () => ({
@@ -18,6 +18,7 @@ vi.mock('@/lib/db', () => ({
       upsert: vi.fn(async ({ where, create }: any) => { const k = where.environmentId_source; if (!h.envHealth.some(r => r.environmentId === k.environmentId)) h.envHealth.push({ ...create }) }),
       deleteMany: vi.fn(async ({ where }: any) => { h.envHealth = h.envHealth.filter(r => where.environmentId.notIn.includes(r.environmentId)) }),
     },
+    backupJob: { deleteMany: vi.fn(async ({ where }: any) => { h.backupDeletes.push(where) }) },
     sourceHealth: {
       upsert: vi.fn(async ({ create, update }: any) => { h.health = h.health.length ? [{ ...h.health[0], ...update }] : [{ ...create }] }),
       deleteMany: vi.fn(async () => { h.health = [] }),
@@ -37,7 +38,7 @@ import { GET, PUT } from './route'
 const put = (body: unknown) => PUT(new Request('http://x', { method: 'PUT', body: JSON.stringify(body) }))
 const unifi = { enabled: true, host: '10.0.0.1', site: 'default', verifyTls: false, username: 'viewer', password: 's3cret-pw' }
 
-beforeEach(() => { h.cfg = new Map(); h.vault = null; h.vaultWrites = []; h.health = []; h.fail = false; h.readFails = false; h.envHealth = [] })
+beforeEach(() => { h.cfg = new Map(); h.vault = null; h.vaultWrites = []; h.health = []; h.fail = false; h.readFails = false; h.envHealth = []; h.backupDeletes = [] })
 
 describe('PUT /dco-sources', () => {
   it('writes credentials to Vault, keeps them out of the DB, and creates the health row with lastSeenAt = now', async () => {
@@ -176,6 +177,7 @@ describe('k8s inventory toggle', () => {
     expect(Date.now() - h.envHealth[0].lastSeenAt.getTime()).toBeLessThan(5000)
     expect(JSON.parse(h.cfg.get('dco.k8s.backoff.e1')!).failures).toBe(0)
     await put({ k8s: { environmentIds: [] } })
+    expect(h.backupDeletes.at(-1)).toEqual({ environmentId: { notIn: [] } }) // backup rows of disabled environments go with them
     expect(h.envHealth).toEqual([])
     expect(JSON.parse(h.cfg.get('dco.k8s')!)).toEqual({ environmentIds: [] })
   })
@@ -205,6 +207,12 @@ describe('k8s inventory toggle', () => {
     h.cfg.set('dco.k8s.status.e1', JSON.stringify({ lastOkAt: null, lastError: 'Unknown tool', lastErrorAt: 'y' }))
     await put({ k8s: { environmentIds: ['e1'] } })
     expect(JSON.parse(h.cfg.get('dco.k8s.status.e1')!)).toEqual({ lastOkAt: null, lastError: null, lastErrorAt: null })
+  })
+
+  it('re-enabling an environment resets its backup baseline, so old failed backups are history again', async () => {
+    h.cfg.set('dco.backup.baselined.e1', 'true')
+    await put({ k8s: { environmentIds: ['e1'] } })
+    expect(JSON.parse(h.cfg.get('dco.backup.baselined.e1')!)).toBe(false)
   })
 
   it('shows the last k8s status and back-off per environment', async () => {
