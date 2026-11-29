@@ -1835,8 +1835,9 @@
 | id | String | `@id @default(cuid())` |  |
 | name | String |  |  |
 | type | String |  | slack \| discord \| webhook |
-| webhookUrl | String |  |  |
+| webhookUrl | String |  | legacy: the raw URL; once moved to Vault, only a masked hint (****abcd) |
 | events | String | `@default("[\\"task_completed\\",\\"task_failed\\"]")` | JSON array |
+| minSeverity | Int? |  | security_alert only: deliver alerts with severity >= this (0-100); null = all |
 | agentFilter | String? |  | JSON array of agent IDs to filter on, null = all agents |
 | enabled | Boolean | `@default(true)` |  |
 | createdAt | DateTime | `@default(now())` |  |
