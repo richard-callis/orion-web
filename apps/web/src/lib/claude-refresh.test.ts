@@ -123,6 +123,14 @@ describe('claude-refresh auth check', { timeout: 30_000 }, () => {
     expect(r.status).toMatchObject({ ok: false, source: 'credentials-file' })
   })
 
+  it('does not reuse a stale credentials copy in $HOME when the volume file is gone', async () => {
+    fs.mkdirSync(path.join(dir, 'home', '.claude'))
+    fs.writeFileSync(path.join(dir, 'home', '.claude', '.credentials.json'), '{"stale":true}')
+    const r = await runWithOrion((_q, res) => { res.statusCode = 404; res.end('{}') }, {},
+      `[ -f "$HOME/.claude/.credentials.json" ] || { echo 'not logged in' >&2; exit 1; }; echo '{"is_error":false,"result":"OK"}'`)
+    expect(r.status).toMatchObject({ ok: false, source: 'credentials-file', error: 'not logged in' })
+  })
+
   /** Runs the credentials-file path once; the claude stub is the given shell snippet. */
   function runLegacy(stubBody: string) {
     const creds = path.join(dir, 'creds'); const home = path.join(dir, 'home')

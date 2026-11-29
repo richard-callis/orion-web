@@ -41,6 +41,7 @@ write_status() {
 
 check_auth() {
   TOKEN=""; SOURCE=credentials-file
+  rm -f "$HOME/.claude/.credentials.json" "$HOME/.claude/.credentials.json.orig"
   if [ -n "$ORION_MCP_TOKEN" ] && [ -n "$ORION_URL" ]; then
     VT_ERR="$(mktemp)"
     TRIES="${CLAUDE_REFRESH_VAULT_TRIES:-6}"; N=0; VRC=4
