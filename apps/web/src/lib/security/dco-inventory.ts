@@ -90,8 +90,9 @@ export async function syncUnifi(d: UnifiData, vlans: Vlan[], vips: ReadonlySet<s
   const seen = unifiSeen(d)
   // A locally-administered MAC is only suspicious when nothing explains it: UniFi-adopted devices (and their NICs), and
   // anything the k8s sync knows by IP (pod IPs, k8s node IPs) are exempt. k8s node IPs count only while the node was in a
-  // snapshot within the last 5 minutes and the IP binding itself was refreshed that recently (by either sync): a stale `unifi:<mac>`
-  // row for an IP the node no longer has (replaced NIC) exempts nothing. The snapshot's pod IPs are the primary CNI network's,
+  // snapshot within the last 5 minutes and the k8s sync vouches for the IP binding (source `k8s`, refreshed that recently): the k8s
+  // sync re-sources a node's current IPs, so a `unifi:<mac>` row for an IP the node no longer has (replaced NIC) exempts nothing,
+  // however fresh the UniFi sync kept it. The snapshot's pod IPs are the primary CNI network's,
   // so only a workload whose pod IP is itself on the LAN is exempt. Phones with a private Wi-Fi address, VMs or containers
   // on hosts outside the snapshot (Docker, hypervisors), and bridged KubeVirt VMs or Multus/macvlan secondary interfaces
   // still count as random; that noise stays at sev 20.
@@ -100,7 +101,7 @@ export async function syncUnifi(d: UnifiData, vlans: Vlan[], vips: ReadonlySet<s
   const liveNodeIds = (await prisma.assetAddress.findMany({ where: { kind: 'k8s_node', validTo: null, lastSeen: { gte: new Date(now.getTime() - NODE_BINDING_FRESH_MS) } }, select: { assetId: true } })).map(a => a.assetId)
   const k8sIps = new Set([
     ...(await prisma.workloadAddress.findMany({ where: { validTo: null, ip: { in: payloadIps } }, select: { ip: true } })).map(w => w.ip),
-    ...(await prisma.assetAddress.findMany({ where: { kind: 'ipv4', validTo: null, value: { in: payloadIps }, assetId: { in: liveNodeIds }, lastSeen: { gte: new Date(now.getTime() - NODE_BINDING_FRESH_MS) } }, select: { value: true } })).map(a => a.value),
+    ...(await prisma.assetAddress.findMany({ where: { kind: 'ipv4', validTo: null, value: { in: payloadIps }, assetId: { in: liveNodeIds }, source: 'k8s', lastSeen: { gte: new Date(now.getTime() - NODE_BINDING_FRESH_MS) } }, select: { value: true } })).map(a => a.value),
   ])
   const explained = (s: Seen) => adoptedMacs.has(s.mac) || (!!s.ip && k8sIps.has(s.ip))
   for (const s of seen) {

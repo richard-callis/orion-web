@@ -329,11 +329,22 @@ describe('random-MAC exemptions and title hygiene (known gaps from #30)', () => 
     const n = await h.db.prisma.asset.create({ data: { key: 'k8s:e/n', kind: 'k8s_node', name: 'n', firstSeen: at(0) } })
     await h.db.prisma.assetAddress.create({ data: { assetId: n.id, kind: 'k8s_node', value: 'e/n', source: 'k8s', firstSeen: at(0), lastSeen: at(30) } })
     await h.db.prisma.assetAddress.create({ data: { assetId: n.id, kind: 'ipv4', value: '10.0.20.9', source: 'unifi:old-nic', firstSeen: at(0), lastSeen: at(0) } }) // old NIC, gone for 30 min
-    await h.db.prisma.assetAddress.create({ data: { assetId: n.id, kind: 'ipv4', value: '10.0.20.10', source: 'unifi:new-nic', firstSeen: at(0), lastSeen: at(30) } }) // current IP, refreshed
+    await h.db.prisma.assetAddress.create({ data: { assetId: n.id, kind: 'ipv4', value: '10.0.20.10', source: 'k8s', firstSeen: at(0), lastSeen: at(30) } }) // current IP, vouched for by the k8s sync
     await syncUnifi(data([{ mac: C, ip: '10.0.0.99' }, { mac: R, ip: '10.0.20.9' }, { mac: 'd2:bb:cc:00:00:0b', ip: '10.0.20.10' }]), iot, none, at(31))
     expect(find(R).macRandomised).toBe(true)
     expect(events('dco.asset.new').find((e: any) => e.rawEvent.mac === R).severity).toBe(20)
-    expect(find('d2:bb:cc:00:00:0b').macRandomised).toBe(false) // a fresh binding on the live node still exempts
+    expect(find('d2:bb:cc:00:00:0b')).toBeUndefined() // a k8s-vouched IP on the live node still explains the client: it joins the node, no asset, no event
+    expect(events('dco.asset.new').filter((e: any) => e.rawEvent.mac === 'd2:bb:cc:00:00:0b')).toEqual([])
+  })
+
+  it('a unifi-sourced row on a live node exempts nothing even when it was refreshed a minute ago: only k8s-vouched IPs do', async () => {
+    await baseline(undefined, iot)
+    const n = await h.db.prisma.asset.create({ data: { key: 'k8s:e/n', kind: 'k8s_node', name: 'n', firstSeen: at(0) } })
+    await h.db.prisma.assetAddress.create({ data: { assetId: n.id, kind: 'k8s_node', value: 'e/n', source: 'k8s', firstSeen: at(0), lastSeen: at(30) } })
+    await h.db.prisma.assetAddress.create({ data: { assetId: n.id, kind: 'ipv4', value: '10.0.20.9', source: 'unifi:old-nic', firstSeen: at(0), lastSeen: at(30) } })
+    await syncUnifi(data([{ mac: C, ip: '10.0.0.99' }, { mac: R, ip: '10.0.20.9' }]), iot, none, at(31))
+    expect(find(R).macRandomised).toBe(true)
+    expect(events('dco.asset.new').find((e: any) => e.rawEvent.mac === R).severity).toBe(20)
   })
 
   it('titles hold only validated MACs and IPs: hostile values cannot reach them, and stay in rawEvent', async () => {

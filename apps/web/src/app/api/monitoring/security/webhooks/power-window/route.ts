@@ -1,7 +1,7 @@
 /**
  * POST /api/monitoring/security/webhooks/power-window: window open / heartbeat / close from a host-side timer.
  * Auth is a bearer token (Vault), compared in constant time; 401 without or with a wrong token.
- * Body: { event: 'open'|'heartbeat'|'close', window: <id or name>, expectedOffAt?: ISO date, reason?: string }
+ * Body: { event: 'open'|'heartbeat'|'close', window: <id or name>, expectedOffAt?: ISO-8601 timestamp with a time zone, e.g. 2026-11-28T06:00:00Z, reason?: string }
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { checkWebhookBodySize } from '@/lib/security/webhook-auth'
