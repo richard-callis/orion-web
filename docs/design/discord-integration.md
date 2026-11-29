@@ -1,6 +1,6 @@
 # Design: Discord integration in Orion (replaces the standalone bots)
 
-Status: proposal, revision 3 · 2026-11-29 · docs only. Revision 2 applied the owner's first answers and added Discord access to the coding agents. Revision 3 applies two more owner decisions of 2026-11-29: the cluster-monitor checks are built into Orion as DCO-F (§1.4) with remediation only through approval-gated agent actions, and the work is phased: cluster health and DCO with Discord first, coding agents deferred (§6, "Later phase"). Names, hosts and IDs are placeholders (`orion.example.com`, `10.0.0.x`, `<APPLICATION_ID>`, `<GUILD_ID>`, `<CHANNEL_ID>`); no real token, ID or channel name appears here.
+Status: proposal, revision 4 · 2026-11-29 · docs only. Revision 2 applied the owner's first answers and added Discord access to the coding agents. Revision 3 applies two more owner decisions of 2026-11-29: the cluster-monitor checks are built into Orion as DCO-F (§1.4) with remediation only through approval-gated agent actions, and the work is phased: cluster health and DCO with Discord first, coding agents deferred (§6, "Later phase"). Revision 4 applies a third set: the ping policy (§4.6) and the standing rule that every behaviour setting is manageable at runtime from an admin menu (§10.1). Names, hosts and IDs are placeholders (`orion.example.com`, `10.0.0.x`, `<APPLICATION_ID>`, `<GUILD_ID>`, `<CHANNEL_ID>`); no real token, ID or channel name appears here.
 
 Goal: one Discord integration, built into Orion and installed by `deploy/bootstrap.sh`, replaces the two standalone bots. **Phase 1 (scheduled)** is cluster health and DCO: alerts reach private Discord channels, linked people can look at status and open alerts, and the old cluster-monitor checks run inside Orion. **Phase 2** adds chat with Orion agents in DMs and designated private channels. **Later phase (not scheduled)** is coding-agent access (§6). Nothing is possible from Discord that Orion would not allow that person to do elsewhere, with one deliberate addition to Orion itself in phase 1: Ack and Mute for the `user` role (§3.2, slice D10a); the later phase adds coding-agent status and requests, which Orion has no web surface for today. A fresh install reaches a working integration with only the Discord-side steps that no installer can do (§8.1).
 
@@ -34,7 +34,9 @@ Goal: one Discord integration, built into Orion and installed by `deploy/bootstr
 - Linked `user`-role members may Ack and Mute from Discord, max mute 7 days. Orion's alert APIs are admin-only today, so this widens Orion's own permissions (§3.2, D10a).
 - Client library: `@discordjs/rest` + `@discordjs/ws` (§2.5).
 - Bot 1 is retired right after the cut-over is verified; no soak period (§9).
-- Annual token rotation with an Orion reminder (§8.4).
+- Annual token rotation with an Orion reminder (§8.4); the interval is a setting.
+- Pings: High and Critical alerts post and @-mention an Orion-managed "Orion admins" role; Medium, Low and Info post without a mention (§4.6).
+- **Standing rule for every application:** every behaviour setting is editable at runtime from an admin menu, its default is seeded by the installer as data (not a constant), changes are permission-checked and audited, and they take effect without a redeploy. This design applies it to every tunable in it (§10.1); code keeps only validation ranges and the safety invariants of §3.3.
 
 ### 1.1 Bot 1 ("Discord Ansible Control Bot") → Orion
 
@@ -82,7 +84,7 @@ Escalate (read-only diagnosis in a thread) is unchanged and is a phase-2 chat fe
 
 ### 1.4 DCO-F: the cluster-monitor checks, built into Orion
 
-Read-only detection, in Orion's existing DCO data path: the gateway's `dco_k8s_snapshot` (fixed `kubectl get` listings, no user arguments, Secrets refused), the rule engine of DCO slice 1d, and `SecurityEvent`s with per-incident dedup keys. They need no Discord code: events route to Discord by §4.3 like any other. Event types and default thresholds below are proposals, tunable in the DCO Sources form; the slice PRs also add their rows to `dco-visibility.md` §12.
+Read-only detection, in Orion's existing DCO data path: the gateway's `dco_k8s_snapshot` (fixed `kubectl get` listings, no user arguments, Secrets refused), the rule engine of DCO slice 1d, and `SecurityEvent`s with per-incident dedup keys. They need no Discord code: events route to Discord by §4.3 like any other. Event types and default thresholds below are proposals, seeded as data and editable at runtime in the DCO Sources form and in Discord & alerting (§10.1); the slice PRs also add their rows to `dco-visibility.md` §12.
 
 | Slice | Checks and events | Notes |
 |---|---|---|
@@ -156,7 +158,7 @@ Three paths, one rule: **the path that must work when Orion is down must not use
 
 - **State of the building block.** `feat/discord-alerts` had no commits beyond `main` when revision 1 was written, and `main` has only the task-event Discord webhook in `lib/notifications.ts` (URL in the `NotificationChannel` table, masked in the API), with no Discord path in `security/notification-service.ts`. This design treats that PR as path B. If it lands first, slice D1 extends it. Either way new Discord webhook URLs go to Vault, not the DB (§8).
 - **One sink interface.** `sendAlert(event)` fans out to ntfy, Slack, Discord. Discord picks A when the bot reports connected (Redis flag, 90 s TTL) and B otherwise; never both for one event. Quiet hours (`socQuietHours`) and the existing priority rule apply first. A and B both pass the **private-channel guard** (§4.1): an alert is never sent to a channel not verified private.
-- **Message shape.** One embed: severity colour, title, asset or source, time, a deep link to Orion. No raw payload, no IP lists, no log lines (§7.3). `allowed_mentions: { parse: [] }` on every send; a role ping only where §4.3 routes allow it.
+- **Message shape.** One embed: severity colour, title, asset or source, time, a deep link to Orion. No raw payload, no IP lists, no log lines (§7.3). `allowed_mentions: { parse: [] }` on every send, plus exactly one role id when the route's ping policy fires (§4.6).
 - **Lifecycle.** `DiscordAlertMessage` maps `{dedupKey → channelId, messageId}`. A repeat updates the same message; recovery edits it ("recovered after N min", buttons removed). DCO dedup keys are per outage or per run, so this gives one message per incident.
 - **Out-of-band heartbeat.** `deploy/dco/orion-heartbeat.sh` already calls `NOTIFY_CMD "<subject>" "<message>"` after ntfy. The new `deploy/dco/notify-discord.sh` is that command. It reads the webhook URL from `/etc/orion/discord-heartbeat` (root-only, 0600), builds JSON with `printf` and posts with `curl -K <file>` so the URL is never in argv, `ps` or the journal. A separate webhook and channel from path B means a leaked alert webhook cannot spoof "Orion is down" and vice versa.
 
@@ -201,6 +203,8 @@ Never matched by Discord username, display name, email or guild role. One Discor
 
 Every interaction **and every channel message** re-reads the `User`: `role` (`admin|user|readonly`, recomputed from Authentik groups at each login), `active`, `lockedUntil`. Nothing about the user is cached in the bot or in `custom_id`. Orion permissions are re-checked on every action regardless of Discord visibility: seeing a channel never implies being allowed.
 
+**The capability table is the seeded default of the `discord.roleActions` setting (§10.1).** An admin may narrow it, or grant an action to another role, but only within the actions Orion itself allows that role (or, for Ack and Mute, the D10a rule) and never anything in §3.3: `/status` and `/alerts` cannot be granted to `user` because Orion's own alert data is admin-only, and `readonly` can be given nothing beyond links. The code refuses a grant outside that set.
+
 **Discord is a reduced-privilege surface.** A Discord session carries no Orion TOTP and no browser session, so a stolen Discord account must not equal a stolen Orion account. The effective capability is `min(Orion role, Discord ceiling)`, where the ceiling is `user` except where noted. The exceptions to "never more than Orion allows" are Ack and Mute for `user` (below) and, in the later phase only, coding-agent status and requests (§6), which Orion has no web surface for today.
 
 | Capability | readonly | user | admin |
@@ -208,7 +212,7 @@ Every interaction **and every channel message** re-reads the `User`: `role` (`ad
 | Open-in-Orion links | yes | yes | yes |
 | `/status`, `/alerts` (alert and DCO data are admin-only in Orion) | no | no | yes |
 | Ack (owner decision 7: linked `user` role may) | no | yes (needs D10a) | yes |
-| Mute (default 24 h, **hard max 7 d**; owner decision 7) | no | yes (needs D10a; assets with an asset-level rule, §2.4) | yes |
+| Mute (default 24 h, max 7 d by default: settings, §10.1; owner decision 7) | no | yes (needs D10a; assets with an asset-level rule, §2.4) | yes |
 | `/ask`, DM chat, bridged-channel chat (phase 2) | no | yes, tool policy of a `user` | same as `user` (no admin-only tools) |
 | Escalate (reads alert data; phase 2) | no | no | yes |
 | `/tasks`, `/task` (coding-agent status, §6; later phase) | no | yes | yes (cost figures only for admin) |
@@ -232,7 +236,7 @@ Regardless of role, in any channel or DM:
 
 - **Confirmation** for any state change that is not Ack or a ≤ 1 h mute (longer mutes, work requests, any future power action): the bot replies ephemerally with the action in words and a Confirm button. The `custom_id` is a nonce (Redis, 60 s TTL, bound to `{discordUserId, action, args-hash}`), single use; another user clicking it, or a second click, does nothing. Confirm re-runs the authorization check.
 - **Backup power window (owner: yes, conditionally).** If Orion gains the on-demand backup-window action (DCO Q2), Discord may expose it as an `admin`-only, confirmed button, shown with the linked backup state and expected off time, audited, and subject to the Orion action's own policy tier. It ships in its own slice after that action exists. Nothing is built now.
-- **Rate limits** (`rateLimitRedis`, keyed on `discordUserId`): 20 interactions/min, `/ask` and channel chat 6/min and 60/day combined, `Mute` 10/h; per channel 30 chat turns/min; per guild 120 interactions/min. Over the limit: an ephemeral "slow down" (a one-line reaction in channels), no work done. LLM spend is bounded by `beginBudgetedRun` agent budgets and a per-user daily token cap (default 200 k, configurable).
+- **Rate limits** (`rateLimitRedis`, keyed on `discordUserId`; the numbers are the seeded defaults of the `discord.rateLimits` and `discord.chat.userDailyTokenCap` settings, §10.1): 20 interactions/min, `/ask` and channel chat 6/min and 60/day combined, `Mute` 10/h; per channel 30 chat turns/min; per guild 120 interactions/min. Over the limit: an ephemeral "slow down" (a one-line reaction in channels), no work done. LLM spend is bounded by `beginBudgetedRun` agent budgets and a per-user daily token cap (default 200 k).
 
 ### 3.5 Audit
 
@@ -252,7 +256,9 @@ Others are in the guild; only chosen people may see Orion's channels. Rules, in 
 
 Residual risk, accepted: channel visibility is enforced by Discord, so a Discord guild admin (anyone with Administrator or Manage Roles/Channels) can always read these channels or change who can. Discord itself also stores the content. Orion detects the change (drift) but cannot prevent it.
 
-### 4.2 The admin screen (Settings → Discord → Channels, admin only, Orion web)
+### 4.2 The admin screen (Settings → Discord & alerting → Channels, admin only, Orion web)
+
+This screen is one tab of the **Discord & alerting** settings menu (§10.1); "Settings → Discord" elsewhere in this document means that menu.
 
 Everything here is an Orion API call that writes `AuditLog` (§3.5); the Discord bot's commands cannot reach it.
 
@@ -263,13 +269,13 @@ Everything here is an Orion API call that writes `AuditLog` (§3.5); the Discord
 | Rename | Renames, keeps the id mapping | Orion stores ids; a rename in Discord never changes routing |
 | Archive | Moves to a second private `archive` category (created with the default set, §4.5), `@everyone` stays denied, send is denied for everyone but the bot, routes and bridges are detached | **Nothing is deleted** from Orion; the bot has no delete wrapper. Deleting the channel is a human act in Discord |
 | Visibility | Edits overwrites: chosen **roles** (picked from the guild's role list) and chosen **users** (picked only from *linked* Orion users) | The guild member list is not read, so no Server Members intent |
-| Routes | Maps Orion event types and severities to channels (§4.3) | Per route: min severity, role ping allowed or not |
+| Routes | Maps Orion event types and severities to channels (§4.3) | Per route: min severity, ping severity and ping role or none (§4.6) |
 | Room bridges | Bridges an Orion room to an ingress/egress channel (§5.4) | Shows the "everyone in the channel can read this room" warning and requires the admin to confirm it |
 | Reconcile / Test | Re-applies stored overwrites; sends a test message through the guard | |
 
 ### 4.3 Routing and bridges
 
-- `DiscordRoute { match: {eventType glob, minSeverity, source?}, channelId, pingRole? }`: the first matching routes win; more than one may match. No match falls to the default alerts channel; with none configured, only ntfy.
+- `DiscordRoute { match: {eventType glob, minSeverity, source?}, channelId, pingMinSeverity?, pingRole? }`: the first matching routes win; more than one may match. `pingRole` is a role key (`orion-admins`, or a guild role id the admin picked) or none, and fires at `pingMinSeverity` and above (§4.6). No match falls to the default alerts channel; with none configured, only ntfy.
 - Event families that route: SOC and DCO `SecurityEvent`s (including DCO-F, §1.4); `discord.token_rotation_due`; `discord.channel_public`; in the later phase, dispatcher task events (§6.4).
 - `DiscordRoomBridge { roomId, channelId, mode }` (§5.4).
 - The **heartbeat** channel is outside routing: path C writes to its own webhook only.
@@ -283,16 +289,26 @@ Creating a channel with overwrites needs Manage Channels, and **editing permissi
 | View Channels, Send Messages, Embed Links | Post alerts and replies | By channel override on the Orion category only (below) |
 | Create Public Threads, Send Messages in Threads | Escalate threads, task threads | Same |
 | Manage Channels | Create, rename, move channels | **Category-level only** after setup |
-| Manage Roles | Set channel permission overwrites | **Category-level only** after setup; the bot's role sits **lowest** in the role list, so it can manage no existing role; the code has no role-endpoint wrapper (a test asserts it); it refuses to touch any channel not in `DiscordChannel` or the Orion category |
+| Manage Roles | Set channel permission overwrites; add and remove members of the Orion admins role (§4.6) | Overwrites: **category-level**. Member add/remove is a guild endpoint, so it needs guild-level Manage Roles for as long as role sync is on. The bot's role sits **directly above the Orion admins role and below every other role**, so that is the only role it can manage; the screen checks the order and disables sync if it is wrong. The code has no create, edit, delete or reorder role call and adds or removes members of the stored admins role id only (a test asserts it). It refuses to touch any channel not in `DiscordChannel` or the Orion category |
 | **Not requested** | Administrator, Manage Webhooks, Manage Guild, Mention Everyone, Manage Messages, Read Message History, Attach Files, Server Members and Presence intents | Webhooks stay hand-made (§8.1); the bot never fetches history |
 
-**Narrowing step (installer flow, §8.2).** Setup needs a guild-level Manage Channels to *create the category*. So the invite asks for the setup integer, the bot creates the category and default channels (§4.5), and the screen then shows **"Narrow permissions"**: the owner removes Manage Channels and Manage Roles (and View/Send/Embed) from the bot role and grants them as overrides on the Orion category, which channels created under it inherit (rule 1 of §4.1). Because Discord lets only an administrator set Manage Roles in an overwrite, the owner sets the bot role's category overwrite by hand, on both the Orion category and the `archive` category; the step shows how. The screen checks the bot's effective guild-level permissions and shows narrowed or not. If Discord does not allow the bot to create channels with category-scoped rights only (confirm in the throwaway-guild test), the fallback is: owner-created category, bot scoped to it from the start, channel creation tested the same way; if that also fails, guild-level Manage Channels, and possibly guild-level Manage Roles, stay and the screen says which.
+**Narrowing step (installer flow, §8.2).** Setup needs a guild-level Manage Channels to *create the category*. So the invite asks for the setup integer, the bot creates the category and default channels (§4.5), and the screen then shows **"Narrow permissions"**: the owner removes Manage Channels (and View/Send/Embed) from the bot role, and Manage Roles too if role sync (§4.6) is off, and grants them as overrides on the Orion category, which channels created under it inherit (rule 1 of §4.1). Because Discord lets only an administrator set Manage Roles in an overwrite, the owner sets the bot role's category overwrite by hand, on both the Orion category and the `archive` category; the step shows how. The screen checks the bot's effective guild-level permissions and shows narrowed or not. If Discord does not allow the bot to create channels with category-scoped rights only (confirm in the throwaway-guild test), the fallback is: owner-created category, bot scoped to it from the start, channel creation tested the same way; if that also fails, guild-level Manage Channels, and possibly guild-level Manage Roles, stay and the screen says which.
 
-Permission integers: setup = `309506100240` (View, Send, Embed, Create Public Threads, Send in Threads, Manage Channels, Manage Roles); steady state, guild level = none; steady state on the Orion category = `309506100240` (the setup set: `309237664768` plus Manage Channels `16` plus Manage Roles `268435456`).
+Permission integers: setup = `309506100240` (View, Send, Embed, Create Public Threads, Send in Threads, Manage Channels, Manage Roles); steady state, guild level = none, or Manage Roles `268435456` alone while role sync is on; steady state on the Orion category = `309506100240` (the setup set: `309237664768` plus Manage Channels `16` plus Manage Roles `268435456`).
 
 ### 4.5 Bootstrappable default channel set
 
 On first setup (button "Create default set", idempotent, re-runnable): one private category (plus a second private `archive` category, empty, for §4.2 Archive; Discord categories cannot nest), and under the first an `alerts` channel (SOC and DCO events, severity high and up, egress plus buttons), an `events` channel (lower severities), an `ops` channel (ingress and egress, bridged to a new dedicated "Ops" Orion room; created in phase 1 but not bridged until phase 2), an `agents` channel (dispatcher task events, §6.4; created only when the later phase is built), and one `heartbeat` channel (webhook only, hand-made, §8.1). Names are defaults the admin may change. Default routes are created with them. Nothing in the default set is public. Re-running creates only what is missing by purpose key, never duplicates.
+
+### 4.6 Pings: who is mentioned, and when
+
+**Default policy (owner, 2026-11-29).** High and Critical alerts post **and** @-mention the Orion admins. Medium, Low and Info post with no mention. This is the seeded default of the route ping fields (§4.3, §10.1), editable per channel and severity.
+
+- **The role.** A Discord role "Orion admins" (name editable), no permissions, **mentionable**, created by hand once (§8.1) so the bot needs no Mention Everyone. Its id is stored in `discord.config`; Verify checks that it exists, is mentionable and sits directly under the bot's role (§4.4).
+- **Membership is managed by Orion** (slice D9a), from Orion, never the other way: a linked (§3.1) Orion user with live role `admin`, `active` and not locked is added; unlink, deactivation, lockout or loss of the admin role removes them. Triggers: link, unlink, login role change, plus a reconcile job (default every 15 min). Without the Server Members intent Orion cannot list the role, so it adds and removes only people it knows; a member a guild admin added by hand is not seen (accepted, §4.1 residual risk), and the guard does not depend on membership.
+- **Mentions.** A ping send carries `allowed_mentions: { parse: [], roles: [<that role id>] }`, exactly one id: the role the route names, which must be the stored admins role or a role listed in `DiscordChannelAccess` for that channel. Never `@everyone` or `@here`, never a user id, never a mention derived from alert or user text (alert text is escaped, §6.4). Path B passes the same field on the webhook. If the role id is missing or fails Verify, the alert posts without a mention and the screen warns; it never falls back to a broader mention.
+- **Once per incident.** The ping is on the first post, and again only if the event's severity rises across the route's ping threshold. Updates, recovery edits and replays do not ping.
+- **Quiet hours** apply first: below the bypass threshold (§10.1) a held alert makes no ping, as before; at or above it the alert and its ping go through.
 
 ## 5. Chat and ingress
 
@@ -323,7 +339,7 @@ Like Bot 1, people talk to Orion in designated channels, and Orion posts there.
 - **Restricting which channels the bot reads.** Discord has no per-channel intent, and events arrive from every channel the bot can View. Two layers: (1) the bot role has **no guild-level View Channels**, so it can see only the Orion category, whose private channels it was given; (2) code drops every `MESSAGE_CREATE` whose channel id is not an *ingress-enabled* `DiscordChannel` **before** looking at the content, and logs only the id. No Read Message History: it never fetches past messages, so a restart reads nothing old.
 - **Who is heard.** Only messages from **linked** users with an allowed role (§3.2) become turns. Unlinked authors, other bots, webhooks, and the bot's own messages are ignored (the first gets the hourly link hint, §4.1). Edits and deletes are ignored; there is no backfill.
 - **Bridge.** `DiscordRoomBridge` ties one channel to one Orion room. The room must be one the bridge created for the purpose (type `bridge`) or an admin-confirmed empty room, never an existing private room: no history is posted into Discord. A message from a linked user becomes a `ChatMessage` by that Orion user (they must be a room member: `requireRoomMember`; the bridge adds linked, role-eligible people on first message after the admin enabled that). Room messages from agents, and from Orion-side humans, are posted into the channel with the author's Orion display name. Orion's room view shows a banner "Bridged to Discord: members of the channel can read this room".
-- **Channel-safe toolset.** Because the output is visible to everyone in the channel, a bridged-channel turn runs with the triggering user's Orion permissions *and* a reduced set limited to data already allowed in alerts (§7.3): status, open alerts, asset and event names and counts. The set follows the §3.2 role rule: for a triggering `user` or `readonly` member the admin-only alert and status tools are absent. Tools that return logs, notes, chats, hosts' details, or secrets are not in the set. DM and ephemeral `/ask` keep the full read tier. Open question 2 (§12) asks whether that is the right level.
+- **Channel-safe toolset.** Because the output is visible to everyone in the channel, a bridged-channel turn runs with the triggering user's Orion permissions *and* a reduced set limited to data already allowed in alerts (§7.3): status, open alerts, asset and event names and counts. The set follows the §3.2 role rule: for a triggering `user` or `readonly` member the admin-only alert and status tools are absent. Tools that return logs, notes, chats, hosts' details, or secrets are not in the set. DM and ephemeral `/ask` keep the full read tier. The reply level is an admin setting (§10.1); open question 1 (§12) asks whether the default is right.
 - **Egress** is the same alert path (§2.3) and the task events (§6.4), through the private-channel guard.
 
 ### 5.5 Escalate
@@ -428,9 +444,9 @@ Each under about 300 added lines. Phase-1 slices (D*) are prerequisites; when sc
 | Vault write | `writeVaultSecret` / `updateVaultSecret` from the setup page (admin only; agents have no tool for the Discord path) |
 | Application | Reused Bot 1 application: confirm **Public Bot off**, OAuth2 code grant off, guild install only |
 | Privileged intents | **Message Content on** (§5.4); Presence and Server Members off |
-| Permissions | §4.4: setup integer `309506100240`, steady state per-category `309506100240`; none at guild level |
+| Permissions | §4.4: setup integer `309506100240`, steady state per-category `309506100240`; at guild level none, or Manage Roles alone while role sync is on (§4.6) |
 | Channel scope | The bot sees only the Orion category (§5.4), enforced by Discord permissions and again by id in code |
-| Webhooks | Created by hand (§8.1) so the bot needs no Manage Webhooks: one for alerts fallback, one for the heartbeat |
+| Webhooks and role | Created by hand (§8.1) so the bot needs no Manage Webhooks and no Mention Everyone: one webhook for alerts fallback, one for the heartbeat, and the mentionable Orion admins role |
 
 ### 7.2 What an attacker could do
 
@@ -438,7 +454,7 @@ Each under about 300 added lines. Phase-1 slices (D*) are prerequisites; when sc
 |---|---|---|
 | Holds the bot token (leak) | Post as the bot, read new messages in the Orion category live, create or edit channels in the category, DM people who share the guild, open a competing gateway session | Make Orion act: Orion acts only on events its own session receives and on rows it made. Fix: reset the token (kills it at once), then rotate (§8.4). The Manage Roles/Channels rights are category-scoped, which bounds the blast radius |
 | Compromised guild member (not linked) | See a channel only if given visibility; click buttons | Act: no identity; one hourly "link" hint |
-| Compromised **linked** member's Discord account | Ack, ≤ 7 d mutes (hide a real problem, so bounded, audited and visible in the channel), `/ask` and channel chat as that user within the channel-safe set, and, only if the later phase is built and the person is `admin`, request a coding task (quota-limited, reviewed, owner-merged) | Approve, merge, run destructive tools, read secrets, read others' private chats, manage the integration. Orion's own login and TOTP are unaffected |
+| Compromised **linked** member's Discord account | Ack, mutes up to the mute maximum, 7 d by default (hide a real problem, so bounded, audited and visible in the channel), `/ask` and channel chat as that user within the channel-safe set, and, only if the later phase is built and the person is `admin`, request a coding task (quota-limited, reviewed, owner-merged) | Approve, merge, run destructive tools, read secrets, read others' private chats, manage the integration. Orion's own login and TOTP are unaffected |
 | Guild admin / Manage Webhooks / Manage Roles | Read the channels, change visibility, post fake alerts via a webhook | Make a fake alert's buttons work (no `DiscordAlertMessage` row); change anyone's Orion role; make Orion send into a channel that has become public (the guard blocks and alerts) |
 | Guild admin invites a second bot or renames channels | Confusion, impersonation | Orion posts only to stored ids, not names |
 | Author of text in a bridged channel | Try to steer an agent for other members | Tools are read-tier channel-safe, run with the triggering user's rights, with input quoted (§5.6) |
@@ -453,7 +469,7 @@ Embeds carry: severity, event type, asset or source name, relative time, deep li
 ### 7.4 Kill switch
 
 Three layers, independent:
-1. **Orion**: `SystemSetting discord.killSwitch = true` (Settings → Discord → "Disable now", or `psql`). Checked on every interaction, message, send and every 60 s by the idle loop; the bot disconnects and paths A and B stop. Works with Vault down. It also stops dispatcher posts and `/work`.
+1. **Orion**: `SystemSetting discord.killSwitch = true` (Settings → Discord & alerting → "Disable now", or `psql`). Checked on every interaction, message, send and every 60 s by the idle loop; the bot disconnects and paths A and B stop. Works with Vault down. It also stops dispatcher posts and `/work`.
 2. **Host**: `docker compose stop discord`; to stay stopped across deploys, remove `discord` from `COMPOSE_PROFILES` in `.env`.
 3. **Discord**: Reset Token (kills the bot at once), kick the bot, delete the webhooks. Deleting the heartbeat webhook, or removing `/etc/orion/discord-heartbeat`, stops path C only.
 
@@ -463,7 +479,7 @@ Three layers, independent:
 
 Discord forbids creating applications or bots by API with a user token, so these cannot be scripted. The installer prints this list and the setup page shows it as a checklist. Two cases.
 
-**Existing bot (this install: Bot 1's application).** Skip creating an application. Instead: (1) Developer Portal → the existing application: copy the Application ID; Bot tab → **Public Bot off**; turn on **Message Content Intent** only; (2) Installation: Guild Install only, default scopes `bot` and `applications.commands`; (3) review the bot's **role in the guild** (it was built for host control): remove everything but the permissions of §4.4 and move the role to the bottom of the role list; (4) the token is moved to Vault in the cut-over (§9), not re-issued here; (5) webhooks made for Bot 1 point at its own channels; create new ones in the Orion `alerts` and `heartbeat` channels after the default set exists, and delete the old ones on the owner's approval at retirement (§9 step 5).
+**Existing bot (this install: Bot 1's application).** Skip creating an application. Instead: (1) Developer Portal → the existing application: copy the Application ID; Bot tab → **Public Bot off**; turn on **Message Content Intent** only; (2) Installation: Guild Install only, default scopes `bot` and `applications.commands`; (3) review the bot's **role in the guild** (it was built for host control): remove everything but the permissions of §4.4 and move the role to the bottom of the role list, with the Orion admins role (below) directly beneath it; (4) the token is moved to Vault in the cut-over (§9), not re-issued here; (5) webhooks made for Bot 1 point at its own channels; create new ones in the Orion `alerts` and `heartbeat` channels after the default set exists, and delete the old ones on the owner's approval at retirement (§9 step 5).
 
 **Fresh install, no existing bot.**
 1. Enable **Developer Mode** (User Settings → Advanced). Create a server, or choose an existing one.
@@ -474,10 +490,11 @@ Discord forbids creating applications or bots by API with a user token, so these
    `https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot%20applications.commands&permissions=309506100240`
 6. Create the default channels from the Orion admin screen (§4.5) after the token is saved (§8.2). Then apply the **Narrow permissions** step (§4.4).
 7. For the heartbeat channel and, optionally, the alerts channel: Integrations → Webhooks → New Webhook; copy each URL (a secret).
+8. Create the role "Orion admins" (no permissions, **Allow anyone to @mention this role** on) and drag it to the bottom of the list, then drag the bot's role directly above it (§4.6). Put no one in it; Orion fills it from linked admins. Both cases need this step.
 
 ### 8.2 Installer flow
 
-1. `deploy/bootstrap.sh` (no Discord input): adds the `discord` profile to `COMPOSE_PROFILES`, brings up the idle container, mints the read-only Vault policy and token of §2.1, and prints "Discord: not configured, see docs/design/discord-integration.md §8". Idempotent.
+1. `deploy/bootstrap.sh` (no Discord input): adds the `discord` profile to `COMPOSE_PROFILES`, seeds the settings defaults (§10.1; missing keys only), brings up the idle container, mints the read-only Vault policy and token of §2.1, and prints "Discord: not configured, see docs/design/discord-integration.md §8". Idempotent.
 2. **Configure**, via either path writing the same places:
    - **Setup page** (admin): Settings → Discord: (a) Application ID, which shows the invite URL; (b) paste the bot token, written to Vault server-side and discarded; (c) **Verify**: `GET /users/@me`, `GET /users/@me/guilds`, application flags (Message Content on?); (d) pick the guild; (e) **Create default set** (§4.5); (f) **Narrow permissions** check; (g) paste webhook URLs to Vault keys `alerts_webhook`, `heartbeat_webhook` (under `secret/orion/discord-webhooks`), after reading each webhook's `channel_id` (`GET /webhooks/{id}/{token}` needs no auth) and refusing unless it is the matching Orion channel (`alerts`, `heartbeat`) and the guard passes for it; (h) **Register commands**; (i) **Send test alert**. Non-secret ids go to `SystemSetting discord.config`.
    - **Headless**: `deploy/discord-bootstrap.sh`, modelled on `authentik-oidc-bootstrap.sh`: token from `--token-file` (root-owned, 0600), a hidden prompt, or stdin; never argv. It verifies against Discord (`curl -H @file`), writes Vault, prints the invite URL and the guild/channel ids it sees, and with `--heartbeat-webhook-file` (same channel check, so it needs the `heartbeat` channel and the token) installs `/etc/orion/discord-heartbeat` (0600) and a drop-in `NOTIFY_CMD=/opt/orion/deploy/dco/notify-discord.sh`. `--adopt --old-unit <unit>` refuses to proceed while that systemd unit is active (§9). Exit 0 updated, 3 nothing changed.
@@ -492,7 +509,7 @@ Discord forbids creating applications or bots by API with a user token, so these
 
 ### 8.4 Token and webhook rotation
 
-- **Annual** rotation. `SystemSetting discord.tokenRotatedAt` is set whenever a token is saved from Orion (at adoption it is "now"; the admin may enter the real date); `discord.tokenRotateBy` defaults to +365 days and is editable. A worker job raises a `discord.token_rotation_due` event at 30 days, 7 days and daily once overdue; it routes through the normal sink, so it reaches **ntfy and the in-app notices as well as Discord** (Discord may be the thing that is broken).
+- **Annual** rotation. `SystemSetting discord.tokenRotatedAt` is set whenever a token is saved from Orion (at adoption it is "now"; the admin may enter the real date); the due date is `tokenRotatedAt` + `discord.tokenRotateIntervalDays` (default 365), and the reminder lead times are `discord.tokenReminderLeadDays` (default 30 and 7), both editable settings (§10.1). A worker job raises a `discord.token_rotation_due` event at each lead time and daily once overdue; it routes through the normal sink, so it reaches **ntfy and the in-app notices as well as Discord** (Discord may be the thing that is broken).
 - **Bot token**: Developer Portal → Reset Token (the old one dies at once; the bot disconnects, alerts fall to path B), paste the new one in the setup page (or `discord-bootstrap.sh --rotate`). Vault KV v2 keeps versions; destroy the old one afterwards.
 - **Webhooks**: delete and recreate in Discord, update the setup page, re-run the heartbeat host-file step.
 - **Suspected leak**: reset first, rotate second, then read the `AuditLog` for the window.
@@ -501,7 +518,7 @@ Discord forbids creating applications or bots by API with a user token, so these
 
 | Level | What |
 |---|---|
-| Unit, in CI | Authorization matrix: every command, button and channel message × {unlinked, readonly, user, admin, inactive, locked}; nonce reuse, expiry, wrong-user click; link-code single use; alert and task formatters (no mentions, no raw payload, links only to allow-listed origins); chunking; manifest hash; private-channel guard (public by inheritance, role drift); no role-endpoint wrapper; bot role and setup-admin overwrites do not block the guard; no model SDK import and no `room-agents` import in the bot; `readonly` and `user` cannot read admin-only alert data (`/status`, `/alerts`, Escalate, channel-safe tools) while `user` can Ack and Mute; `ActionPolicy` for `k8s_pod_delete`, `k8s_rollout_restart` and `k8s_node_uncordon` can never resolve to `auto`, and no Discord handler or button exists for a remediation proposal; later phase: work-request quotas and that no chat tool can create one |
+| Unit, in CI | Authorization matrix: every command, button and channel message × {unlinked, readonly, user, admin, inactive, locked}; nonce reuse, expiry, wrong-user click; link-code single use; alert and task formatters (no mentions, no raw payload, links only to allow-listed origins); chunking; manifest hash; private-channel guard (public by inheritance, role drift); no role call other than add/remove of the stored admins role id; bot role and setup-admin overwrites do not block the guard; no model SDK import and no `room-agents` import in the bot; `readonly` and `user` cannot read admin-only alert data (`/status`, `/alerts`, Escalate, channel-safe tools) while `user` can Ack and Mute; `ActionPolicy` for `k8s_pod_delete`, `k8s_rollout_restart` and `k8s_node_uncordon` can never resolve to `auto`, and no Discord handler or button exists for a remediation proposal; later phase: work-request quotas and that no chat tool can create one |
 | Integration, in CI | Discord REST and gateway faked: idle → configured → connected; kill switch; 429 `Retry-After`; duplicate event handled once; outbox replay; message in a non-ingress channel dropped before content is read; dispatcher faked (202, 409, 429, 503) |
 | Container smoke (CI) | The `discord` service starts unconfigured and reports healthy |
 | Shell | `notify-discord.sh` against a local HTTP listener: URL never in argv, non-zero exit on failure |
@@ -521,7 +538,7 @@ Nothing is deleted by an agent or by the installer. The owner runs or approves e
 5. **Retire Bot 1 right after verification (no soak period):** it is already stopped and disabled. Remove its files on the owner's approval: unit file, virtualenv, secrets file and its per-user history and audit files (archive them first if the owner wants the record; they hold other people's messages). Revoke what it used on hosts: the SSH key and any `sudoers.d` rule for Ansible, Wake-on-LAN and shutdown, from `authorized_keys` and `sudoers.d`.
 6. **Rollback until step 5 deletes files:** set the kill switch (or `docker compose stop discord`), reset the token if Orion used the old one and issue a new one for Bot 1, then `systemctl enable --now <bot-unit>`. Bot 1's commands re-register on its start; if step 4 cleared its global commands, it re-registers those too.
 
-**What the cut-over costs.** Bot 1's natural-language chat and its direct Claude calls have no replacement until the phase-2 chat slices (D13, D14); they stop at step 2 and Discord has no chat with Orion in between. Running both is impossible on one token. If the owner wants Bot 1's chat kept alive until then, it needs its own application and token, which is not designed here (§12 question 3).
+**What the cut-over costs.** Bot 1's natural-language chat and its direct Claude calls have no replacement until the phase-2 chat slices (D13, D14); they stop at step 2 and Discord has no chat with Orion in between. Running both is impossible on one token. If the owner wants Bot 1's chat kept alive until then, it needs its own application and token, which is not designed here (§12 question 2).
 
 **Bot 2 (never deployed):** nothing is running. In the cluster GitOps repo, confirm no manifests, ServiceAccount, ClusterRole (pod-delete, rollout-restart and node-uncordon permissions are the notable part) or Vault role for it were ever committed; delete any that were through a normal GitOps PR, never `kubectl`. Reset the Discord token of its application if one was created.
 
@@ -533,18 +550,49 @@ Nothing is deleted by an agent or by the installer. The owner runs or approves e
 | `DiscordAlertMessage { id, dedupKey, channelId, messageId, createdAt }`, unique `(channelId, messageId)`, index `dedupKey` | Prisma | Pruned after 30 d. Button authority comes from this table |
 | `DiscordChannel { id, discordChannelId @unique, purposeKey @unique, name, direction, status active\|archived\|blocked, verifiedPrivateAt }` | Prisma | Every bot channel action must match a row |
 | `DiscordChannelAccess { channelId, kind role\|user, discordId }` | Prisma | The allow-list the guard and Reconcile compare against |
-| `DiscordRoute { id, eventType, minSeverity, source?, channelId, pingRole }` | Prisma | §4.3 |
+| `DiscordRoute { id, eventType, minSeverity, source?, channelId, pingMinSeverity?, pingRole? }` | Prisma | §4.3, §4.6. Seeded by the installer (§10.1) |
 | `DiscordRoomBridge { roomId @unique, channelId, mode, enabledBy, enabledAt }` | Prisma | §5.4; phase 2 (slice D14a), not in D2 |
 | `AgentWorkRequest { id, userId, source, title, problem, status, taskId, branch, outcome, createdAt }` | Prisma | Later phase (§6.2; DA1) |
 | `DiscordTaskMessage { taskId @unique, lastState, lastGateState, lastRound, channelId, messageId }` | Prisma | Later phase (§6.4; DA1) |
 | `ActionPolicy` rows `k8s_pod_delete`, `k8s_rollout_restart`, `k8s_node_uncordon` | Existing table, seeded | Default tier `approve`, `auto` refused in code (§1.3; DCO-F5a). No new table for DCO-F |
 | Delivery outbox | Existing `SecurityEvent` rows: at or above the alert severity with no `DiscordAlertMessage` for its `dedupKey` = undelivered | No new queue |
 | Secrets | Vault `secret/orion/discord`: `bot_token` (container only); `secret/orion/discord-webhooks`: `alerts_webhook`, `heartbeat_webhook` | KV v2 versions |
-| Non-secret config | `SystemSetting`: `discord.config`, `discord.enabled`, `discord.killSwitch`, `discord.manifestHash`, `discord.tokenRotatedAt`, `discord.tokenRotateBy`, `discord.agentRequests.*` | Admin-only API |
+| Non-secret config | `SystemSetting`: `discord.config`, `discord.enabled`, `discord.killSwitch`, `discord.manifestHash`, `discord.tokenRotatedAt`, and every setting of §10.1 | Admin-only API; seeded by the installer, editable at runtime |
 | Transient state | Redis: link codes, confirm nonces, interaction and message dedupe, gateway lease, connected flag, guard cache, send queue (request and result keys) | TTLs as above |
 | Source health | `discord` catalog entry | Stale → ntfy |
 | Code | `apps/web/src/discord/` (entry, handlers, authz), `lib/discord/` (client wrapper, formatter, sink, channel manager, guard), `app/api/discord/*`, DCO-F rules and gateway listings (§1.4), and in the later phase a worker job for work requests and task events, `deploy/discord-bootstrap.sh`, `deploy/dco/notify-discord.sh` | |
 | Dependency | `@discordjs/rest`, `@discordjs/ws` (§2.5) | Owner-only path |
+
+### 10.1 Settings: manageable at runtime (standing owner rule)
+
+Every behaviour setting in this design is editable by an admin in the Orion web menu **Settings → Discord & alerting** (a generic form driven by a settings registry, with custom editors for routes and the role matrix), is seeded with its default as data by the installer, and takes effect without a redeploy or restart.
+
+- **Seeding.** Defaults live in a data file shipped with the image (`apps/web/prisma/seed/discord-settings.json`), not in handlers. `bootstrap.sh` runs an idempotent seed after migrations: it inserts keys that are missing and **never overwrites an edited value**, so an upgrade adds new settings with their defaults. A missing row is a boot warning on the menu, and the feature takes its safest state (no pings, no grants, no new work) until seeded. "Reset to default" re-reads the file.
+- **Who and how.** Read and written only through admin-only Orion APIs (`requireAdmin`, Orion web), never from Discord (§3.3). Each write is validated against the registry (type, allowed values, range; a bad value is rejected, not clamped) and writes `AuditLog` `discord.setting.change` with key, before and after, and the user (no secrets: tokens and webhook URLs are not settings of this kind).
+- **Effect.** A write bumps a revision counter and publishes it on Redis. The bot, web and worker re-read changed keys within seconds and read the value at the moment of use (each send, authorization, rate-limit check, rule run, job tick), so nothing is baked in at boot.
+- **Not settings, so not editable:** the never-allowed list (§3.3), the single-role-id `allowed_mentions` rule (§4.6), the private-channel guard (§4.1), the refusal of `auto` for remediation (§1.3), the validation ranges themselves.
+
+All rows: changed by **admin** only.
+
+| Setting (key) | Default | Stored | Takes effect |
+|---|---|---|---|
+| Severity → channel (`DiscordRoute` rows) | High, Critical → `alerts`; Medium, Low, Info → `events` (§4.5) | Table | Next delivery |
+| Severity → ping, per channel (`DiscordRoute.pingMinSeverity`, `pingRole`) | `alerts`: High and up → Orion admins; `events`: none (§4.6) | Table | Next delivery |
+| Quiet-hours window (existing `socQuietHours`, reused) | Existing value | `SystemSetting` | Next delivery |
+| Quiet-hours bypass (`discord.quietHours.bypassMinSeverity`) | Critical (proposed; High is held with the rest) | `SystemSetting` | Next delivery |
+| Mute maximum and default (`discord.mute.maxHours`, `defaultHours`) | 168 (7 d), 24 | `SystemSetting` | Next Mute (shared D10a check, web and Discord) |
+| Rate limits (`discord.rateLimits`: per user per min 20 interactions, 6 chat; per user per day 60 chat; per user per h 10 mutes; per channel per min 30 chat turns; per guild per min 120) | As listed | `SystemSetting` | Next check |
+| Chat daily token cap per user (`discord.chat.userDailyTokenCap`) | 200000 | `SystemSetting` | Next chat turn |
+| Role actions (`discord.roleActions`, role × action, §3.2) | The §3.2 table | `SystemSetting` | Next authorization (never cached in the bot) |
+| Shared-channel reply level (`discord.channel.replyLevel`: `off`, `alerts`) | `alerts` (alert-level data only, §5.4) | `SystemSetting` | Next channel turn |
+| DCO-F thresholds (`dco.f.*`): PVC warn and critical % ; certificate warn, high, critical days before expiry; crash-loop restarts and window; Pending and unready minutes; cordoned minutes; no-endpoints minutes; Longhorn degraded minutes; service opt-out list | 85 and 95; 21, 7, 2; 3 restarts in 15 min; 10 and 10; 30; 5; 10; empty | DCO rule-config rows (the rows the DCO Sources form edits; one value, two views) | Next rule run (next snapshot poll) |
+| Heartbeat webhook target (Vault `heartbeat_webhook`, host file `/etc/orion/discord-heartbeat`) | Unset until configured | Vault, plus the root-only host file | See exception below |
+| Token rotation (`discord.tokenRotateIntervalDays`, `discord.tokenReminderLeadDays`) | 365; 30 and 7 | `SystemSetting` | Next daily job run |
+| Kill switch (`discord.killSwitch`) and `discord.enabled` | Off; on once configured | `SystemSetting` | At once: checked on every interaction, message and send, and every 60 s while idle (§7.4) |
+| Other tunables: `discord.escalate.cooldownMinutes` 15; `discord.outbox.replayCap` 20; `discord.link.codeTtlMinutes` 10; `discord.link.hintMinutes` 60; `discord.ping.syncMinutes` 15; `discord.guard.cacheSeconds` 60; `discord.alertMessages.retentionDays` 30; `discord.chat.relayMaxMessages` 3 | As listed | `SystemSetting` | Next use |
+| Later phase (§6.3), registered by DA4: `discord.agentRequests.*` (minRole `admin`, admin hold off, 3 per user per day, 1 per h, 5 per day) and `discord.taskPoll.minutes` 2 | As listed | `SystemSetting` | Next use |
+
+**Exception: the heartbeat target.** Path C must work with Orion down, so its URL is a root-only host file that Orion does not write. The menu checks a pasted URL (channel id, §8.2 g), stores it in Vault as pending, and shows "host file not updated" with the `discord-bootstrap.sh --heartbeat-webhook-file` command; it takes effect when root runs that, with no redeploy (the script reads the file on every call). The same applies to the bot token (Vault, §8.4), a secret and not a behaviour setting.
 
 ## 11. Slice plan
 
@@ -556,10 +604,11 @@ Each slice is under about 300 added lines including tests, listed in build order
 
 | # | Slice | Delivers | Depends on | Owner action |
 |---|---|---|---|---|
-| D2 | Prisma: `DiscordIdentity`, `DiscordAlertMessage`, `DiscordChannel`, `DiscordChannelAccess`, `DiscordRoute` (not the bridge, §10); `discord` catalog source | Foundation | – | Merge (migration) |
-| D1 | `fetch` webhook client (429 handling, no secrets in errors) + alert formatter + sink interface; webhook URLs from Vault; extends `feat/discord-alerts` if landed. Until the bot can verify channels (D8), path B sends only to a webhook whose channel the admin has attested private in D4 (audited, shown as "attested, not verified"); D8 replaces the attestation with the guard (§4.1) | Path B: DCO and SOC alerts in a private channel | D2 | Merge (security path); webhook into Vault |
+| D2 | Prisma: `DiscordIdentity`, `DiscordAlertMessage`, `DiscordChannel`, `DiscordChannelAccess`, `DiscordRoute` with the ping fields (not the bridge, §10); `discord` catalog source | Foundation | – | Merge (migration) |
+| D2a | Settings registry (§10.1): seed data file and idempotent seed hook in `bootstrap.sh`, revision counter on Redis, admin settings API with validation and audit, the generic Settings → Discord & alerting page with reset to default | The mechanism every later slice registers into | D2 | Merge (installer, security path) |
+| D1 | `fetch` webhook client (429 handling, no secrets in errors) + alert formatter + sink interface with the ping policy, `allowed_mentions` of one role id (§4.6) and quiet-hours bypass; seeds the route, ping and quiet-hour settings; webhook URLs from Vault; extends `feat/discord-alerts` if landed. Until the bot can verify channels (D8), path B sends only to a webhook whose channel the admin has attested private in D4 (audited, shown as "attested, not verified"); D8 replaces the attestation with the guard (§4.1) | Path B: DCO and SOC alerts in a private channel | D2a | Merge (security path); webhook into Vault |
 | D3 | `deploy/dco/notify-discord.sh` + README + shell tests | Path C: heartbeat | – | Merge (deployment); create webhook |
-| D4 | Admin API `/api/discord/*`: token and webhooks to Vault (with the private-channel attestation), kill switch, `tokenRotatedAt`; no secret returned | Setup backend | D1, D2 | Merge (security path) |
+| D4 | Admin API `/api/discord/*`: token and webhooks to Vault (with the private-channel attestation), kill switch, `tokenRotatedAt`, rotation interval; no secret returned | Setup backend | D1, D2a | Merge (security path) |
 | D16 | `deploy/discord-bootstrap.sh` (headless, `--adopt --old-unit` which also lists and offers to clear Bot 1's global commands, rotate, webhook channel check) + `docs/DISCORD.md` runbook (§8, §9) | Scripted bootstrap and cut-over | D3, D4 | Merge (installer); run the cut-over |
 
 **B. DCO-F: the cluster-monitor checks (§1.4), early, so alerts carry cluster health from the start**
@@ -579,17 +628,18 @@ Each slice is under about 300 added lines including tests, listed in build order
 | D6b | Add `@discordjs/rest` + `ws`; `lib/discord/client.ts`; gateway connect and resume, command registration by hash, kill switch, `discord` source health | Connected bot | D6a | Merge (dependency) |
 | D6c | Admin API: verify (incl. intent flag), guilds and roles, test alert, all through the send queue and the container (§2.1), so the web process never holds the token | Setup verification | D4, D6b | Merge (security path) |
 | D5 | Settings → Discord page: checklist (§8.1), invite URL, steps (a)–(i), link-my-account | Setup UI | D4, D6c | – |
-| D8 | Channel manager (category with overwrites; channels created under it without overwrites, then access added; rename, archive, set access), private-channel guard (replaces the D1 attestation), no-role-endpoint test, audit | Backend for §4 | D2, D6b | Merge (security path) |
+| D8 | Channel manager (category with overwrites; channels created under it without overwrites, then access added; rename, archive, set access), private-channel guard (replaces the D1 attestation), no-role-endpoint test (D9a's member add/remove of one stored role is the only role call), audit | Backend for §4 | D2, D6b | Merge (security path) |
 | D9 | Admin API and routing resolver: channels, access, routes, drift, Reconcile, default set creation (§4.5), narrow-permissions check | §4 API | D8 | – |
-| D10 | Admin screen UI: Channels, Access, Routes, warnings (the Bridges tab comes with D14b) | §4 UI | D9, D5 | – |
+| D10 | Admin screen UI: Channels, Access, Routes with the ping column, warnings (the Bridges tab comes with D14b); a tab of the Discord & alerting menu | §4 UI | D9, D5 | – |
+| D9a | Orion admins role (§4.6): Verify of the role (exists, mentionable, under the bot role), member add/remove from linked admins on link, unlink, role change and a reconcile job, the guarded role wrapper | Pings reach the admins | D6b, D7, D8 | Merge (security path) |
 
 **D. Bot alerts, `/status` and `/alerts`**
 
 | # | Slice | Delivers | Depends on | Owner action |
 |---|---|---|---|---|
-| D7 | `/link`, `/unlink`, `authorize(user, action)`, confirm nonces, rate limits, audit | Authorization core | D2, D6b | Merge (security path) |
-| D10a | Orion-side ack and mute API at `requireWriteAccess` level (`user`+`admin`; mute capped 7 d), shared check for web and Discord (§3.2); first writer of `Asset.muteUntil`, with a web control for admins and users | Owner decision 7 | D2 | Merge (security path) |
-| D11 | Bot alerts: Ack, Mute (buttons and `/mute`), Open, recovery edit, outbox replay, routing, webhook fallback with last-verified guard | Path A with buttons | D1, D7, D9, D10a | – |
+| D7 | `/link`, `/unlink`, `authorize(user, action)` reading `discord.roleActions`, confirm nonces, rate limits from `discord.rateLimits`, audit | Authorization core | D2, D6b | Merge (security path) |
+| D10a | Orion-side ack and mute API at `requireWriteAccess` level (`user`+`admin`; mute capped by `discord.mute.maxHours`, 7 d by default), shared check for web and Discord (§3.2); first writer of `Asset.muteUntil`, with a web control for admins and users | Owner decision 7 | D2 | Merge (security path) |
+| D11 | Bot alerts: Ack, Mute (buttons and `/mute`), Open, recovery edit, outbox replay, routing, ping policy (§4.6), webhook fallback with last-verified guard | Path A with buttons | D1, D7, D9, D9a, D10a | – |
 | D12 | `/status`, `/alerts` from DCO tables (admin-only, §3.2) | Replaces Bot 1 status | D6b, D7 | – |
 
 **E. Remediation proposals (approval-gated; §1.3)**
@@ -604,15 +654,36 @@ Each slice is under about 300 added lines including tests, listed in build order
 
 | # | Slice | Delivers | Depends on | Owner action |
 |---|---|---|---|---|
-| D17 | Token rotation reminder job (`discord.token_rotation_due`) | §8.4 | D4 | – |
+| D17 | Token rotation reminder job (`discord.token_rotation_due`) reading the interval and lead-time settings | §8.4 | D4 | – |
+
+### Settings and runtime test, per slice
+
+Each slice registers its settings in the registry (D2a) with their seeded defaults, in the slice that introduces the behaviour. Besides the slice's own tests, each must pass a **runtime test: change the setting through the admin API, with no restart, and see the behaviour change**. D2a itself tests the mechanism: seed inserts only missing keys and never overwrites an edit, a non-admin is refused, a bad value is rejected, each change is audited, and a second process sees a change within seconds.
+
+| Slice | Settings it adds | Runtime test |
+|---|---|---|
+| D1 | Route and ping defaults, quiet-hours bypass | Lower the ping threshold to Medium: the next Medium alert mentions the admins role and nothing else; set the ping role to none: no mention; with quiet hours active, an alert at the bypass threshold is sent and one below it is held; lower the bypass and the held severity now goes through |
+| D4 | Rotation interval, kill switch, `discord.enabled` | Set the kill switch: the next send is refused with no restart; clear it: sending resumes |
+| D6b | Gateway behaviour on the kill switch | Flip the kill switch with the bot connected: it disconnects within the idle-loop period and reconnects when cleared |
+| D3 and D16 | Heartbeat target | Install a new heartbeat file: the next `notify-discord.sh` call posts to the new target, and the menu showed it as pending until then |
+| D7 | `discord.rateLimits`, `discord.roleActions` | Set the per-user limit to 2: the third interaction in a minute is refused; remove Ack from `user`: a linked `user` click is refused; grant `/status` to `user`: the API refuses it |
+| D9, D10 | Route edits | Move Medium from `events` to `alerts`: the next Medium event posts in `alerts` |
+| D9a | `discord.ping.syncMinutes` | Shorten it: a demoted admin leaves the role within the new period |
+| D10a | `discord.mute.maxHours`, `defaultHours` | Set the maximum to 24: a 3-day mute is refused on web and Discord; raise it: allowed |
+| DCO-F2 to F4 | `dco.f.*` thresholds | Set PVC warn to 70: a PVC at 75 % raises the event on the next poll; raise the cert critical days: an expiring certificate changes severity |
+| D13 | `discord.chat.userDailyTokenCap`, relay length | Set the cap low: the next turn over it is refused |
+| D14b | `discord.channel.replyLevel` | Set `off`: a bridged channel gets no reply; set `alerts`: it answers with alert-level data only |
+| D15 | `discord.escalate.cooldownMinutes` | Set to 0: a second Escalate on the same alert is allowed at once |
+| D17 | `discord.tokenReminderLeadDays` | Add a lead day matching today: the next job run raises the reminder |
+| DA4 (later) | `discord.agentRequests.*` | Lower the per-user cap to 0: `/work` is refused |
 
 ### Phase 2: chat (after phase 1)
 
 | # | Slice | Delivers | Depends on | Owner action |
 |---|---|---|---|---|
-| D13 | Chat in DM and ephemeral `/ask`: private room, relay, budgets, redaction, injection controls (§5.6), "no model SDK" test | Chat | D7 | Merge (security path) |
+| D13 | Chat in DM and ephemeral `/ask`: private room, relay, budgets from the settings, redaction, injection controls (§5.6), "no model SDK" test | Chat | D7 | Merge (security path) |
 | D14a | Prisma `DiscordRoomBridge`; ingress: Message Content handling, ingress allow-list by id before reading content, linked-user filter, unlinked hint | Channel ingress | D9, D13 | Merge (migration, security path) |
-| D14b | Bridge: bridge rooms, relay both ways, channel-safe toolset, banner in the room view, Bridges tab in the admin screen | Replaces Bot 1 channel chat | D14a, D10 | Merge (security path) |
+| D14b | Bridge: bridge rooms, relay both ways, channel-safe toolset gated by `discord.channel.replyLevel`, banner in the room view, Bridges tab in the admin screen | Replaces Bot 1 channel chat | D14a, D10 | Merge (security path) |
 | D15 | Escalate button: read-only run in a thread, per-alert limit | Replaces Bot 2 Escalate | D11, D13 | – |
 
 ### Not scheduled
@@ -622,12 +693,11 @@ Each slice is under about 300 added lines including tests, listed in build order
 
 ### Order and cut-over
 
-D2, D1, D3 and D4 go first and give alerts in a private channel and the out-of-band heartbeat with no bot. DCO-F1 to F4 follow immediately, so the first Discord alerts carry cluster health. Bot 1 can be cut over once the Discord track of phase 1 is merged: D2, D1, D3, D4, D16, D6a to D6c, D5, D8 to D10, D7, D10a, D11, D12. **Bot 1's chat has no replacement until D13 and D14** (§9). DCO-F5a, F5b and D11b, D17 and the phase-2 slices follow in the order above. D6b and D14b are the likeliest to need splitting.
+D2 and D2a, then D1, D3 and D4 go first and give alerts in a private channel and the out-of-band heartbeat with no bot. DCO-F1 to F4 follow immediately, so the first Discord alerts carry cluster health. Bot 1 can be cut over once the Discord track of phase 1 is merged: D2, D2a, D1, D3, D4, D16, D6a to D6c, D5, D8 to D10, D7, D9a, D10a, D11, D12. **Bot 1's chat has no replacement until D13 and D14** (§9). DCO-F5a, F5b and D11b, D17 and the phase-2 slices follow in the order above. D2a, D6b and D14b are the likeliest to need splitting (D2a: mechanism first, page second).
 
 ## 12. Open questions for the owner
 
-Only items open for the current phases. Answered: building the cluster-monitor checks and how remediation works (§1.3, §1.4); deferring the coding agents (§6, whose own questions are in §6.6).
+Only items open for the current phases. Answered: building the cluster-monitor checks and how remediation works (§1.3, §1.4); deferring the coding agents (§6, whose own questions are in §6.6); pings (High and Critical mention the Orion admins role, §4.6); that every behaviour setting is runtime-manageable (§10.1).
 
-1. Which severity may ping a Discord role, and who is in that role? (Channels are private, so the ping reaches only people who can see the channel.)
-2. Shared-channel chat (§5.4, phase 2): replies limited to alert-level data (status, open alerts, names, counts), because every channel member can read them. Is that the right level, or should shared channels get more (or less)?
-3. Bot 1 and Orion cannot share one token, so Bot 1's chat stops at the cut-over and Orion has no chat until the phase-2 slices (§9). Accept that gap, or build D13 (DM and `/ask`) before the cut-over?
+1. Shared-channel chat (§5.4, phase 2): replies limited to alert-level data (status, open alerts, names, counts), because every channel member can read them. Is that the right level, or should shared channels get more (or less)? The proposed default stays alert-level data only; it is now an admin setting (`discord.channel.replyLevel`, §10.1), so the answer only changes the seeded default.
+2. Bot 1 and Orion cannot share one token, so Bot 1's chat stops at the cut-over and Orion has no chat until the phase-2 slices (§9). Accept that gap, or build D13 (DM and `/ask`) before the cut-over?
