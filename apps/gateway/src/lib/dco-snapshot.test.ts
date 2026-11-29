@@ -21,7 +21,7 @@ printf '%s\n' "$*" >> "$FIXDIR/argv.log"
 [ -n "$ES_FORBIDDEN" ] && [ "$2" = endpointslices.discovery.k8s.io ] && { echo 'Error from server (Forbidden): endpointslices.discovery.k8s.io is forbidden: User "system:serviceaccount:x:y" cannot list resource "endpointslices" in API group "discovery.k8s.io" at the cluster scope' >&2; exit 1; }
 case "$2" in
   *cert-manager.io)
-    [ -n "$NO_CERTMGR" ] && { echo "error: the server doesn't have a resource type \\"$2\\"" >&2; exit 1; }
+    [ -n "$NO_CERTMGR" ] && { echo "error: the server doesn't have a resource type \\"\${2%%.*}\\"" >&2; exit 1; }
     f="$2" ;;
   *longhorn.io)
     [ -n "$NO_LONGHORN" ] && { echo "error: the server doesn't have a resource type \\"$2\\"" >&2; exit 1; }
@@ -212,7 +212,7 @@ describe('collectSnapshot: PVC, EndpointSlice and Certificate listings (DCO-F1)'
     expect(s.cluster.ok).toBe(false)
     expect(s.cluster.error).toMatch(/^certificates: error: the server doesn't have a resource type/)
     expect(s.cluster.items.certificates).toBeNull()
-    expect(s.cluster.errors).toEqual({ certificates: expect.stringMatching(/^certificates: error: the server doesn't have a resource type "certificates\.cert-manager\.io"/) })
+    expect(s.cluster.errors).toEqual({ certificates: expect.stringMatching(/^certificates: error: the server doesn't have a resource type "certificates"/) })
     expect(s.cluster.items.pvcs).toHaveLength(4)
     expect(s.cluster.items.endpointSlices).toHaveLength(4)
     expect(s.nodes).toHaveLength(3)

@@ -177,23 +177,23 @@ export async function collectSnapshot(): Promise<Snapshot> {
   const names = ['pvcs', 'endpointSlices', 'certificates'] as const
   const errors: Snapshot['cluster']['errors'] = {}
   cl.forEach((r, i) => { if (r.status === 'rejected') errors[names[i]] = (r.reason as Error).message })
-  const families = new Map<string, { namespace: string; service: string; ready: number; notReady: number; headless: boolean; managedBy: string | null }>()
+  const families = new Map<string, Map<string, { ready: number; notReady: number }>>()
   const services = new Map<string, { namespace: string; service: string; ready: number; notReady: number; headless: boolean; managedBy: string | null }>()
   if (cl[1].status === 'fulfilled') {
     for (const e of cl[1].value) {
       if (e.service === null) continue
-      const fk = `${e.namespace}/${e.service}/${e.addressType}`
-      const fam = families.get(fk) ?? { namespace: e.namespace, service: e.service, ready: 0, notReady: 0, headless: false, managedBy: null }
-      fam.ready += e.ready; fam.notReady += e.notReady
-      families.set(fk, fam)
       const k = `${e.namespace}/${e.service}`
+      const byType = families.get(k) ?? new Map<string, { ready: number; notReady: number }>()
+      const f = byType.get(e.addressType) ?? { ready: 0, notReady: 0 }
+      f.ready += e.ready; f.notReady += e.notReady
+      byType.set(e.addressType, f); families.set(k, byType)
       const cur = services.get(k) ?? { namespace: e.namespace, service: e.service, ready: 0, notReady: 0, headless: false, managedBy: e.managedBy }
       cur.headless ||= e.headless
       services.set(k, cur)
     }
-    for (const [fk, fam] of families) {
-      const cur = services.get(fk.slice(0, fk.lastIndexOf('/')))!
-      cur.ready = Math.max(cur.ready, fam.ready); cur.notReady = Math.max(cur.notReady, fam.notReady)
+    for (const [k, byType] of families) {
+      const cur = services.get(k)!
+      for (const f of byType.values()) { cur.ready = Math.max(cur.ready, f.ready); cur.notReady = Math.max(cur.notReady, f.notReady) }
     }
   }
   return {
