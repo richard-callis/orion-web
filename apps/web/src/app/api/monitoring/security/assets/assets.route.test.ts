@@ -40,6 +40,25 @@ describe('GET /assets', () => {
   })
 })
 
+describe('GET /assets (MAC search forms)', () => {
+  const macTerms = async (q: string) => {
+    await list(new Request(`http://x/api?q=${encodeURIComponent(q)}`))
+    return h.where.OR.filter((c: any) => c.primaryMac).map((c: any) => c.primaryMac.contains)
+  }
+  it.each(['00:00:5e:00:53:01', '00-00-5E-00-53-01', '00005e005301', '0000.5e00.5301', '00:00:5E:00:53:01', '0000-5E00-5301'])('searches %s as the colon form', async q => {
+    expect(await macTerms(q)).toEqual(['00:00:5e:00:53:01'])
+    expect(h.where.OR).toContainEqual({ addresses: { some: { value: { contains: '00:00:5e:00:53:01' } } } })
+  })
+  it('does not rewrite a non-MAC query that contains 12 hex chars among other characters', async () => {
+    expect(await macTerms('Host-00005e005301')).toEqual(['host:00005e005301'])
+    expect(await macTerms('cafe-00005e005301.lab')).toEqual(['cafe:00005e005301.lab'])
+  })
+  it('keeps partial MACs and other lengths as before', async () => {
+    expect(await macTerms('00-00-5E')).toEqual(['00:00:5e'])
+    expect(await macTerms('00005e0053012')).toEqual(['00005e0053012'])
+  })
+})
+
 describe('GET /assets (limits and sources)', () => {
   it('reports truncation only when more than the limit exist, and names the cluster of a per-environment source', async () => {
     h.rows = Array.from({ length: 500 }, (_, i) => ({ id: `a${i}` }))
