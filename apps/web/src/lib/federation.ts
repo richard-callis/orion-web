@@ -84,7 +84,6 @@ export async function shouldFederate(taskId: string): Promise<FederationDecision
         select: {
           id: true,
           federationRole: true,
-          federationToken: true,
           spokeUrl: true,
           hubUrl: true,
         },
@@ -94,7 +93,14 @@ export async function shouldFederate(taskId: string): Promise<FederationDecision
 
   // Find the first hub environment this agent belongs to
   const hubEnv = agentEnvs.find(ae => ae.environment.federationRole === 'hub')?.environment
-  if (!hubEnv || !hubEnv.federationToken) return { federate: false }
+  if (!hubEnv) return { federate: false }
+  // The encryption extension decrypts only top-level Environment reads, so the
+  // hub token is read directly rather than through the agentEnvironment include.
+  const hubToken = (await prisma.environment.findUnique({
+    where: { id: hubEnv.id },
+    select: { federationToken: true },
+  }))?.federationToken
+  if (!hubToken) return { federate: false }
 
   // Find all spoke environments
   const spokeEnvs = await prisma.environment.findMany({
@@ -134,7 +140,7 @@ export async function shouldFederate(taskId: string): Promise<FederationDecision
   return {
     federate: true,
     spokeUrl: best.spokeUrl,
-    token: hubEnv.federationToken,
+    token: hubToken,
   }
 }
 

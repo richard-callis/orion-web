@@ -211,6 +211,7 @@ The following database fields are encrypted at rest:
 | `Environment` | `gatewayToken` | PR #615 |
 | `Environment` | `kubeconfig` | PR #610 |
 | `Environment` | `federationToken` | PR #615 / #621 |
+| `ExternalModel` | `apiKey` | Prisma encryption extension |
 | `WebhookTrigger` | `secret` | PR #615 |
 | `SystemSetting` | Sensitive values (e.g. API keys, git tokens) | PR #610 |
 | `User` | `totpSecret` (Base32 TOTP secret) | PR #620 |
@@ -218,7 +219,7 @@ The following database fields are encrypted at rest:
 
 ### Backward Compatibility
 
-The `decrypt()` and `decryptJson()` functions pass through values that lack the `enc:v1:` prefix with a console warning, enabling gradual migration of pre-encryption data. The strict `decryptJsonStrict()` variant should be used for high-value secrets where silent passthrough is not acceptable.
+The `decrypt()` and `decryptJson()` functions pass through values that lack the `enc:v1:` prefix with a console warning, enabling gradual migration of pre-encryption data. The strict `decryptJsonStrict()` variant should be used for high-value secrets where silent passthrough is not acceptable. The warning names its source (e.g. Environment.gatewayToken), is rate-limited to once per minute per source, and never logs the value.
 
 ---
 
@@ -455,7 +456,7 @@ If any required variable is missing or malformed, the application exits with a c
 
 ### Startup Encryption Migration Utility (PR #620)
 
-A migration utility runs on startup to detect and encrypt any plaintext values in the database that should be encrypted (e.g., legacy `totpSecret` values from before PR #620). The utility uses `encrypt()` from `encryption.ts` and logs all fields it migrates for audit purposes.
+A migration utility runs on startup to detect and encrypt any plaintext values in the database that should be encrypted (e.g., legacy `totpSecret` values from before PR #620). The utility uses `encrypt()` from `encryption.ts` and logs all fields it migrates for audit purposes. At startup (instrumentation step encryptPlaintextSecrets, lib/encryption-backfill.ts) any plaintext Environment.gatewayToken/kubeconfig/federationToken and ExternalModel.apiKey is encrypted in place, idempotently, logging only counts; run it manually with npx tsx apps/web/src/lib/encryption-migrate.ts.
 
 ### SSO Startup Alarm (PR #613)
 

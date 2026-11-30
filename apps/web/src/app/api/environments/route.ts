@@ -6,7 +6,6 @@ import { seedNovaDefinitions } from '@/lib/default-novas'
 import { getCurrentUser, requireAdmin } from '@/lib/auth'
 import { CreateEnvironmentSchema } from '@/lib/validate'
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit'
-import { encrypt } from '@/lib/encryption'
 import { toEnvironmentDTO } from '@/lib/environment-dto'
 import { withOutageReasons } from '@/lib/security/dco-integrations'
 
@@ -44,10 +43,6 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  const federationTokenToStore = parsed.data.federationToken && process.env.ORION_ENCRYPTION_KEY
-    ? encrypt(parsed.data.federationToken)
-    : (parsed.data.federationToken ?? null)
-
   const env = await prisma.environment.create({
     data: {
       name:           parsed.data.name,
@@ -60,7 +55,7 @@ export async function POST(req: NextRequest) {
       policyConfig:   (parsed.data.policyConfig ?? undefined) as any,
       kubeconfig:     parsed.data.kubeconfig ?? null,
       metadata:       (parsed.data.metadata ?? undefined) as any,
-      federationToken: federationTokenToStore,
+      federationToken: parsed.data.federationToken ?? null,
       createdBy:      admin.id,
     },
     include: { tools: true, agents: { include: { agent: true } } },

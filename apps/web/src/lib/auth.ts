@@ -23,7 +23,7 @@ import { prisma } from './db'
 import { verifyTOTP, verifyRecoveryCode, consumeRecoveryCode } from './totp'
 import { createHmac, timingSafeEqual } from 'crypto'
 import { logAudit } from './audit'
-import { decrypt, decryptStrict } from './encryption'
+import { decryptStrict } from './encryption'
 import { sendNotification } from './security/notification-service'
 import { authentikProviders, getAuthentikConfig, isAuthentikEnabled, resolveAuthentikUser, type AuthentikClaims } from './authentik-oidc'
 
@@ -75,6 +75,7 @@ export async function recordFailedLogin(userId: string): Promise<void> {
       body: `Account ${userId} locked after 5 failed login attempts. Locked until ${lockedUntil.toISOString()}.`,
       priority: 4,
       tags: ['warning', 'lock'],
+      dedupKey: `lockout:${userId}:${lockedUntil.toISOString()}`,
     }, { urgent: true })
   }
 }
@@ -722,11 +723,9 @@ export async function requireGatewayAuthForEnvironment(
   })
   if (!env?.gatewayToken) throw new Error('Unauthorized')
 
-  // The Prisma encryption middleware automatically decrypts `gatewayToken` on read, so by
-  // the time we see env.gatewayToken it is already plaintext. Using decryptStrict here would
-  // throw on every request because the plaintext token lacks the enc:v1: prefix. Use the
-  // lenient decrypt() which returns the value unchanged when it is already plaintext.
-  const storedToken = decrypt(env.gatewayToken)
+  // The Prisma encryption extension already decrypted `gatewayToken` on read (a value that
+  // fails to decrypt comes back null and was rejected above). Do not decrypt again.
+  const storedToken = env.gatewayToken
   if (
     storedToken.length !== bearerToken.length ||
     !timingSafeEqual(Buffer.from(storedToken), Buffer.from(bearerToken))

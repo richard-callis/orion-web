@@ -3,8 +3,8 @@
  * Environment and ExternalModel secret fields. (Was a `$use` middleware; Prisma 7
  * removed `$use`, so it is now a `query` extension with the same semantics.)
  *
- * Transparent: every DB read of an encrypted field returns plaintext.
- * No call site needs to change. No call site can forget to decrypt.
+ * Covers top-level queries on Environment/ExternalModel only; a secret field read
+ * through another model's include/select is NOT decrypted, so re-read it with a direct query.
  *
  * Safe degradation: if decrypt() throws, the field becomes null.
  * Auth comparisons fail safely (401). LLM calls fail with a clear error.
@@ -22,11 +22,11 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
-function decryptField(raw: unknown): unknown {
+function decryptField(raw: unknown, source: string): unknown {
   if (raw == null) return null
   if (typeof raw !== 'string') return raw
   try {
-    return decrypt(raw)
+    return decrypt(raw, source)
   } catch {
     // Corrupted or incompatible data — fail safe
     return null
@@ -41,7 +41,7 @@ function processRow(obj: unknown, model?: string): unknown {
   // Decrypt Environment fields
   for (const field of ENCRYPTED_ENV_FIELDS) {
     if (Object.prototype.hasOwnProperty.call(copy, field)) {
-      copy[field] = decryptField(copy[field])
+      copy[field] = decryptField(copy[field], `${model ?? 'Environment'}.${field}`)
     }
   }
 
@@ -49,7 +49,7 @@ function processRow(obj: unknown, model?: string): unknown {
   if (model === 'ExternalModel') {
     for (const field of ENCRYPTED_EXT_FIELDS) {
       if (Object.prototype.hasOwnProperty.call(copy, field)) {
-        copy[field] = decryptField(copy[field])
+        copy[field] = decryptField(copy[field], `ExternalModel.${field}`)
       }
     }
   }
@@ -76,25 +76,16 @@ function preProcess(obj: unknown, model?: string): unknown {
   const copy = { ...obj }
   let changed = false
 
-  // Encrypt Environment fields on write
-  if (model === 'Environment') {
-    for (const field of ENCRYPTED_ENV_FIELDS) {
-      const raw = copy[field]
-      if (typeof raw === 'string' && !raw.startsWith('enc:v1:')) {
-        copy[field] = encrypt(raw)
-        changed = true
-      }
-    }
-  }
-
-  // Encrypt ExternalModel fields on write
-  if (model === 'ExternalModel') {
-    for (const field of ENCRYPTED_EXT_FIELDS) {
-      const raw = copy[field]
-      if (typeof raw === 'string' && !raw.startsWith('enc:v1:')) {
-        copy[field] = encrypt(raw)
-        changed = true
-      }
+  const fields = model === 'Environment' ? ENCRYPTED_ENV_FIELDS : model === 'ExternalModel' ? ENCRYPTED_EXT_FIELDS : []
+  for (const field of fields) {
+    const raw = copy[field]
+    if (typeof raw === 'string' && !raw.startsWith('enc:v1:')) {
+      copy[field] = encrypt(raw)
+      changed = true
+    } else if (isRecord(raw) && typeof raw.set === 'string' && !raw.set.startsWith('enc:v1:')) {
+      // Prisma's explicit `{ set: value }` update form must not bypass encryption.
+      copy[field] = { ...raw, set: encrypt(raw.set) }
+      changed = true
     }
   }
 
@@ -104,9 +95,15 @@ function preProcess(obj: unknown, model?: string): unknown {
 /** Encrypt the write payloads (data / create / update / connectOrCreate.create) of one operation's args. */
 function encryptArgs(args: unknown, model: string, operation: string): unknown {
   // Encrypt before writes (POST = create, PUT/PATCH = update)
-  const isWrite = ['create', 'connectOrCreate', 'upsert', 'update', 'updateMany'].includes(operation)
+  const isWrite = ['create', 'createMany', 'createManyAndReturn', 'connectOrCreate', 'upsert', 'update', 'updateMany', 'updateManyAndReturn'].includes(operation)
   if (!isWrite || !isRecord(args)) return args
   let newArgs: Record<string, unknown> = { ...args }
+
+  // createMany / createManyAndReturn take an array of rows
+  if (Array.isArray(newArgs.data)) {
+    const rows = newArgs.data.map(r => preProcess(r, model))
+    if (rows.some((r, i) => r !== (newArgs.data as unknown[])[i])) newArgs = { ...newArgs, data: rows }
+  }
 
   // Handle standard data field (create, update, updateMany)
   if (isRecord(newArgs.data)) {
@@ -135,6 +132,24 @@ function encryptArgs(args: unknown, model: string, operation: string): unknown {
   return newArgs
 }
 
+const WRITE_OPS = new Set(['create', 'createMany', 'createManyAndReturn', 'upsert', 'update', 'updateMany', 'updateManyAndReturn'])
+
+function containsSecretField(v: unknown): boolean {
+  if (Array.isArray(v)) return v.some(containsSecretField)
+  if (!isRecord(v)) return false
+  return Object.entries(v).some(([k, x]) => ENCRYPTED_ENV_FIELDS.includes(k) || containsSecretField(x))
+}
+
+const ENV_RELATION_KEYS = new Set(['environment', 'environments', 'coreDnsEnvironment', 'environmentsCreated'])
+
+/** True if a write payload (data/create/update) on another model carries Environment secret fields under an Environment relation key (ENV_RELATION_KEYS). */
+function hasNestedEnvSecretWrite(v: unknown): boolean {
+  if (Array.isArray(v)) return v.some(hasNestedEnvSecretWrite)
+  if (!isRecord(v)) return false
+  return Object.entries(v).some(([k, x]) =>
+    ENV_RELATION_KEYS.has(k) ? containsSecretField(x) : hasNestedEnvSecretWrite(x))
+}
+
 type Operation = { model: string; operation: string; args: unknown; query: (args: unknown) => Promise<unknown> }
 
 async function encryptThenDecrypt({ model, operation, args, query }: Operation): Promise<unknown> {
@@ -150,6 +165,18 @@ async function encryptThenDecrypt({ model, operation, args, query }: Operation):
 export const encryptionExtension = Prisma.defineExtension({
   name: 'orion-encryption',
   query: {
+    // Fail closed: a nested write from another model would bypass the extension above.
+    $allModels: {
+      $allOperations: ({ operation, args, query }) => {
+        // Only the write payloads are inspected: select/include/where that merely read or
+        // filter on an Environment secret (e.g. include: { environment: { select: { gatewayToken: true } } }) are fine.
+        const a = (args ?? {}) as Record<string, unknown>
+        if (WRITE_OPS.has(operation) && hasNestedEnvSecretWrite([a.data, a.create, a.update])) {
+          throw new Error('Nested writes of Environment/ExternalModel secret fields are not encrypted; write them with prisma.environment/externalModel directly')
+        }
+        return query(args)
+      },
+    },
     environment: {
       $allOperations: (p) => encryptThenDecrypt(p as unknown as Operation) as ReturnType<typeof p.query>,
     },
@@ -160,4 +187,4 @@ export const encryptionExtension = Prisma.defineExtension({
 })
 
 // Exported for unit tests.
-export const __test = { encryptArgs, processResult }
+export const __test = { encryptArgs, processResult, hasNestedEnvSecretWrite }

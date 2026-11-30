@@ -38,6 +38,24 @@ describe('buildAlertPayload', () => {
     expect(e.description.endsWith('…')).toBe(true)
   })
 
+  it('mentions exactly one role id when given, and never one that is not a bare snowflake', () => {
+    const role = '111111111111111111'
+    const p = buildAlertPayload(alert, now, role) as { content: string; allowed_mentions: unknown }
+    expect(p.allowed_mentions).toEqual({ parse: [], roles: [role] })
+    expect(p.content).toBe(`<@&${role}>`)
+    for (const bad of ['@everyone', '<@&111111111111111111>', '1']) {
+      const q = buildAlertPayload({ ...alert, body: '@here' }, now, bad) as { content?: string; allowed_mentions: unknown }
+      expect(q.allowed_mentions).toEqual({ parse: [] })
+      expect(q.content).toBeUndefined()
+    }
+  })
+
+  it('colours and labels by the configured band name', () => {
+    const e = embedOf(buildAlertPayload({ ...alert, severity: 65, band: 'Medium' }, now))
+    expect(e.color).toBe(0xfee75c)
+    expect(e.fields[0].value).toBe('Medium (65/100)')
+  })
+
   it('omits url when the link is not an http(s) URL', () => {
     expect(embedOf(buildAlertPayload({ ...alert, link: 'orion.example.com/security' }, now)).url).toBeUndefined()
   })
@@ -54,6 +72,14 @@ describe('buildAlertPayload', () => {
 })
 
 describe('postDiscordWebhook', () => {
+  it('never puts the webhook URL or token in an error', async () => {
+    const url = 'https://discord.com/api/webhooks/000/example'
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error(`connect failed for ${url}/ and webhooks/000/example`)))
+    const r = await postDiscordWebhook(url, {})
+    expect(r.ok).toBe(false)
+    expect(r.error).not.toContain('example')
+  })
+
   const res = (status: number, body: object = {}) => new Response(status === 204 ? null : JSON.stringify(body), { status })
 
   it('retries once after a 429 and then succeeds', async () => {
@@ -61,6 +87,16 @@ describe('postDiscordWebhook', () => {
     vi.stubGlobal('fetch', fetchMock)
     expect(await postDiscordWebhook('https://discord.com/api/webhooks/1/x', {})).toEqual({ ok: true })
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('with wait, asks Discord for the message and returns its id; the URL stays out of errors', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(res(200, { id: '123456789' }))
+    vi.stubGlobal('fetch', fetchMock)
+    expect(await postDiscordWebhook('https://discord.com/api/webhooks/1/x', {}, { wait: true })).toEqual({ ok: true, id: '123456789' })
+    expect(fetchMock.mock.calls[0][0]).toBe('https://discord.com/api/webhooks/1/x?wait=true')
+    const url = 'https://discord.com/api/webhooks/000/example'
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error(`failed ${url}?wait=true`)))
+    expect((await postDiscordWebhook(url, {}, { wait: true })).error).not.toContain('example')
   })
 
   it('gives up after a second 429 without throwing', async () => {

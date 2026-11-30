@@ -176,16 +176,18 @@ export async function POST(
   try { await requireAdmin() } catch { return new Response(JSON.stringify({error:'Unauthorized'}),{status:401,headers:{'Content-Type':'application/json'}}) }
   const domain = await prisma.domain.findUnique({
     where: { id: (await params).id },
-    include: { coreDnsEnvironment: true, dnsRecords: { where: { enabled: true } } },
+    include: { dnsRecords: { where: { enabled: true } } },
   })
   if (!domain) return new Response(JSON.stringify({ error: 'Domain not found' }), { status: 404 })
   const DOMAIN_NAME_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/
   if (!DOMAIN_NAME_RE.test(domain.name)) {
     return new Response(JSON.stringify({ error: 'Invalid domain name in record' }), { status: 400 })
   }
-  if (!domain.coreDnsEnvironment) return new Response(JSON.stringify({ error: 'No CoreDNS environment selected' }), { status: 422 })
+  if (!domain.coreDnsEnvironmentId) return new Response(JSON.stringify({ error: 'No CoreDNS environment selected' }), { status: 422 })
 
-  const env = domain.coreDnsEnvironment
+  // The encryption extension only decrypts top-level Environment reads, so load it directly.
+  const env = await prisma.environment.findUnique({ where: { id: domain.coreDnsEnvironmentId } })
+  if (!env) return new Response(JSON.stringify({ error: 'No CoreDNS environment selected' }), { status: 422 })
   if (!env.gatewayUrl || !env.gatewayToken) {
     return new Response(JSON.stringify({ error: 'Environment gateway not connected' }), { status: 422 })
   }
