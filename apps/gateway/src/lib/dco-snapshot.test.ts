@@ -184,7 +184,7 @@ describe('collectSnapshot', () => {
     await expect(collectSnapshot()).rejects.toThrow(/nodes: unparsable kubectl row \(4 of 5 columns\)/)
     fix('nodes', 'node-01 10.0.0.11 True <none> <none>\n')
     fix('pods', 'u-1 default p ReplicaSet p node-01 10.244.0.5 <none>\n')
-    await expect(collectSnapshot()).rejects.toThrow(/pods: unparsable kubectl row \(8 of 16 columns\)/)
+    await expect(collectSnapshot()).rejects.toThrow(/pods: unparsable kubectl row \(8 of 17 columns\)/)
     fix('pods', 'u-1 default p ReplicaSet p node-01 10.244.0.5 <none> Running True 2026-01-01T00:00:00Z 2026-01-01T00:00:00Z 0 <none> <none> <none> <none>\n')
     fix('backups.longhorn.io', 'bk-1\tInProgress\t37\tvol-a\n')
     const s = await collectSnapshot()
