@@ -40,11 +40,16 @@ const SVC_HEADLESS = 'service.kubernetes.io/headless'
 const SVC_MANAGED_BY = 'endpointslice.kubernetes.io/managed-by'
 
 export const LISTINGS = {
-  nodes: list('nodes', 'nodes', ['.metadata.name', '.status.addresses[?(@.type=="InternalIP")].address', '.status.conditions[?(@.type=="Ready")].status']),
+  nodes: list('nodes', 'nodes', ['.metadata.name', '.status.addresses[?(@.type=="InternalIP")].address', '.status.conditions[?(@.type=="Ready")].status', '.spec.unschedulable']),
   pods: list('pods', 'pods', [
     '.metadata.uid', '.metadata.namespace', '.metadata.name',
     '.metadata.ownerReferences[?(@.controller==true)].kind', '.metadata.ownerReferences[?(@.controller==true)].name',
     '.spec.nodeName', '.status.podIPs[*].ip', '.spec.hostNetwork',
+    // DCO-F2 status: phase, ContainersReady (all containers ready) and its transition time, creation time (the fallback `since`), and
+    // per-container restart counts and waiting reasons (init containers first: they run, and fail, first). `[*]` skips absent values.
+    '.status.phase', '.status.conditions[?(@.type=="ContainersReady")].status', '.status.conditions[?(@.type=="ContainersReady")].lastTransitionTime', '.metadata.creationTimestamp',
+    '.status.containerStatuses[*].restartCount', '.status.initContainerStatuses[*].restartCount',
+    '.status.initContainerStatuses[*].state.waiting.reason', '.status.containerStatuses[*].state.waiting.reason',
   ]),
   pvcs: tabList('pvcs', 'persistentvolumeclaims', ['.metadata.namespace', '.metadata.name', '.status.phase', '.status.capacity.storage', '.spec.storageClassName', '.spec.volumeName']),
   // One "e<ready>," token per endpoint (not per address): etrue, efalse, or a bare e when ready is nil (counts as ready, per the API). A slice with `endpoints: null` gives an empty cell.
@@ -79,6 +84,13 @@ const jsonMap = (s: string | undefined): Record<string, unknown> | null => {
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null)
 const numOf = (v: unknown): number | null => num(v === undefined || v === null ? undefined : String(v))
 
+/** A sum of comma-joined counts over the containers; nothing reported (or a non-count) → null. */
+const sumCounts = (...cells: Array<string | undefined>): number | null => {
+  const parts = cells.flatMap(csv)
+  return parts.length === 0 || parts.some(x => !/^\d+$/.test(x)) ? null : parts.reduce((n, x) => n + Number(x), 0)
+}
+const triState = (s: string | undefined): boolean | null => (s === 'True' ? true : s === 'False' ? false : null)
+
 const condition = (s: string | undefined): 'True' | 'False' | 'Unknown' | null => (s === 'True' || s === 'False' || s === 'Unknown' ? s : null)
 
 /** The endpoint tokens of one slice: efalse is not ready; etrue or a bare e (nil ready) is ready. */
@@ -89,8 +101,17 @@ const endpointCounts = (s: string | undefined): { ready: number; notReady: numbe
 }
 
 export interface Snapshot {
-  nodes: Array<{ name: string; internalIPs: string[]; ready: 'True' | 'False' | 'Unknown' | null }>
-  pods: Array<{ uid: string; namespace: string; name: string; ownerKind: string | null; ownerName: string | null; node: string | null; podIPs: string[]; hostNetwork: boolean }>
+  /** unschedulable: spec.unschedulable (cordoned); the API omits it when false, so a listed node is true or false, never null. No cordon time: a NoSchedule taint carries no timeAdded. */
+  nodes: Array<{ name: string; internalIPs: string[]; ready: 'True' | 'False' | 'Unknown' | null; unschedulable: boolean }>
+  /**
+   * Status fields are null when kubectl reports none. ready: the ContainersReady condition (all containers ready; null while unscheduled).
+   * restarts: sum of restartCount over init and regular containers. waiting: the first waiting reason, init containers first
+   * (e.g. CrashLoopBackOff). since: the ContainersReady lastTransitionTime, else the creationTimestamp (an unscheduled Pending pod).
+   */
+  pods: Array<{
+    uid: string; namespace: string; name: string; ownerKind: string | null; ownerName: string | null; node: string | null; podIPs: string[]; hostNetwork: boolean
+    phase: string | null; ready: boolean | null; restarts: number | null; waiting: string | null; since: string | null
+  }>
   /** DCO-F1 listings. Each is null when it failed (CRD absent, Forbidden, too large); none holds a Secret. */
   cluster: {
     ok: boolean
@@ -197,9 +218,10 @@ export async function collectSnapshot(): Promise<Snapshot> {
     }
   }
   return {
-    nodes: nodes.map(([name, ips, ready]) => ({ name, internalIPs: csv(ips), ready: ready === 'True' || ready === 'False' || ready === 'Unknown' ? ready : null })),
-    pods: pods.map(([uid, namespace, name, ownerKind, ownerName, node, ips, hostNet]) => ({
+    nodes: nodes.map(([name, ips, ready, unschedulable]) => ({ name, internalIPs: csv(ips), ready: condition(ready), unschedulable: unschedulable === 'true' })),
+    pods: pods.map(([uid, namespace, name, ownerKind, ownerName, node, ips, hostNet, phase, ready, readySince, created, restarts, initRestarts, initWaiting, waiting]) => ({
       uid, namespace, name, ownerKind: val(ownerKind), ownerName: val(ownerName), node: val(node), podIPs: csv(ips), hostNetwork: hostNet === 'true',
+      phase: val(phase), ready: triState(ready), restarts: sumCounts(restarts, initRestarts), waiting: csv(initWaiting)[0] ?? csv(waiting)[0] ?? null, since: val(readySince) ?? val(created),
     })),
     cluster: {
       ok: clFailed.length === 0,

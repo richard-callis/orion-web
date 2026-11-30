@@ -70,7 +70,7 @@ finally { unlinkSync(tmpFile) }   // always cleaned up
 | `kubectl_get` | `kubectl get {resource} [{name}] [-n {ns}] [-o {fmt}]` | resource, name?, namespace?, output? | 30s | output: wide/json/yaml/name |
 | `kubectl_rollout_restart` | `kubectl rollout restart {kind}/{name} -n {ns}` | kind, name, namespace | 30s | kind: deployment/statefulset/daemonset |
 | `kubectl_top_pods` | `kubectl top pods [-n {ns}]` | namespace? | 30s | |
-| `dco_k8s_snapshot` | fixed `kubectl get nodes/pods -A` + PVCs, endpointslices.discovery.k8s.io, certificates.cert-manager.io (-A) + Longhorn backups/volumes/recurringjobs -n longhorn-system, --chunk-size=250, projected | none | 45s per listing | maxOutput 0 (fails over 16 MB); Longhorn / cluster (PVC, EndpointSlice, Certificate) failure → longhorn.ok / cluster.ok=false, failed listing null, its reason in cluster.errors |
+| `dco_k8s_snapshot` | fixed `kubectl get nodes/pods -A` (nodes add `unschedulable`; pods add phase, ready, restarts, waiting reason, since: DCO-F2) + PVCs, endpointslices.discovery.k8s.io, certificates.cert-manager.io (-A) + Longhorn backups/volumes/recurringjobs -n longhorn-system, --chunk-size=250, projected | none | 45s per listing | maxOutput 0 (fails over 16 MB); Longhorn / cluster (PVC, EndpointSlice, Certificate) failure → longhorn.ok / cluster.ok=false, failed listing null, its reason in cluster.errors |
 | `kubectl_apply_url` | `kubectl apply -f {url} [-n {ns}]` | url, namespace? | 120s | |
 | `kubectl_apply_manifest` | write YAML to /tmp → `kubectl apply -f /tmp/...` | manifest (YAML string) | 60s | temp file, cleaned up |
 | `kubectl_rollout_status` | `kubectl rollout status {kind}/{name} -n {ns} --timeout={t}` | kind, name, namespace, timeout?="120s" | timeout+5s | |
