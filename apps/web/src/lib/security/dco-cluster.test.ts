@@ -70,6 +70,12 @@ describe('service without endpoints', () => {
     await run(6, { endpointSlices: [slice()] })
     expect(events()[0].title).toBe('Service has no ready endpoints (opted out)')
   })
+  it('retitles a raised episode as opted out, not recovered, when it is opted out at 0 ready / 0 not-ready', async () => {
+    await run(0, { endpointSlices: [slice()] }); await run(5, { endpointSlices: [slice()] })
+    await setConfigJson('dco.f.serviceOptOut', ['apps/web'])
+    await run(6, { endpointSlices: [slice({ notReady: 0 })] })
+    expect(events()[0].title).toBe('Service has no ready endpoints (opted out)')
+  })
   it('warns about opt-out entries without a namespace', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     await setConfigJson('dco.f.serviceOptOut', ['web', 'apps/api'])
