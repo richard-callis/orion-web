@@ -42,7 +42,7 @@ afterAll(() => { process.env.PATH = oldPath; delete process.env.FIXDIR; rmSync(d
 beforeEach(() => {
   delete process.env.NO_LONGHORN; delete process.env.BIG; delete process.env.FORBIDDEN; delete process.env.BACKUPS_FAIL; delete process.env.NO_CERTMGR; delete process.env.BIG_PVC; delete process.env.ES_FORBIDDEN
   writeFileSync(path.join(dir, 'argv.log'), '')
-  fix('nodes', 'node-01 10.0.0.11 True <none>\nnode-02 10.0.0.12 Unknown true\nnode-03 10.0.0.13 <none> false\n')
+  fix('nodes', 'node-01 10.0.0.11 True <none> <none>\nnode-02 10.0.0.12 Unknown true 2026-01-08T00:00:00Z\nnode-03 10.0.0.13 <none> false <none>\n')
   // After hostNetwork: phase, the Ready condition, its transition time, creationTimestamp, restart counts (containers, init), waiting reasons (init, containers).
   fix('pods', [
     'u-1 kube-system coredns-abc ReplicaSet coredns-abc node-01 10.244.0.5 <none> Running True 2026-01-02T00:00:00Z 2026-01-01T00:00:00Z 0 <none> <none> <none>',
@@ -91,9 +91,9 @@ describe('collectSnapshot', () => {
   it('projects nodes, pods and Longhorn objects', async () => {
     const s = await collectSnapshot()
     expect(s.nodes).toEqual([
-      { name: 'node-01', internalIPs: ['10.0.0.11'], ready: 'True', unschedulable: false },
-      { name: 'node-02', internalIPs: ['10.0.0.12'], ready: 'Unknown', unschedulable: true },
-      { name: 'node-03', internalIPs: ['10.0.0.13'], ready: null, unschedulable: false },
+      { name: 'node-01', internalIPs: ['10.0.0.11'], ready: 'True', unschedulable: false, unschedulableSince: null },
+      { name: 'node-02', internalIPs: ['10.0.0.12'], ready: 'Unknown', unschedulable: true, unschedulableSince: '2026-01-08T00:00:00Z' },
+      { name: 'node-03', internalIPs: ['10.0.0.13'], ready: null, unschedulable: false, unschedulableSince: null },
     ])
     expect(s.pods[0]).toEqual({
       uid: 'u-1', namespace: 'kube-system', name: 'coredns-abc', ownerKind: 'ReplicaSet', ownerName: 'coredns-abc', node: 'node-01', podIPs: ['10.244.0.5'], hostNetwork: false,
@@ -144,6 +144,7 @@ describe('collectSnapshot', () => {
   it('reads the pod and node status columns, never a Secret', () => {
     const cols = (l: { args: string[] }) => l.args.find(a => a.startsWith('custom-columns='))!
     expect(cols(LISTINGS.nodes)).toContain('.spec.unschedulable')
+    expect(cols(LISTINGS.nodes)).toContain('.spec.taints[?(@.key=="node.kubernetes.io/unschedulable")].timeAdded')
     for (const f of ['.status.phase', '.status.conditions[?(@.type=="Ready")].status', '.status.containerStatuses[*].restartCount', '.status.initContainerStatuses[*].restartCount', 'state.waiting.reason', '.metadata.creationTimestamp']) expect(cols(LISTINGS.pods)).toContain(f)
     expect(cols(LISTINGS.pods)).not.toContain('ContainersReady')
     for (const l of [LISTINGS.nodes, LISTINGS.pods]) expect(l.args.join(' ')).not.toMatch(/secret|\.data/i)
@@ -166,9 +167,9 @@ describe('collectSnapshot', () => {
   })
 
   it('fails on an unparsable row instead of guessing', async () => {
-    fix('nodes', 'node-01 10.0.0.11 True\n')
-    await expect(collectSnapshot()).rejects.toThrow(/nodes: unparsable kubectl row \(3 of 4 columns\)/)
     fix('nodes', 'node-01 10.0.0.11 True <none>\n')
+    await expect(collectSnapshot()).rejects.toThrow(/nodes: unparsable kubectl row \(4 of 5 columns\)/)
+    fix('nodes', 'node-01 10.0.0.11 True <none> <none>\n')
     fix('pods', 'u-1 default p ReplicaSet p node-01 10.244.0.5 <none>\n')
     await expect(collectSnapshot()).rejects.toThrow(/pods: unparsable kubectl row \(8 of 16 columns\)/)
     fix('pods', 'u-1 default p ReplicaSet p node-01 10.244.0.5 <none> Running True 2026-01-01T00:00:00Z 2026-01-01T00:00:00Z 0 <none> <none> <none>\n')

@@ -40,7 +40,7 @@ const SVC_HEADLESS = 'service.kubernetes.io/headless'
 const SVC_MANAGED_BY = 'endpointslice.kubernetes.io/managed-by'
 
 export const LISTINGS = {
-  nodes: list('nodes', 'nodes', ['.metadata.name', '.status.addresses[?(@.type=="InternalIP")].address', '.status.conditions[?(@.type=="Ready")].status', '.spec.unschedulable']),
+  nodes: list('nodes', 'nodes', ['.metadata.name', '.status.addresses[?(@.type=="InternalIP")].address', '.status.conditions[?(@.type=="Ready")].status', '.spec.unschedulable', '.spec.taints[?(@.key=="node.kubernetes.io/unschedulable")].timeAdded']),
   pods: list('pods', 'pods', [
     '.metadata.uid', '.metadata.namespace', '.metadata.name',
     '.metadata.ownerReferences[?(@.controller==true)].kind', '.metadata.ownerReferences[?(@.controller==true)].name',
@@ -106,8 +106,9 @@ const endpointCounts = (s: string | undefined): { ready: number; notReady: numbe
 }
 
 export interface Snapshot {
-  /** unschedulable: spec.unschedulable (cordoned); the API omits it when false, so a listed node is true or false, never null. No cordon time: a NoSchedule taint carries no timeAdded. */
-  nodes: Array<{ name: string; internalIPs: string[]; ready: 'True' | 'False' | 'Unknown' | null; unschedulable: boolean }>
+  /** unschedulable: spec.unschedulable (cordoned); the API omits it when false, so a listed node is true or false, never null.
+   * unschedulableSince: the node.kubernetes.io/unschedulable taint's timeAdded (stamped by the node lifecycle controller, so a few seconds after the cordon); null when absent. PR #50 does not read it yet. */
+  nodes: Array<{ name: string; internalIPs: string[]; ready: 'True' | 'False' | 'Unknown' | null; unschedulable: boolean; unschedulableSince: string | null }>
   /**
    * Status fields are null when kubectl reports none. ready: the Ready condition (all containers ready and readiness gates; False when the node is lost; null while unscheduled).
    * restarts: sum of restartCount over init and regular containers. waiting: CrashLoopBackOff if any container reports it, else the first waiting reason (init containers first).
@@ -223,7 +224,7 @@ export async function collectSnapshot(): Promise<Snapshot> {
     }
   }
   return {
-    nodes: nodes.map(([name, ips, ready, unschedulable]) => ({ name, internalIPs: csv(ips), ready: condition(ready), unschedulable: unschedulable === 'true' })),
+    nodes: nodes.map(([name, ips, ready, unschedulable, cordonedAt]) => ({ name, internalIPs: csv(ips), ready: condition(ready), unschedulable: unschedulable === 'true', unschedulableSince: val(cordonedAt) })),
     pods: pods.map(([uid, namespace, name, ownerKind, ownerName, node, ips, hostNet, phase, ready, readySince, created, restarts, initRestarts, initWaiting, waiting]) => ({
       uid, namespace, name, ownerKind: val(ownerKind), ownerName: val(ownerName), node: val(node), podIPs: csv(ips), hostNetwork: hostNet === 'true',
       phase: val(phase), ready: triState(ready), restarts: sumCounts(restarts, initRestarts), waiting: waitingReason(initWaiting, waiting), since: val(phase) === 'Pending' ? val(created) : val(readySince) ?? val(created),
