@@ -4,6 +4,7 @@ import { requireAdmin } from '@/lib/auth'
 import { isPrivateUrl } from '@/lib/ssrf-guard'
 import { resolveWebhookUrl, validateWebhookUrl } from '@/lib/notification-secrets'
 import { buildAlertPayload, postDiscordWebhook } from '@/lib/security/discord-alert'
+import { isAttestedPrivate } from '@/lib/security/discord-attestation'
 
 export async function POST(
   _req: NextRequest,
@@ -48,7 +49,9 @@ export async function POST(
       source: 'orion-test',
       link: base ? `${base}/notification-channels` : undefined,
     }))
-    return NextResponse.json(res.ok ? { ok: true } : { ok: false, error: res.error })
+    if (!res.ok) return NextResponse.json({ ok: false, error: res.error })
+    const attested = await isAttestedPrivate(channel.id, url)
+    return NextResponse.json(attested ? { ok: true } : { ok: true, warning: 'Channel not attested private: security alerts are not delivered to it' })
   } else {
     payload = {
       event: 'test',

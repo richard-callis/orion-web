@@ -5,6 +5,7 @@ import {
   eventsTypeError, isLegacyUrl, maskUrl, parseMinSeverity, publicChannel, removeWebhookUrl, resolveWebhookUrl,
   storeWebhookUrl, validateWebhookUrl, vaultWriteErrorMessage,
 } from '@/lib/notification-secrets'
+import { attestationKey, PATH_B_PURPOSE_PREFIX } from '@/lib/security/discord-attestation'
 
 export async function GET(
   _req: NextRequest,
@@ -78,6 +79,9 @@ export async function DELETE(
   const existing = await prisma.notificationChannel.findUnique({ where: { id } })
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   await prisma.notificationChannel.delete({ where: { id } })
+  // Discord path B leftovers: the dedup placeholder channel (its messages cascade) and the private-channel attestation.
+  await prisma.discordChannel.deleteMany({ where: { purposeKey: `${PATH_B_PURPOSE_PREFIX}${id}` } })
+  await prisma.systemSetting.deleteMany({ where: { key: attestationKey(id) } })
   if (!isLegacyUrl(existing.webhookUrl)) await removeWebhookUrl(id)
   return new NextResponse(null, { status: 204 })
 }

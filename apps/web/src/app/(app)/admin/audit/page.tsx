@@ -20,6 +20,7 @@ const ACTION_LABELS: Record<string, string> = {
   api_key_create:  'API key created',
   api_key_revoke:  'API key revoked',
   'discord.setting.change': 'Discord/alerting setting changed',
+  'discord.channel.attest_private': 'Discord channel attested private',
   'dco.setting.change':     'DCO setting changed',
 }
 
