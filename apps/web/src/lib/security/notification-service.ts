@@ -5,7 +5,7 @@
  *  - ntfy topic push (primary — homelab native)
  *  - Slack webhook (optional)
  *  - Discord (discord-sink.ts): enabled NotificationChannel rows (type discord) subscribed to `security_alert`
- *    whose minSeverity <= the alert's severity, attested private; High and Critical ping the Orion admins role
+ *    whose minSeverity <= the alert's severity, attested private; pings follow the route template's ping policy (default: High and Critical mention the admins role when discord.config.adminsRoleId is set)
  *
  * Respects quiet hours if configured in SystemSetting.
  */
@@ -24,6 +24,7 @@ export interface NotificationPayload {
   severity?: number // 0-100; derived from priority when omitted
   source?: string // e.g. 'correlator', 'dco' (shown in Discord)
   link?: string // path inside Orion, e.g. /security/incidents/<id>
+  summary?: string // policy-safe text for Discord (alert-level data only, §7.3); `body` is never sent there
   dedupKey?: string // the alert's identity: repeats do not ping again unless severity rises across the ping threshold
 }
 
@@ -131,7 +132,7 @@ export async function sendNotification(
   await Promise.allSettled([
     suppressed ? undefined : sendNtfy(payload),
     suppressed ? undefined : sendSlack(payload),
-    sink.send({ title: payload.title, body: payload.body, severity, source: payload.source ?? 'orion-soc', link: payload.link, dedupKey: payload.dedupKey, quiet, urgent: options.urgent }),
+    sink.send({ title: payload.title, body: payload.summary ?? 'Open in Orion for details.', severity, source: payload.source ?? 'orion-soc', link: payload.link, dedupKey: payload.dedupKey, quiet, urgent: options.urgent }),
   ])
 }
 
@@ -170,6 +171,7 @@ export async function notifyStatusChanged(
     title: `Investigation: ${from} → ${to}`,
     body: `Investigation ${investigationId.slice(0, 8)} status changed from ${from} to ${to} by ${actor}`,
     priority: to === 'active' ? 4 : 3,
+    severity: 30, // never pings the Orion admins on Discord
     tags: ['status'],
     link: `/security/investigations/${investigationId}`,
   })
@@ -190,6 +192,7 @@ export async function notifyMaliciousObservable(
     priority: 5,
     tags: ['warning', 'malware'],
     link: `/security/investigations/${investigationId}`,
+    dedupKey: `observable:${investigationId}:${observable}`,
   }, { urgent: true })
 }
 

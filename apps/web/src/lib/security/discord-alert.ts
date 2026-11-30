@@ -59,18 +59,26 @@ export function buildAlertPayload(a: DiscordAlert, now: Date = new Date(), pingR
   }
 }
 
-/** POST to a Discord webhook; one retry after a 429 (retry_after). Never throws. */
-export async function postDiscordWebhook(url: string, payload: object): Promise<{ ok: boolean; error?: string }> {
+/**
+ * POST to a Discord webhook; one retry after a 429 (retry_after). Never throws.
+ * With `wait`, Discord answers with the created message and its id is returned.
+ */
+export async function postDiscordWebhook(url: string, payload: object, opts: { wait?: boolean } = {}): Promise<{ ok: boolean; id?: string; error?: string }> {
+  const target = opts.wait ? `${url}${url.includes('?') ? '&' : '?'}wait=true` : url
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const res = await fetch(url, {
+      const res = await fetch(target, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
         redirect: 'manual',
         signal: AbortSignal.timeout(TIMEOUT_MS),
       })
-      if (res.ok) return { ok: true }
+      if (res.ok) {
+        if (!opts.wait) return { ok: true }
+        const msg = await res.json().catch(() => null) as { id?: unknown } | null
+        return { ok: true, ...(typeof msg?.id === 'string' && /^\d{1,25}$/.test(msg.id) && { id: msg.id }) }
+      }
       if (res.status === 429 && attempt === 0) {
         const body = await res.json().catch(() => ({})) as { retry_after?: number }
         const wait = Number(body.retry_after ?? res.headers.get('retry-after') ?? 1)

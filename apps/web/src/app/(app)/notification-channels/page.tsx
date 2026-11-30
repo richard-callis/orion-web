@@ -26,9 +26,9 @@ const EVENT_OPTIONS = [
 
 const SEVERITY_OPTIONS = [
   { value: 0,  label: 'All alerts' },
-  { value: 40, label: 'Medium and above (40+)' },
-  { value: 70, label: 'High and above (70+)' },
-  { value: 90, label: 'Critical only (90+)' },
+  { value: 40, label: 'Severity 40 and above' },
+  { value: 70, label: 'Severity 70 and above' },
+  { value: 90, label: 'Severity 90 and above' },
 ]
 
 const TYPE_LABELS: Record<string, string> = {
@@ -169,9 +169,9 @@ export default function NotificationChannelsPage() {
     setTestStatus(s => ({ ...s, [id]: 'loading' }))
     setTestError(s => ({ ...s, [id]: '' }))
     const res = await fetch(`/api/notification-channels/${id}/test`, { method: 'POST' })
-    const data = await res.json() as { ok: boolean; error?: string }
+    const data = await res.json() as { ok: boolean; error?: string; warning?: string }
     setTestStatus(s => ({ ...s, [id]: data.ok ? 'ok' : 'error' }))
-    if (!data.ok) setTestError(s => ({ ...s, [id]: data.error ?? 'Unknown error' }))
+    if (!data.ok || data.warning) setTestError(s => ({ ...s, [id]: data.error ?? data.warning ?? 'Unknown error' }))
     setTimeout(() => setTestStatus(s => ({ ...s, [id]: 'idle' })), 4000)
   }
 
@@ -270,7 +270,7 @@ export default function NotificationChannelsPage() {
               >
                 {SEVERITY_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
               </select>
-              <p className="text-xs text-text-muted mt-1">During quiet hours, only urgent / high-priority alerts and severity 90+ alerts are sent.</p>
+              <p className="text-xs text-text-muted mt-1">Discord delivery follows Settings → Discord & alerting (severity bands, route template, quiet-hours bypass); the channel must be attested private.</p>
             </div>
           )}
           {formError && <p className="text-xs text-red-400">{formError}</p>}

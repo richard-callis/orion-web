@@ -89,6 +89,16 @@ describe('postDiscordWebhook', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it('with wait, asks Discord for the message and returns its id; the URL stays out of errors', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(res(200, { id: '123456789' }))
+    vi.stubGlobal('fetch', fetchMock)
+    expect(await postDiscordWebhook('https://discord.com/api/webhooks/1/x', {}, { wait: true })).toEqual({ ok: true, id: '123456789' })
+    expect(fetchMock.mock.calls[0][0]).toBe('https://discord.com/api/webhooks/1/x?wait=true')
+    const url = 'https://discord.com/api/webhooks/000/example'
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error(`failed ${url}?wait=true`)))
+    expect((await postDiscordWebhook(url, {}, { wait: true })).error).not.toContain('example')
+  })
+
   it('gives up after a second 429 without throwing', async () => {
     const fetchMock = vi.fn().mockImplementation(async () => res(429, { retry_after: 0 }))
     vi.stubGlobal('fetch', fetchMock)

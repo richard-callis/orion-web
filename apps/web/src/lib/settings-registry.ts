@@ -32,7 +32,7 @@ export type Band = typeof BANDS[number]
 const isBand = (v: unknown): v is Band => BANDS.includes(v as Band)
 const isRec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 const PURPOSE = /^[a-z][a-z0-9_-]{0,31}$/
-const ROLE = /^(orion-admins|\d{17,20})$/
+const ROLE = /^orion-admins$/ // until D8 adds DiscordChannelAccess, only the admins role (the id in discord.config) may be pinged
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/
 const NAME = /^[A-Za-z0-9_./-]{1,253}$/
@@ -52,9 +52,9 @@ export function validSetting(d: SettingDef, v: unknown): boolean {
       return n.every((x, i) => Number.isInteger(x) && (x as number) >= 1 && (x as number) <= 100 && (i === 0 || (x as number) < (n[i - 1] as number)))
     }
     case 'routeTemplate': { // { routes: band -> purpose key, purposes: purpose key -> ping policy }
-      if (!isRec(v) || !isRec(v.routes) || !isRec(v.purposes) || Object.keys(v.routes).sort().join() !== [...BANDS].sort().join()) return false
+      if (!isRec(v) || Object.keys(v).sort().join() !== 'purposes,routes' || !isRec(v.routes) || !isRec(v.purposes) || Object.keys(v.routes).sort().join() !== [...BANDS].sort().join()) return false
       const ps = Object.entries(v.purposes)
-      return Object.values(v.routes).every(p => typeof p === 'string' && PURPOSE.test(p)) && ps.length <= 20 && ps.every(([k, p]) => PURPOSE.test(k) && isRec(p)
+      return Object.values(v.routes).every(p => typeof p === 'string' && PURPOSE.test(p) && Object.hasOwn(v.purposes as object, p)) && ps.length <= 20 && ps.every(([k, p]) => PURPOSE.test(k) && isRec(p)
         && Object.keys(p).sort().join() === 'pingMinSeverity,pingRole' && (p.pingMinSeverity === null || isBand(p.pingMinSeverity)) && (p.pingRole === null || (typeof p.pingRole === 'string' && ROLE.test(p.pingRole))))
     }
   }
@@ -73,7 +73,7 @@ export function describeSetting(d: SettingDef): string {
     case 'stringList': return `${d.key} must be a list of names (letters, digits, . _ / -)`
     case 'quietHours': return `${d.key}: expected {"start":"HH:MM","end":"HH:MM","enabled":true|false}`
     case 'severityBands': return `${d.key}: expected lower bounds {"Critical":n,"High":n,"Medium":n,"Low":n}, whole numbers 1 to 100, strictly descending`
-    case 'routeTemplate': return `${d.key}: expected {"routes":{<Critical|High|Medium|Low|Info>:<purpose>},"purposes":{<purpose>:{"pingMinSeverity":<band>|null,"pingRole":"orion-admins"|<role id>|null}}}`
+    case 'routeTemplate': return `${d.key}: expected {"routes":{<Critical|High|Medium|Low|Info>:<purpose>},"purposes":{<purpose>:{"pingMinSeverity":<band>|null,"pingRole":"orion-admins"|null}}} (every route names a purpose)`
   }
 }
 
@@ -87,6 +87,12 @@ async function readRow(d: SettingDef, db: Db = prisma): Promise<{ exists: boolea
   }
   const row = await db.systemSetting.findUnique({ where: { key: d.key } })
   return { exists: !!row, raw: row?.value }
+}
+/** True when a row for the key is stored (until a setting is seeded, features take their safest state). False on a read error. */
+export async function hasSettingRow(key: string): Promise<boolean> {
+  const d = getDef(key)
+  if (!d) return false
+  try { return (await readRow(d)).exists } catch { return false }
 }
 /** The stored row (raw and decoded), whether it exists, and whether it validates. */
 async function readState(d: SettingDef) {

@@ -16,6 +16,7 @@ vi.mock('@/lib/settings-registry', async () => {
   const seed = (await import('../../../prisma/seed/discord-settings.json')).default.settings as { key: string; default: unknown }[]
   return {
     BANDS: ['Critical', 'High', 'Medium', 'Low', 'Info'],
+    hasSettingRow: async () => true,
     getSetting: async (key: string) => key === 'socQuietHours' && h.quiet ? { enabled: true, start: '00:00', end: '23:59' } : seed.find(d => d.key === key)!.default,
   }
 })
@@ -46,6 +47,16 @@ describe('Discord security alerts', () => {
     const payload = h.post.mock.calls[0][1] as { allowed_mentions: unknown; embeds: { url: string; color: number }[] }
     expect(payload.allowed_mentions).toEqual({ parse: [] }) // no admins role id configured: posts without a mention
     expect(payload.embeds[0].url).toBe('https://orion.example.com/security/incidents/i1')
+  })
+
+  it('never sends the caller body to Discord (alert content policy): only the summary or a generic line', async () => {
+    await sendNotification({ title: 'Alert', body: 'attacker 10.0.0.1 logged in as alice', priority: 4 })
+    await sendNotification({ title: 'Alert', body: 'attacker 10.0.0.1', summary: 'A rule fired', priority: 4 })
+    const text = JSON.stringify(h.post.mock.calls.map(c => c[1]))
+    expect(text).not.toContain('10.0.0.1')
+    expect(text).not.toContain('alice')
+    const descriptions = h.post.mock.calls.map(c => (c[1] as { embeds: { description: string }[] }).embeds[0].description)
+    expect(descriptions).toEqual(['Open in Orion for details.', 'A rule fired'])
   })
 
   it('skips channels not subscribed to security_alert and below minSeverity', async () => {
