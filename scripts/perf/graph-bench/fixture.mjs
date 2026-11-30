@@ -54,7 +54,11 @@ export function makeFixture({ nodes: n = 950, semantic = 4760, wikilinks = 600, 
   return { nodes, links, counts: { wikilinks, semantic } }
 }
 
-/** ~1.1 MB of markdown note bodies with [[wikilinks]] matching the fixture's wikilink edges. */
+/**
+ * ~1.1 MB of markdown note bodies with [[wikilinks]] matching the fixture's wikilink edges.
+ * Half of the links are written `[[Title|alias]]`; the current parser (wiki-links.ts) resolves those to the alias
+ * (target = alias), which matches no note, so they add parse cost but no edges.
+ */
 export function makeContents(fx, bytes = 1.1e6, seed = 2) {
   const r = rng(seed)
   const words = Array.from({ length: 400 }, (_, i) => 'w' + (i * 7919).toString(36))
