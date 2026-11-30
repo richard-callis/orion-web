@@ -99,6 +99,7 @@ export type AuditAction =
   | 'admin_action'
   | 'settings_update'
   | 'discord.setting.change'
+  | 'discord.channel.attest_private'
   | 'dco.setting.change'
   | 'vault_unseal'
   | 'vault_reseal'
