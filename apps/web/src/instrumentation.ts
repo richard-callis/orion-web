@@ -69,6 +69,20 @@ export async function register() {
     // Security configuration first, and fatal — before any seeding touches the DB.
     validateSecurityEnv()
 
+    await step('encryptPlaintextSecrets', async () => {
+      // Idempotent: encrypts legacy plaintext Environment/ExternalModel secrets. Counts only.
+      if (!process.env.ORION_ENCRYPTION_KEY) return
+      const { createPrismaClient } = await import('./lib/db')
+      const { encryptPlaintextSecrets } = await import('./lib/encryption-backfill')
+      const raw = createPrismaClient({ encryption: false })
+      try {
+        const done = (await encryptPlaintextSecrets(raw)).filter(c => c.encrypted > 0)
+        for (const c of done) console.log(`[encryption] encrypted ${c.encrypted} plaintext ${c.model}.${c.field} value(s)`)
+      } finally {
+        await raw.$disconnect()
+      }
+    })
+
     await step('loadAuthentikVaultConfig', async () => {
       // Before the first auth request builds the NextAuth providers (Vault-first, env fallback).
       const { loadAuthentikVaultConfig } = await import('./lib/authentik-oidc')

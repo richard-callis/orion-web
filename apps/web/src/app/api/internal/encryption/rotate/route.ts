@@ -7,7 +7,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { timingSafeEqual } from 'crypto'
 import { prisma } from '@/lib/db'
-import { encrypt, decrypt, encryptWithKey } from '@/lib/encryption'
+import { decrypt, encryptWithKey } from '@/lib/encryption'
 import { logAudit } from '@/lib/audit'
 
 export async function POST(req: NextRequest) {
@@ -65,7 +65,7 @@ export async function POST(req: NextRequest) {
 
     if (env.gatewayToken) {
       try {
-        const plaintext = decrypt(env.gatewayToken)
+        const plaintext = env.gatewayToken  // already decrypted by the Prisma extension
         updates.gatewayToken = encryptWithKey(plaintext, newKeyBase64)
         migrated++
       } catch (e) {
@@ -76,7 +76,7 @@ export async function POST(req: NextRequest) {
 
     if (env.kubeconfig) {
       try {
-        const plaintext = decrypt(env.kubeconfig)
+        const plaintext = env.kubeconfig  // already decrypted by the Prisma extension
         updates.kubeconfig = encryptWithKey(plaintext, newKeyBase64)
         migrated++
       } catch (e) {
@@ -100,7 +100,7 @@ export async function POST(req: NextRequest) {
     // through), so every stored token is re-encrypted under the new key.
     if (!env.federationToken) continue
     try {
-      const plaintext = decrypt(env.federationToken)
+      const plaintext = env.federationToken  // already decrypted by the Prisma extension
       await prisma.environment.update({ where: { id: env.id }, data: { federationToken: encryptWithKey(plaintext, newKeyBase64) } })
       migrated++
     } catch (e) {
@@ -117,7 +117,7 @@ export async function POST(req: NextRequest) {
   for (const ext of extModels) {
     if (ext.apiKey) {
       try {
-        const plaintext = decrypt(ext.apiKey)
+        const plaintext = ext.apiKey  // already decrypted by the Prisma extension
         const encrypted = encryptWithKey(plaintext, newKeyBase64)
         await prisma.externalModel.update({ where: { id: ext.id }, data: { apiKey: encrypted } })
         migrated++

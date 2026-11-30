@@ -3,7 +3,7 @@
  * encrypts secret fields on write and decrypts them on read, only for
  * Environment and ExternalModel.
  */
-import { describe, it, expect, beforeAll } from 'vitest'
+import { describe, it, expect, beforeAll, vi } from 'vitest'
 import { randomBytes } from 'node:crypto'
 
 beforeAll(() => {
@@ -44,11 +44,52 @@ describe('encryptionExtension helpers', () => {
     expect(encryptArgs(args, 'Environment', 'delete')).toBe(args)
   })
 
+  it('encrypts createMany rows and the explicit { set } update form', () => {
+    const many = encryptArgs({ data: [{ gatewayToken: 'a' }, { name: 'x' }] }, 'Environment', 'createMany') as { data: Record<string, string>[] }
+    expect(many.data[0].gatewayToken).toMatch(/^enc:v1:/)
+    expect(many.data[1]).toEqual({ name: 'x' })
+    const set = encryptArgs({ data: { kubeconfig: { set: 'kc' } } }, 'Environment', 'updateManyAndReturn') as { data: { kubeconfig: { set: string } } }
+    expect(set.data.kubeconfig.set).toMatch(/^enc:v1:/)
+  })
+
+  it('does not warn when reading encrypted values', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    processResult({ gatewayToken: encrypt('tok'), kubeconfig: encrypt('kc'), federationToken: null }, 'Environment')
+    expect(warn).not.toHaveBeenCalled()
+    processResult({ gatewayToken: 'legacy-plain' }, 'Environment')
+    expect(String(warn.mock.calls[0][0])).toContain('Environment.gatewayToken')
+    warn.mockRestore()
+  })
+
   it('decrypts results (single row and lists); corrupt values become null', () => {
     const row = { id: 'e1', gatewayToken: encrypt('tok'), kubeconfig: 'enc:v1:not-valid-base64!!', name: 'prod' }
     expect(processResult(row, 'Environment')).toEqual({ id: 'e1', gatewayToken: 'tok', kubeconfig: null, name: 'prod' })
     expect(processResult([{ apiKey: encrypt('sk') }], 'ExternalModel')).toEqual([{ apiKey: 'sk' }])
     expect(processResult(null, 'Environment')).toBeNull()
     expect(processResult(3, 'Environment')).toBe(3)
+  })
+
+  it.each([
+    ['gateway join / rotate-token', 'Environment', 'update', { gatewayToken: 'mcga_fake' }],
+    ['kubeconfig import / credentials / preflight', 'Environment', 'update', { kubeconfig: 'a3ViZQ==' }],
+    ['environment create (federationToken)', 'Environment', 'create', { name: 'e', federationToken: 'fed' }],
+    ['admin model create / setup ai-provider', 'ExternalModel', 'create', { name: 'm', apiKey: 'sk-test' }],
+    ['admin model update', 'ExternalModel', 'update', { apiKey: 'sk-test2' }],
+  ])('write path "%s" always stores enc:v1:', (_n, model, op, data) => {
+    const out = encryptArgs({ data }, model, op) as { data: Record<string, string> }
+    for (const [k, v] of Object.entries(data)) {
+      if (k === 'name') continue
+      expect(out.data[k]).toMatch(/^enc:v1:/)
+      expect(out.data[k]).not.toContain(v)
+    }
+  })
+
+  it('fails closed: with no ORION_ENCRYPTION_KEY a secret write throws instead of storing plaintext', () => {
+    const key = process.env.ORION_ENCRYPTION_KEY
+    delete process.env.ORION_ENCRYPTION_KEY
+    try {
+      expect(() => encryptArgs({ data: { gatewayToken: 'tok' } }, 'Environment', 'update')).toThrow(/ORION_ENCRYPTION_KEY/)
+      expect(() => encryptArgs({ data: { status: 'connected' } }, 'Environment', 'update')).not.toThrow()
+    } finally { process.env.ORION_ENCRYPTION_KEY = key }
   })
 })

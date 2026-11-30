@@ -22,11 +22,11 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
-function decryptField(raw: unknown): unknown {
+function decryptField(raw: unknown, source: string): unknown {
   if (raw == null) return null
   if (typeof raw !== 'string') return raw
   try {
-    return decrypt(raw)
+    return decrypt(raw, source)
   } catch {
     // Corrupted or incompatible data — fail safe
     return null
@@ -41,7 +41,7 @@ function processRow(obj: unknown, model?: string): unknown {
   // Decrypt Environment fields
   for (const field of ENCRYPTED_ENV_FIELDS) {
     if (Object.prototype.hasOwnProperty.call(copy, field)) {
-      copy[field] = decryptField(copy[field])
+      copy[field] = decryptField(copy[field], `${model ?? 'Environment'}.${field}`)
     }
   }
 
@@ -49,7 +49,7 @@ function processRow(obj: unknown, model?: string): unknown {
   if (model === 'ExternalModel') {
     for (const field of ENCRYPTED_EXT_FIELDS) {
       if (Object.prototype.hasOwnProperty.call(copy, field)) {
-        copy[field] = decryptField(copy[field])
+        copy[field] = decryptField(copy[field], `ExternalModel.${field}`)
       }
     }
   }
@@ -76,25 +76,16 @@ function preProcess(obj: unknown, model?: string): unknown {
   const copy = { ...obj }
   let changed = false
 
-  // Encrypt Environment fields on write
-  if (model === 'Environment') {
-    for (const field of ENCRYPTED_ENV_FIELDS) {
-      const raw = copy[field]
-      if (typeof raw === 'string' && !raw.startsWith('enc:v1:')) {
-        copy[field] = encrypt(raw)
-        changed = true
-      }
-    }
-  }
-
-  // Encrypt ExternalModel fields on write
-  if (model === 'ExternalModel') {
-    for (const field of ENCRYPTED_EXT_FIELDS) {
-      const raw = copy[field]
-      if (typeof raw === 'string' && !raw.startsWith('enc:v1:')) {
-        copy[field] = encrypt(raw)
-        changed = true
-      }
+  const fields = model === 'Environment' ? ENCRYPTED_ENV_FIELDS : model === 'ExternalModel' ? ENCRYPTED_EXT_FIELDS : []
+  for (const field of fields) {
+    const raw = copy[field]
+    if (typeof raw === 'string' && !raw.startsWith('enc:v1:')) {
+      copy[field] = encrypt(raw)
+      changed = true
+    } else if (isRecord(raw) && typeof raw.set === 'string' && !raw.set.startsWith('enc:v1:')) {
+      // Prisma's explicit `{ set: value }` update form must not bypass encryption.
+      copy[field] = { ...raw, set: encrypt(raw.set) }
+      changed = true
     }
   }
 
@@ -104,9 +95,15 @@ function preProcess(obj: unknown, model?: string): unknown {
 /** Encrypt the write payloads (data / create / update / connectOrCreate.create) of one operation's args. */
 function encryptArgs(args: unknown, model: string, operation: string): unknown {
   // Encrypt before writes (POST = create, PUT/PATCH = update)
-  const isWrite = ['create', 'connectOrCreate', 'upsert', 'update', 'updateMany'].includes(operation)
+  const isWrite = ['create', 'createMany', 'createManyAndReturn', 'connectOrCreate', 'upsert', 'update', 'updateMany', 'updateManyAndReturn'].includes(operation)
   if (!isWrite || !isRecord(args)) return args
   let newArgs: Record<string, unknown> = { ...args }
+
+  // createMany / createManyAndReturn take an array of rows
+  if (Array.isArray(newArgs.data)) {
+    const rows = newArgs.data.map(r => preProcess(r, model))
+    if (rows.some((r, i) => r !== (newArgs.data as unknown[])[i])) newArgs = { ...newArgs, data: rows }
+  }
 
   // Handle standard data field (create, update, updateMany)
   if (isRecord(newArgs.data)) {
