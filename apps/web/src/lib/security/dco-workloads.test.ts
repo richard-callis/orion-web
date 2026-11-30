@@ -155,11 +155,21 @@ describe('pending and unready', () => {
     expect(events()[0]).toMatchObject({ type: 'dco.workload.unready', title: 'Workload is not ready' })
   })
   it('skips a terminating pod: a draining pod is not an unready, pending or crash-looping workload', async () => {
-    const gone = (p: P) => pod({ ...p, deletionTimestamp: at(0).toISOString() })
-    for (const m of [0, 10, 20]) await run(m, [gone({ uid: 'a', name: 'web-a', ready: false }), gone({ uid: 'b', name: 'web-b', phase: 'Pending', ready: false }), gone({ uid: 'c', name: 'web-c', restarts: m, waiting: 'CrashLoopBackOff' })])
+    for (const m of [0, 10, 20]) {
+      const gone = (p: P) => pod({ ...p, deletionTimestamp: at(m + 1).toISOString() }) // the deadline is still ahead of each run
+      await run(m, [gone({ uid: 'a', name: 'web-a', ready: false }), gone({ uid: 'b', name: 'web-b', phase: 'Pending', ready: false }), gone({ uid: 'c', name: 'web-c', restarts: m, waiting: 'CrashLoopBackOff' })])
+    }
     expect(events()).toHaveLength(0)
     await run(30, [pod({ uid: 'a', name: 'web-a', ready: false, deletionTimestamp: null })]); await run(40, [pod({ uid: 'a', name: 'web-a', ready: false })])
     expect(events()).toHaveLength(1) // the same pod without a deletionTimestamp is judged
+  })
+  it('judges a pod stuck terminating: its deletion deadline is more than the unready minutes past', async () => {
+    const stuck = pod({ uid: 'a', name: 'web-a', ready: false, deletionTimestamp: at(-30).toISOString() }) // e.g. a lost node, or a finalizer
+    await run(0, [stuck])
+    expect(events()).toHaveLength(0) // the unready clock starts now
+    await run(11, [stuck])
+    expect(events()).toHaveLength(1)
+    expect(events()[0]).toMatchObject({ type: 'dco.workload.unready', title: 'Workload is not ready' })
   })
   it('uses the pod\'s own `since` when the gateway supplies it', async () => {
     await run(0, [pod({ uid: 'a', name: 'web-a', phase: 'Pending', ready: false, since: at(-30).toISOString() })])
