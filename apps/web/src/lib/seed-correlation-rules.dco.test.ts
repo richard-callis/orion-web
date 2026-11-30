@@ -120,10 +120,13 @@ describe('DCO-F2 correlation rule', () => {
 
 describe('DCO-F4 correlation rule', () => {
   it('dco_service_cert matches service and certificate events of any severity from k8s_inventory only', async () => {
-    h.events = [ev({ type: 'dco.cert.expiring', source: 'unifi', severity: 40 }), ev({ type: 'dco.workload.pending', source: 'k8s_inventory', severity: 40 })]
+    h.events = [ev({ id: 'x1', type: 'dco.cert.expiring', source: 'unifi', severity: 40 }), ev({ id: 'x2', type: 'dco.workload.pending', source: 'k8s_inventory', severity: 40 })]
     expect((await run(['dco_service_cert'])).drafts).toEqual([])
-    h.events.push(ev({ type: 'dco.service.no_endpoints', source: 'k8s_inventory', severity: 60, rawEvent: {} }), ev({ type: 'dco.cert.not_ready', source: 'k8s_inventory', severity: 40, rawEvent: {} }))
-    expect((await run(['dco_service_cert'])).drafts.map(d => d.ruleName)).toEqual(['dco_service_cert'])
+    h.events.push(ev({ id: 'm1', type: 'dco.service.no_endpoints', source: 'k8s_inventory', severity: 60, rawEvent: {} }), ev({ id: 'm2', type: 'dco.cert.not_ready', source: 'k8s_inventory', severity: 40, rawEvent: {} }))
+    h.events.push(ev({ id: 'm3', type: 'dco.cert.expiring', source: 'k8s_inventory', severity: 30, rawEvent: {} }))
+    const { drafts } = await run(['dco_service_cert'])
+    expect(drafts.map(d => d.ruleName)).toEqual(['dco_service_cert'])
+    expect([...drafts[0].eventIds].sort()).toEqual(['m1', 'm2', 'm3']) // not the unifi or workload events
   })
 })
 

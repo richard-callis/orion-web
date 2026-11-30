@@ -13,10 +13,10 @@ const T0 = new Date('2026-11-30T00:00:00Z').getTime(), MIN = 60_000, DAY = 86_40
 const at = (min: number) => new Date(T0 + min * MIN)
 const slice = (o: Partial<{ service: string; ready: number; notReady: number; headless: boolean; managedBy: string | null }> = {}) =>
   ({ namespace: 'apps', service: 'web', ready: 0, notReady: 2, headless: false, managedBy: 'endpointslice-controller.k8s.io', ...o })
-const cert = (days: number | null, o: Partial<{ name: string; ready: 'True' | 'False' | 'Unknown' | null }> = {}) =>
-  ({ namespace: 'apps', name: 'site', ready: 'True' as const, notAfter: days === null ? null : new Date(T0 + days * DAY).toISOString(), renewalTime: null, ...o })
+const cert = (days: number | null, o: Partial<{ name: string; ready: 'True' | 'False' | 'Unknown' | null; renewalTime: string | null }> = {}) =>
+  ({ namespace: 'apps', name: 'site', ready: 'True' as const, notAfter: days === null ? null : new Date(T0 + days * DAY).toISOString(), renewalTime: null as string | null, ...o })
 type Items = { endpointSlices?: ReturnType<typeof slice>[] | null; certificates?: ReturnType<typeof cert>[] | null }
-const run = (min: number, items: Items) => syncCluster(ENV, { cluster: { items } }, at(min))
+const run = (min: number, items: Items, errors?: Record<string, string>) => syncCluster(ENV, { cluster: { items, errors } }, at(min))
 const events = () => h.db.t.securityEvent as any[]
 
 beforeEach(() => { h.db = fakeDb() })
@@ -56,6 +56,21 @@ describe('service without endpoints', () => {
     await run(0, { endpointSlices: [slice(), slice({ service: 'api' })] }); await run(10, { endpointSlices: [slice(), slice({ service: 'api' })] })
     expect(events().map(e => e.rawEvent.service)).toEqual(['api'])
   })
+  it('retitles a raised episode as opted out, not recovered, when the service is added to the opt-out list', async () => {
+    await run(0, { endpointSlices: [slice()] }); await run(5, { endpointSlices: [slice()] })
+    expect(events()[0].title).toBe('Service has no ready endpoints')
+    await setConfigJson('dco.f.serviceOptOut', ['apps/web'])
+    await run(6, { endpointSlices: [slice()] })
+    expect(events()[0].title).toBe('Service has no ready endpoints (opted out)')
+  })
+  it('warns about opt-out entries without a namespace', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    await setConfigJson('dco.f.serviceOptOut', ['web', 'apps/api'])
+    await run(0, { endpointSlices: [slice()] })
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('web'))
+    expect(warn.mock.calls[0][0]).not.toContain('apps/api')
+    warn.mockRestore()
+  })
   it('takes the minutes from the settings at run time', async () => {
     await run(0, { endpointSlices: [slice()] }); await run(2, { endpointSlices: [slice()] })
     expect(events()).toHaveLength(0)
@@ -72,6 +87,26 @@ describe('certificate expiry', () => {
     expect(events()).toHaveLength(1)
     expect(events()[0]).toMatchObject({ type: 'dco.cert.expiring', severity: sev, title: 'Certificate is expiring' })
     expect(events()[0].rawEvent).toMatchObject({ namespace: 'apps', certificate: 'site' })
+  })
+  it('reports only a certificate whose renewal is overdue, unknown or failing', async () => {
+    const ahead = new Date(T0 + 2 * DAY).toISOString(), past = new Date(T0 - DAY).toISOString()
+    await run(0, { certificates: [cert(5, { renewalTime: ahead })] })
+    expect(events()).toHaveLength(0)
+    await run(1, { certificates: [cert(5, { renewalTime: ahead, ready: 'Unknown' })] })
+    expect(events()).toHaveLength(1)
+    h.db = fakeDb()
+    await run(0, { certificates: [cert(5, { renewalTime: past })] })
+    expect(events().map(e => e.severity)).toEqual([60])
+    h.db = fakeDb()
+    await run(0, { certificates: [cert(5, { renewalTime: null })] })
+    expect(events().map(e => e.severity)).toEqual([60])
+  })
+  it('a renewal inside the warn window ends the episode and opens a new one', async () => {
+    await run(0, { certificates: [cert(10)] })
+    await run(1, { certificates: [cert(15)] })
+    expect(events()).toHaveLength(2)
+    expect(events().map(e => e.title)).toEqual(['Certificate is expiring (recovered)', 'Certificate is expiring'])
+    expect(events()[0].dedupKey).not.toBe(events()[1].dedupKey)
   })
   it('escalates within one episode on the same event, and recovers on renewal', async () => {
     await run(0, { certificates: [cert(10)] })
@@ -105,10 +140,12 @@ describe('certificate not ready', () => {
   it('raises only for Ready=False after the grace, and recovers', async () => {
     const bad = cert(60, { ready: 'False' })
     await run(0, { certificates: [bad, cert(60, { name: 'u', ready: 'Unknown' }), cert(60, { name: 'n', ready: null })] })
-    await run(29, { certificates: [bad] })
+    const all = [bad, cert(60, { name: 'u', ready: 'Unknown' }), cert(60, { name: 'n', ready: null })]
+    await run(29, { certificates: all })
     expect(events()).toHaveLength(0)
-    await run(30, { certificates: [bad] })
+    await run(30, { certificates: all })
     expect(events()).toHaveLength(1)
+    expect(events().filter(e => e.type === 'dco.cert.not_ready').map(e => e.rawEvent.certificate)).toEqual(['site'])
     expect(events()[0]).toMatchObject({ type: 'dco.cert.not_ready', severity: 40, title: 'Certificate is not ready' })
     await run(31, { certificates: [cert(60)] })
     expect(events()[0].title).toBe('Certificate is not ready (recovered)')
@@ -134,5 +171,28 @@ describe('listings that are absent', () => {
     expect(events().map(e => e.type)).toEqual(['dco.cert.expiring', 'dco.service.no_endpoints'])
     await run(8, { certificates: [], endpointSlices: [slice()] }) // an empty listing is a real "none": the episode ends
     expect(events()[0].title).toBe('Certificate is expiring (recovered)')
+  })
+  it('a failed endpoint listing keeps a raised no_endpoints episode', async () => {
+    await run(0, { endpointSlices: [slice()] }); await run(5, { endpointSlices: [slice()] })
+    await run(6, { endpointSlices: null, certificates: [] }, { endpointSlices: 'forbidden' })
+    expect(events()[0].title).toBe('Service has no ready endpoints')
+    await run(7, { endpointSlices: [slice({ ready: 1 })] })
+    expect(events()[0].title).toBe('Service has no ready endpoints (recovered)')
+  })
+  it('a failed certificate listing keeps a raised not_ready episode', async () => {
+    await run(0, { certificates: [cert(60, { ready: 'False' })] }); await run(30, { certificates: [cert(60, { ready: 'False' })] })
+    await run(31, { certificates: null, endpointSlices: [] })
+    expect(events()[0].title).toBe('Certificate is not ready')
+    await run(32, { certificates: [cert(60)] })
+    expect(events()[0].title).toBe('Certificate is not ready (recovered)')
+  })
+  it('closes the episodes of a listing that is gone (cert-manager uninstalled, no cluster part)', async () => {
+    await run(0, { certificates: [cert(1)] })
+    await run(1, { certificates: null }, { certificates: 'the server doesn\'t have a resource type "certificates"' })
+    expect(events()[0].title).toBe('Certificate is expiring (recovered)')
+    await run(2, { certificates: [cert(1)] })
+    expect(events()).toHaveLength(2)
+    await syncCluster(ENV, {}, at(3))
+    expect(events()[1].title).toBe('Certificate is expiring (recovered)')
   })
 })
