@@ -23,7 +23,7 @@ export function validateSecurityEnv(env: NodeJS.ProcessEnv = process.env): void 
     // Sessions can't be signed and encrypted secrets can't be read without
     // these — refuse to serve in production rather than run insecurely.
     if (env.NODE_ENV === 'production') throw new Error(`${msg} — refusing to start`)
-    console.error(`${msg} — server security may be compromised`)
+    console.error(missing.includes('ORION_ENCRYPTION_KEY') ? `${msg} — secret writes (Environment gatewayToken/kubeconfig/federationToken, ExternalModel apiKey) will be refused until it is set` : `${msg} — server security may be compromised`)
   }
   for (const [v, def] of WARN_IF_DEFAULT) {
     if (!env[v] || env[v] === def) {
@@ -68,6 +68,20 @@ export async function register() {
   if (process.env.NEXT_RUNTIME === 'nodejs') {
     // Security configuration first, and fatal — before any seeding touches the DB.
     validateSecurityEnv()
+
+    await step('encryptPlaintextSecrets', async () => {
+      // Idempotent: encrypts legacy plaintext Environment/ExternalModel secrets. Counts only.
+      if (!process.env.ORION_ENCRYPTION_KEY) return
+      const { createPrismaClient } = await import('./lib/db')
+      const { encryptPlaintextSecrets } = await import('./lib/encryption-backfill')
+      const raw = createPrismaClient({ encryption: false })
+      try {
+        const done = (await encryptPlaintextSecrets(raw)).filter(c => c.encrypted > 0)
+        for (const c of done) console.log(`[encryption] encrypted ${c.encrypted} plaintext ${c.model}.${c.field} value(s)`)
+      } finally {
+        await raw.$disconnect()
+      }
+    })
 
     await step('loadAuthentikVaultConfig', async () => {
       // Before the first auth request builds the NextAuth providers (Vault-first, env fallback).

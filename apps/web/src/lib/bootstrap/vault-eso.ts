@@ -97,7 +97,7 @@ export async function bootstrapK8sVaultAndEso(
   }
 
   if (vaultInitSetting?.value && rawToken) {
-    const rootToken = decrypt(String(rawToken))
+    const rootToken = decrypt(String(rawToken), vaultAdminSetting?.value ? 'SystemSetting.vault.adminToken' : 'SystemSetting.vault.rootToken')
     const policyName = `orion-cluster-${slug}`
     const roleName   = `orion-cluster-${slug}`
 
