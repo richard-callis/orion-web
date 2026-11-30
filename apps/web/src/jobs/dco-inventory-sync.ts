@@ -12,6 +12,7 @@ import { syncUnifi } from '@/lib/security/dco-inventory'
 import { parseSnapshot, syncK8s } from '@/lib/security/dco-k8s'
 import { syncBackups } from '@/lib/security/dco-backup'
 import { syncWorkloads } from '@/lib/security/dco-workloads'
+import { syncStorage } from '@/lib/security/dco-storage'
 import { GatewayClient } from '@/lib/agent-runner/gateway-client'
 import { getConfigJson, getVips, getVlans, setConfigJson, UNIFI_VAULT_PATH, type Backoff, type K8sSettings, type UnifiSettings, type UnifiStatus } from '@/lib/security/dco-config'
 
@@ -76,6 +77,8 @@ async function runK8sEnv(env: { id: string; status: string; gatewayUrl: string |
     if (snap.longhorn) await syncBackups(env.id, snap.longhorn).catch(e => console.warn(`[dco] backup sync failed: ${e instanceof Error ? e.message : String(e)}`))
     // The F2 workload and node rules also ride on it, and fail alone.
     await syncWorkloads(env.id, snap).catch(e => console.warn(`[dco] workload rules failed: ${e instanceof Error ? e.message : String(e)}`))
+    // So do the F3 PVC and Longhorn volume rules.
+    await syncStorage(env.id, snap).catch(e => console.warn(`[dco] storage rules failed: ${e instanceof Error ? e.message : String(e)}`))
     if (bo) await setConfigJson(boKey, { until: new Date(0).toISOString(), failures: 0 })
     // update-only: a source disabled mid-run must not get its health row back
     await prisma.environmentSourceHealth.updateMany({ where: { environmentId: env.id, source: 'k8s_inventory' }, data: { lastSeenAt: new Date() } })

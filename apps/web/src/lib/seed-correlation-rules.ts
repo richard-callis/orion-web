@@ -369,6 +369,15 @@ const DEFAULT_RULES = [
     window: 0,
   },
 
+  // DCO-F3: PVC pending/lost/full and Longhorn volume degraded/faulted/detached (discord design §1.4).
+  {
+    name: 'dco_storage',
+    ruleType: 'pattern',
+    params: { type: 'pattern', regex: '^dco\\.(pvc|longhorn)\\.', field: 'type', window: 0, sourceFilter: ['k8s_inventory'], minSeverity: 40 },
+    severity: 60,
+    window: 0,
+  },
+
   // Argo CD: degraded/missing apps (sev 70) and failed syncs (60) open an incident; OutOfSync (50) and the rest stay events.
   {
     name: 'argocd_app',
