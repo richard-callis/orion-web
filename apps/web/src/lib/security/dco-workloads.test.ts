@@ -171,6 +171,15 @@ describe('pending and unready', () => {
     expect(events()).toHaveLength(1)
     expect(events()[0]).toMatchObject({ type: 'dco.workload.unready', title: 'Workload is not ready' })
   })
+  it('keeps a raised unready episode open while its pod drains, without judging the pod', async () => {
+    await setting('dco.f.unready.minutes', 3)
+    const un = pod({ uid: 'a', name: 'web-a', ready: false })
+    await run(0, [un]); await run(4, [un])
+    expect(events()[0]).toMatchObject({ title: 'Workload is not ready' })
+    await run(5, [pod({ uid: 'a', name: 'web-a', ready: false, deletionTimestamp: at(6).toISOString() })])
+    expect(events()).toHaveLength(1)
+    expect(events()[0].title).toBe('Workload is not ready')
+  })
   it('uses the pod\'s own `since` when the gateway supplies it', async () => {
     await run(0, [pod({ uid: 'a', name: 'web-a', phase: 'Pending', ready: false, since: at(-30).toISOString() })])
     expect(events()).toHaveLength(1)

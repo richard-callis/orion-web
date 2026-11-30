@@ -29,7 +29,8 @@ const RECOVERED = ' (recovered)', MIN = 60_000
  * only CrashLoopBackOff is reported), null when none waits; `since` = the Ready condition's lastTransitionTime for an unready pod,
  * the creationTimestamp (or PodScheduled transition) for a Pending one. Used for Pending and unready only.
  * `deletionTimestamp` = .metadata.deletionTimestamp: a terminating (draining) pod is skipped until its deletion deadline is more than
- * dco.f.unready.minutes past, so a rollout or node drain is no unready workload but a pod stuck terminating (lost node, finalizer) still is.
+ * dco.f.unready.minutes past, so a rollout or node drain is no unready workload but a pod stuck terminating (lost node, finalizer) still is;
+ * an unready episode already raised stays open while its pod drains.
  * Nodes: `unschedulable` = .spec.unschedulable.
  */
 export type PodStatus = { phase?: string | null; ready?: boolean | null; restarts?: number | null; waiting?: string | boolean | null; since?: string | null; deletionTimestamp?: string | null }
@@ -90,9 +91,13 @@ export async function syncWorkloads(envId: string, snap: Pick<K8sSnapshot, 'pods
     if (since !== undefined) h.since = Math.min(h.since ?? since, since)
   }
   for (const p of pods) {
-    const w = workloadOf(p)
-    if (p.phase === undefined || p.phase === 'Succeeded' || p.phase === 'Failed' || (p.deletionTimestamp != null && !(Date.parse(p.deletionTimestamp) < t - unreadyMin * MIN))) continue
-    const wk = `${p.namespace}/${w.kind}/${w.name}`, raw = { workload: `${w.kind}/${w.name}` }
+    const w = workloadOf(p), wk = `${p.namespace}/${w.kind}/${w.name}`
+    if (p.phase === undefined || p.phase === 'Succeeded' || p.phase === 'Failed') continue
+    if (p.deletionTimestamp != null && !(Date.parse(p.deletionTimestamp) < t - unreadyMin * MIN)) {
+      if (p.phase === 'Running' && p.ready === false && st.open[`unready|${wk}`]?.raised) kept.add(`unready|${wk}`)
+      continue
+    }
+    const raw = { workload: `${w.kind}/${w.name}` }
     // Restarts are counted per pod; a gap longer than the window (job or gateway down) re-baselines instead of counting as a burst.
     const old = prev?.pods?.[p.uid], fresh = !old || t - old.at > windowMin * MIN, restarts = p.restarts ?? 0, bo = backingOff(p.waiting)
     const bumps = fresh ? [] : old.bumps.filter(([at]) => t - at < windowMin * MIN)
