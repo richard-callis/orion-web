@@ -1,0 +1,21 @@
+{
+  "layoutPrecomputeMs": 3455.1,
+  "runs": 3,
+  "medians": {
+    "batch": {
+      "fetchMs": 87.2,
+      "links": 5360,
+      "firstPaintMs": 155.6,
+      "settleMs": 1849.7,
+      "settleFps": 58.8,
+      "settleTbtMs": 0,
+      "settlePaintMs": 577.1,
+      "settleWorstFrameMs": 33.4,
+      "panFps": 36.9,
+      "panTbtMs": 1714,
+      "panPaintMsPerFrame": 1.7,
+      "panWorstFrameMs": 700,
+      "heapMB": 13.8
+    }
+  }
+}
