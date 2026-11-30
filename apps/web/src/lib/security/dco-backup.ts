@@ -9,13 +9,14 @@ import { prisma } from '@/lib/db'
 import { emit } from './dco-inventory'
 import { getConfigJson, setConfigJson, type K8sSettings } from './dco-config'
 import { DCO_ENV_SOURCES } from './dco-sources'
+import type { VolumeHealth } from './dco-storage'
 
 export interface LonghornPart {
   ok: boolean
   error?: string
   items: {
     backups: Array<{ name: string; state: string | null; progress: number | null; volume: string | null; size: number | null; createdAt: string | null; error: string | null }> | null
-    volumes: Array<{ name: string; size: number | null; actualSize: number | null; recurringJobs: string[] }> | null
+    volumes: Array<{ name: string; size: number | null; actualSize: number | null; recurringJobs: string[] } & VolumeHealth> | null
     recurringJobs: Array<{ name: string; task: string | null; groups: string[] }> | null
   }
 }
