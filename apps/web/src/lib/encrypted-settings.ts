@@ -92,7 +92,7 @@ export async function healUnencryptedSettings(): Promise<void> {
       // already the intended value (a 'string'-encoded key, or genuinely a plain
       // string) and passes through unchanged.
       const encoding = ENCRYPTED_SETTING_KEYS[key]
-      let rawValue: unknown = typeof setting.value === 'string' ? decrypt(setting.value) : setting.value
+      let rawValue: unknown = typeof setting.value === 'string' ? decrypt(setting.value, `SystemSetting.${key}`) : setting.value
       if (encoding === 'json' && typeof rawValue === 'string') {
         try {
           rawValue = JSON.parse(rawValue)
