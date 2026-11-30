@@ -11,9 +11,9 @@ beforeAll(() => {
 })
 
 import { __test } from './encryption-middleware'
-import { encrypt } from './encryption'
+import { encrypt, resetPlaintextWarnings } from './encryption'
 
-const { encryptArgs, processResult } = __test
+const { encryptArgs, processResult, hasNestedEnvSecretWrite } = __test
 
 describe('encryptionExtension helpers', () => {
   it('encrypts Environment secrets on create/update/upsert/connectOrCreate', () => {
@@ -53,6 +53,7 @@ describe('encryptionExtension helpers', () => {
   })
 
   it('does not warn when reading encrypted values', () => {
+    resetPlaintextWarnings()
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     processResult({ gatewayToken: encrypt('tok'), kubeconfig: encrypt('kc'), federationToken: null }, 'Environment')
     expect(warn).not.toHaveBeenCalled()
@@ -91,5 +92,13 @@ describe('encryptionExtension helpers', () => {
       expect(() => encryptArgs({ data: { gatewayToken: 'tok' } }, 'Environment', 'update')).toThrow(/ORION_ENCRYPTION_KEY/)
       expect(() => encryptArgs({ data: { status: 'connected' } }, 'Environment', 'update')).not.toThrow()
     } finally { process.env.ORION_ENCRYPTION_KEY = key }
+  })
+
+  it('detects nested Environment secret writes from other models only', () => {
+    expect(hasNestedEnvSecretWrite({ data: { environment: { create: { name: 'e', gatewayToken: 't' } } } })).toBe(true)
+    expect(hasNestedEnvSecretWrite({ data: { environment: { update: { kubeconfig: 'k' } } } })).toBe(true)
+    expect(hasNestedEnvSecretWrite({ data: { environments: { create: [{ federationToken: 'f' }] } } })).toBe(true)
+    expect(hasNestedEnvSecretWrite({ data: { environment: { connect: { id: 'e1' } }, name: 'x' } })).toBe(false)
+    expect(hasNestedEnvSecretWrite({ data: { gatewayToken: 'top-level-other-model' } })).toBe(false)
   })
 })

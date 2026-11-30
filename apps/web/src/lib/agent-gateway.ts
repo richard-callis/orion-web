@@ -17,11 +17,18 @@ export interface AgentGateway {
 export async function resolveAgentGateway(agentId: string): Promise<AgentGateway | null> {
   const envLink = await prisma.agentEnvironment.findFirst({
     where: { agentId },
-    include: { environment: { select: { id: true, gatewayUrl: true, gatewayToken: true } } },
+    select: { environmentId: true },
   })
-  const url           = envLink?.environment?.gatewayUrl
-  const token         = envLink?.environment?.gatewayToken
-  const environmentId = envLink?.environment?.id
+  if (!envLink) return null
+  // The encryption extension decrypts only top-level Environment reads, so the
+  // token must be read directly rather than through an include.
+  const environment = await prisma.environment.findUnique({
+    where: { id: envLink.environmentId },
+    select: { id: true, gatewayUrl: true, gatewayToken: true },
+  })
+  const url           = environment?.gatewayUrl
+  const token         = environment?.gatewayToken
+  const environmentId = environment?.id
   if (!url || !token || !environmentId) return null
   return { url, token, environmentId, client: new GatewayClient(url, token, agentActor(agentId)) }
 }

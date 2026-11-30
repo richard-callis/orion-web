@@ -133,7 +133,7 @@ export async function POST(req: NextRequest) {
   for (const trigger of triggers) {
     if (!trigger.secret?.startsWith('enc:v1:')) continue
     try {
-      const plaintext = decrypt(trigger.secret)
+      const plaintext = decrypt(trigger.secret, 'WebhookTrigger.secret')
       await prisma.webhookTrigger.update({ where: { id: trigger.id }, data: { secret: encryptWithKey(plaintext, newKeyBase64) } })
       migrated++
     } catch (e) {
@@ -148,7 +148,7 @@ export async function POST(req: NextRequest) {
     const val = String(setting.value ?? '')
     if (!val.startsWith('enc:v1:')) continue
     try {
-      const plaintext = decrypt(val)
+      const plaintext = decrypt(val, `SystemSetting.${setting.key}`)
       await prisma.systemSetting.update({ where: { key: setting.key }, data: { value: encryptWithKey(plaintext, newKeyBase64) } })
       migrated++
     } catch (e) {

@@ -23,7 +23,7 @@ export function validateSecurityEnv(env: NodeJS.ProcessEnv = process.env): void 
     // Sessions can't be signed and encrypted secrets can't be read without
     // these — refuse to serve in production rather than run insecurely.
     if (env.NODE_ENV === 'production') throw new Error(`${msg} — refusing to start`)
-    console.error(`${msg} — server security may be compromised`)
+    console.error(`${msg} — secret writes (Environment gatewayToken/kubeconfig/federationToken, ExternalModel apiKey) will be refused until it is set`)
   }
   for (const [v, def] of WARN_IF_DEFAULT) {
     if (!env[v] || env[v] === def) {

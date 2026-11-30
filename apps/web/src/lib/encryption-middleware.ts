@@ -3,8 +3,8 @@
  * Environment and ExternalModel secret fields. (Was a `$use` middleware; Prisma 7
  * removed `$use`, so it is now a `query` extension with the same semantics.)
  *
- * Transparent: every DB read of an encrypted field returns plaintext.
- * No call site needs to change. No call site can forget to decrypt.
+ * Covers top-level queries on Environment/ExternalModel only; a secret field read
+ * through another model's include/select is NOT decrypted, so re-read it with a direct query.
  *
  * Safe degradation: if decrypt() throws, the field becomes null.
  * Auth comparisons fail safely (401). LLM calls fail with a clear error.
@@ -132,6 +132,22 @@ function encryptArgs(args: unknown, model: string, operation: string): unknown {
   return newArgs
 }
 
+const WRITE_OPS = new Set(['create', 'createMany', 'createManyAndReturn', 'upsert', 'update', 'updateMany', 'updateManyAndReturn'])
+
+function containsSecretField(v: unknown): boolean {
+  if (Array.isArray(v)) return v.some(containsSecretField)
+  if (!isRecord(v)) return false
+  return Object.entries(v).some(([k, x]) => ENCRYPTED_ENV_FIELDS.includes(k) || containsSecretField(x))
+}
+
+/** True if a write on another model carries Environment secret fields in a nested `environment(s)` payload. */
+function hasNestedEnvSecretWrite(v: unknown): boolean {
+  if (Array.isArray(v)) return v.some(hasNestedEnvSecretWrite)
+  if (!isRecord(v)) return false
+  return Object.entries(v).some(([k, x]) =>
+    (k === 'environment' || k === 'environments') ? containsSecretField(x) : hasNestedEnvSecretWrite(x))
+}
+
 type Operation = { model: string; operation: string; args: unknown; query: (args: unknown) => Promise<unknown> }
 
 async function encryptThenDecrypt({ model, operation, args, query }: Operation): Promise<unknown> {
@@ -147,6 +163,15 @@ async function encryptThenDecrypt({ model, operation, args, query }: Operation):
 export const encryptionExtension = Prisma.defineExtension({
   name: 'orion-encryption',
   query: {
+    // Fail closed: a nested write from another model would bypass the extension above.
+    $allModels: {
+      $allOperations: ({ operation, args, query }) => {
+        if (WRITE_OPS.has(operation) && hasNestedEnvSecretWrite(args)) {
+          throw new Error('Nested writes of Environment/ExternalModel secret fields are not encrypted; write them with prisma.environment/externalModel directly')
+        }
+        return query(args)
+      },
+    },
     environment: {
       $allOperations: (p) => encryptThenDecrypt(p as unknown as Operation) as ReturnType<typeof p.query>,
     },
@@ -157,4 +182,4 @@ export const encryptionExtension = Prisma.defineExtension({
 })
 
 // Exported for unit tests.
-export const __test = { encryptArgs, processResult }
+export const __test = { encryptArgs, processResult, hasNestedEnvSecretWrite }
