@@ -43,13 +43,15 @@ beforeEach(() => {
   delete process.env.NO_LONGHORN; delete process.env.BIG; delete process.env.FORBIDDEN; delete process.env.BACKUPS_FAIL; delete process.env.NO_CERTMGR; delete process.env.BIG_PVC; delete process.env.ES_FORBIDDEN
   writeFileSync(path.join(dir, 'argv.log'), '')
   fix('nodes', 'node-01 10.0.0.11 True <none>\nnode-02 10.0.0.12 Unknown true\nnode-03 10.0.0.13 <none> false\n')
-  // After hostNetwork: phase, ContainersReady, its transition time, creationTimestamp, restart counts (containers, init), waiting reasons (init, containers).
+  // After hostNetwork: phase, the Ready condition, its transition time, creationTimestamp, restart counts (containers, init), waiting reasons (init, containers).
   fix('pods', [
     'u-1 kube-system coredns-abc ReplicaSet coredns-abc node-01 10.244.0.5 <none> Running True 2026-01-02T00:00:00Z 2026-01-01T00:00:00Z 0 <none> <none> <none>',
     'u-2 kube-system kube-proxy-x DaemonSet kube-proxy node-02 10.0.0.12 true Running False 2026-01-03T00:00:00Z 2026-01-01T00:00:00Z 3,0,2 1 <none> CrashLoopBackOff',
     'u-3 default job-1 <none> <none> <none> <none> <none> Pending <none> <none> 2026-01-04T00:00:00Z <none> <none> <none> <none>',
     'u-4 default dual-1 StatefulSet dual node-01 10.244.0.9,fd00::9 <none> <none> <none> <none> <none> <none> <none> <none> <none>',
     'u-5 default init-1 ReplicaSet init-1 node-01 10.244.0.10 <none> Pending False 2026-01-05T00:00:00Z 2026-01-01T00:00:00Z 0 4 CrashLoopBackOff PodInitializing',
+    'u-6 default two-1 ReplicaSet two-1 node-01 10.244.0.11 <none> Running False 2026-01-06T00:00:00Z 2026-01-01T00:00:00Z 1,1 <none> <none> ImagePullBackOff,CrashLoopBackOff',
+    'u-7 default odd-1 ReplicaSet odd-1 node-01 10.244.0.12 <none> Running True 2026-01-07T00:00:00Z 2026-01-01T00:00:00Z 1,x <none> <none> <none>',
   ].join('\n') + '\n')
   // Tab-separated jsonpath: a blank cell is a real value (empty storage class, no capacity, no volume).
   fix('persistentvolumeclaims', 'apps\tdata-0\tBound\t10Gi\tlonghorn\tpvc-1111\napps\tdata-1\tPending\t\t\t\nweb\tcache\tLost\t1Gi\t\tpvc-2222\napps\tstatic\tPending\t\t\t\n')
@@ -131,14 +133,20 @@ describe('collectSnapshot', () => {
     expect(s.pods[2]).toMatchObject({ phase: 'Pending', ready: null, restarts: null, waiting: null, since: '2026-01-04T00:00:00Z' })
     // nothing reported at all
     expect(s.pods[3]).toMatchObject({ phase: null, ready: null, restarts: null, waiting: null, since: null })
-    // an init container's reason comes before the regular containers'
-    expect(s.pods[4]).toMatchObject({ phase: 'Pending', ready: false, restarts: 4, waiting: 'CrashLoopBackOff' })
+    // an init container's reason comes before the regular containers'; a Pending pod's since is its creationTimestamp, not the readiness transition
+    expect(s.pods[4]).toMatchObject({ phase: 'Pending', ready: false, restarts: 4, waiting: 'CrashLoopBackOff', since: '2026-01-01T00:00:00Z' })
+    // CrashLoopBackOff wins over an earlier waiting reason
+    expect(s.pods[5]).toMatchObject({ restarts: 2, waiting: 'CrashLoopBackOff' })
+    // a non-numeric restart count gives null, not a guess
+    expect(s.pods[6]).toMatchObject({ restarts: null })
   })
 
   it('reads the pod and node status columns, never a Secret', () => {
     const cols = (l: { args: string[] }) => l.args.find(a => a.startsWith('custom-columns='))!
     expect(cols(LISTINGS.nodes)).toContain('.spec.unschedulable')
-    for (const f of ['.status.phase', 'ContainersReady', '.status.containerStatuses[*].restartCount', '.status.initContainerStatuses[*].restartCount', 'state.waiting.reason', '.metadata.creationTimestamp']) expect(cols(LISTINGS.pods)).toContain(f)
+    for (const f of ['.status.phase', '.status.conditions[?(@.type=="Ready")].status', '.status.containerStatuses[*].restartCount', '.status.initContainerStatuses[*].restartCount', 'state.waiting.reason', '.metadata.creationTimestamp']) expect(cols(LISTINGS.pods)).toContain(f)
+    expect(cols(LISTINGS.pods)).not.toContain('ContainersReady')
+    for (const l of [LISTINGS.nodes, LISTINGS.pods]) expect(l.args.join(' ')).not.toMatch(/secret|\.data/i)
   })
 
   it('returns a 3000-pod listing (>256 KB) untruncated', async () => {
@@ -161,6 +169,9 @@ describe('collectSnapshot', () => {
     fix('nodes', 'node-01 10.0.0.11 True\n')
     await expect(collectSnapshot()).rejects.toThrow(/nodes: unparsable kubectl row \(3 of 4 columns\)/)
     fix('nodes', 'node-01 10.0.0.11 True <none>\n')
+    fix('pods', 'u-1 default p ReplicaSet p node-01 10.244.0.5 <none>\n')
+    await expect(collectSnapshot()).rejects.toThrow(/pods: unparsable kubectl row \(8 of 16 columns\)/)
+    fix('pods', 'u-1 default p ReplicaSet p node-01 10.244.0.5 <none> Running True 2026-01-01T00:00:00Z 2026-01-01T00:00:00Z 0 <none> <none> <none>\n')
     fix('backups.longhorn.io', 'bk-1\tInProgress\t37\tvol-a\n')
     const s = await collectSnapshot()
     expect(s.longhorn.ok).toBe(false)
@@ -171,7 +182,7 @@ describe('collectSnapshot', () => {
     fix('volumes.longhorn.io', 'vol-a\t6000000000\t5000000000\tnot json\n')
     const s = await collectSnapshot()
     expect(s.nodes).toHaveLength(3)
-    expect(s.pods).toHaveLength(5)
+    expect(s.pods).toHaveLength(7)
     expect(s.longhorn.ok).toBe(false)
     expect(s.longhorn.error).toMatch(/^volumes: unparsable kubectl map/)
     expect(s.longhorn.items.volumes).toBeNull()
@@ -182,7 +193,7 @@ describe('collectSnapshot', () => {
     process.env.NO_LONGHORN = '1'
     const s = await collectSnapshot()
     expect(s.nodes).toHaveLength(3)
-    expect(s.pods).toHaveLength(5)
+    expect(s.pods).toHaveLength(7)
     expect(s.longhorn.ok).toBe(false)
     expect(s.longhorn.error).toMatch(/doesn't have a resource type/)
     expect(s.longhorn.items).toEqual({ backups: null, volumes: null, recurringJobs: null })
@@ -206,7 +217,7 @@ describe('collectSnapshot', () => {
     expect(s.longhorn.items.volumes).toHaveLength(2)
     expect(s.longhorn.items.recurringJobs).toHaveLength(2)
     expect(s.nodes).toHaveLength(3)
-    expect(s.pods).toHaveLength(5)
+    expect(s.pods).toHaveLength(7)
   })
 })
 
@@ -276,7 +287,7 @@ describe('collectSnapshot: PVC, EndpointSlice and Certificate listings (DCO-F1)'
     expect(s.cluster.error).toMatch(/^pvcs: .*maxBuffer/)
     expect(Object.keys(s.cluster.errors)).toEqual(['pvcs'])
     expect(s.cluster.items.certificates).toHaveLength(3)
-    expect(s.pods).toHaveLength(5)
+    expect(s.pods).toHaveLength(7)
   })
 
   it('nulls a listing whose row has the wrong column count', async () => {

@@ -3,8 +3,8 @@
  * inventory (docs/design/dco-visibility.md §5.1). Nothing a caller sends reaches argv.
  *
  * Each listing is paged by kubectl itself (--chunk-size, API continue tokens) and projected
- * narrowly, so the output stays near 150 B/pod: nodes and pods with -o custom-columns (fields
- * that never hold whitespace), the Longhorn kinds with tab-separated -o jsonpath (a blank cell
+ * narrowly, so the output stays at a few hundred B/pod (custom-columns pads each column to its widest cell): nodes and pods with -o custom-columns (fields
+ * that never hold whitespace; the waiting reason is a kubelet CamelCase reason, and one with whitespace fails the pods listing), the Longhorn kinds with tab-separated -o jsonpath (a blank cell
  * is a real value there, and maps print as one-line JSON). jsonpath prints a string raw, so no
  * free-text string is projected: backups carry the whole .status map and recurringJobs the whole .spec map as JSON, parsed per listing. Output is never truncated:
  * the cap is turned off and the 16 MB maxBuffer fails the call loudly instead.
@@ -45,9 +45,9 @@ export const LISTINGS = {
     '.metadata.uid', '.metadata.namespace', '.metadata.name',
     '.metadata.ownerReferences[?(@.controller==true)].kind', '.metadata.ownerReferences[?(@.controller==true)].name',
     '.spec.nodeName', '.status.podIPs[*].ip', '.spec.hostNetwork',
-    // DCO-F2 status: phase, ContainersReady (all containers ready) and its transition time, creation time (the fallback `since`), and
-    // per-container restart counts and waiting reasons (init containers first: they run, and fail, first). `[*]` skips absent values.
-    '.status.phase', '.status.conditions[?(@.type=="ContainersReady")].status', '.status.conditions[?(@.type=="ContainersReady")].lastTransitionTime', '.metadata.creationTimestamp',
+    // DCO-F2 status: phase, the Ready condition (the node lifecycle controller sets only Ready to False on a lost node) and its transition time, creation time (`since` of a Pending pod), and
+    // per-container restart counts and waiting reasons (init containers first; CrashLoopBackOff wins when any container reports it). `[*]` skips absent values.
+    '.status.phase', '.status.conditions[?(@.type=="Ready")].status', '.status.conditions[?(@.type=="Ready")].lastTransitionTime', '.metadata.creationTimestamp',
     '.status.containerStatuses[*].restartCount', '.status.initContainerStatuses[*].restartCount',
     '.status.initContainerStatuses[*].state.waiting.reason', '.status.containerStatuses[*].state.waiting.reason',
   ]),
@@ -89,6 +89,11 @@ const sumCounts = (...cells: Array<string | undefined>): number | null => {
   const parts = cells.flatMap(csv)
   return parts.length === 0 || parts.some(x => !/^\d+$/.test(x)) ? null : parts.reduce((n, x) => n + Number(x), 0)
 }
+/** CrashLoopBackOff if any container reports it, else the first waiting reason (init containers first). */
+const waitingReason = (...cells: Array<string | undefined>): string | null => {
+  const reasons = cells.flatMap(csv)
+  return reasons.includes('CrashLoopBackOff') ? 'CrashLoopBackOff' : reasons[0] ?? null
+}
 const triState = (s: string | undefined): boolean | null => (s === 'True' ? true : s === 'False' ? false : null)
 
 const condition = (s: string | undefined): 'True' | 'False' | 'Unknown' | null => (s === 'True' || s === 'False' || s === 'Unknown' ? s : null)
@@ -104,9 +109,9 @@ export interface Snapshot {
   /** unschedulable: spec.unschedulable (cordoned); the API omits it when false, so a listed node is true or false, never null. No cordon time: a NoSchedule taint carries no timeAdded. */
   nodes: Array<{ name: string; internalIPs: string[]; ready: 'True' | 'False' | 'Unknown' | null; unschedulable: boolean }>
   /**
-   * Status fields are null when kubectl reports none. ready: the ContainersReady condition (all containers ready; null while unscheduled).
-   * restarts: sum of restartCount over init and regular containers. waiting: the first waiting reason, init containers first
-   * (e.g. CrashLoopBackOff). since: the ContainersReady lastTransitionTime, else the creationTimestamp (an unscheduled Pending pod).
+   * Status fields are null when kubectl reports none. ready: the Ready condition (all containers ready and readiness gates; False when the node is lost; null while unscheduled).
+   * restarts: sum of restartCount over init and regular containers. waiting: CrashLoopBackOff if any container reports it, else the first waiting reason (init containers first).
+   * since: creationTimestamp for a Pending pod, else the Ready condition's lastTransitionTime, else creationTimestamp.
    */
   pods: Array<{
     uid: string; namespace: string; name: string; ownerKind: string | null; ownerName: string | null; node: string | null; podIPs: string[]; hostNetwork: boolean
@@ -221,7 +226,7 @@ export async function collectSnapshot(): Promise<Snapshot> {
     nodes: nodes.map(([name, ips, ready, unschedulable]) => ({ name, internalIPs: csv(ips), ready: condition(ready), unschedulable: unschedulable === 'true' })),
     pods: pods.map(([uid, namespace, name, ownerKind, ownerName, node, ips, hostNet, phase, ready, readySince, created, restarts, initRestarts, initWaiting, waiting]) => ({
       uid, namespace, name, ownerKind: val(ownerKind), ownerName: val(ownerName), node: val(node), podIPs: csv(ips), hostNetwork: hostNet === 'true',
-      phase: val(phase), ready: triState(ready), restarts: sumCounts(restarts, initRestarts), waiting: csv(initWaiting)[0] ?? csv(waiting)[0] ?? null, since: val(readySince) ?? val(created),
+      phase: val(phase), ready: triState(ready), restarts: sumCounts(restarts, initRestarts), waiting: waitingReason(initWaiting, waiting), since: val(phase) === 'Pending' ? val(created) : val(readySince) ?? val(created),
     })),
     cluster: {
       ok: clFailed.length === 0,
