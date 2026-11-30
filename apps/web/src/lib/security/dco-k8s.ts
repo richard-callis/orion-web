@@ -9,10 +9,13 @@ import { getConfigJson, setConfigJson } from './dco-config'
 import { observe } from './dco-power'
 import type { LonghornPart } from './dco-backup'
 import type { PodStatus } from './dco-workloads'
+import type { PvcRow } from './dco-storage'
 
 export interface K8sSnapshot {
   nodes: Array<{ name: string; internalIPs: string[]; ready: string | null; unschedulable?: boolean | null }>
   pods: Array<{ uid: string; namespace: string; name: string; ownerKind: string | null; ownerName: string | null; node: string | null; podIPs: string[]; hostNetwork: boolean } & PodStatus>
+  /** Absent on a gateway older than the DCO-F1 listings; `pvcs` is null when its listing failed. */
+  cluster?: { items: { pvcs: PvcRow[] | null } }
   /** Absent on a gateway older than the Longhorn listings. */
   longhorn?: LonghornPart
 }
