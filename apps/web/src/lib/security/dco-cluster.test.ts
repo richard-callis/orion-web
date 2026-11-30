@@ -37,6 +37,13 @@ describe('service without endpoints', () => {
     await run(8, { endpointSlices: [slice()] }); await run(14, { endpointSlices: [slice()] })
     expect(events()).toHaveLength(2) // a new episode, a new event
   })
+  it('keeps a raised episode open through 0 ready / 0 not-ready, and ends it when a ready endpoint appears', async () => {
+    await run(0, { endpointSlices: [slice()] }); await run(5, { endpointSlices: [slice()] })
+    await run(6, { endpointSlices: [slice({ notReady: 0 })] })
+    expect(events()[0].title).toBe('Service has no ready endpoints')
+    await run(7, { endpointSlices: [slice({ ready: 1 })] })
+    expect(events()[0].title).toBe('Service has no ready endpoints (recovered)')
+  })
   it('a blip shorter than the minutes never raises', async () => {
     await run(0, { endpointSlices: [slice()] }); await run(3, { endpointSlices: [slice({ ready: 1 })] }); await run(6, { endpointSlices: [slice()] })
     await run(9, { endpointSlices: [slice()] })

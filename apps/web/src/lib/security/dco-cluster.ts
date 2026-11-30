@@ -9,7 +9,8 @@
  * - a Service is taken to have a selector only when its slices are managed by the EndpointSlice controller (a selector-less Service has
  *   hand-made slices, and one without the managed-by label cannot be told apart, so it is excluded);
  * - a Service with 0 ready and 0 not-ready endpoints is excluded: a workload scaled to zero looks the same as one whose selector matches no
- *   pod, and the snapshot cannot tell them apart. A Service whose pods exist but none is ready (not-ready > 0) is the case raised;
+ *   pod, and the snapshot cannot tell them apart. A Service whose pods exist but none is ready (not-ready > 0) is the case raised. A raised
+ *   episode stays open through 0/0 (its pods were evicted or replaced and are still pending): it ends when a ready endpoint appears or the Service leaves the listing;
  * - Services named `namespace/name` in `dco.f.serviceOptOut` are excluded (edited through the registry's validated writer).
  * Certificate rule. `dco.cert.expiring` reports a certificate that is not getting renewed: one whose renewalTime is still ahead and which is
  * Ready is on schedule and not reported (short-lived certificates sit inside the warn window between renewals). It is raised when the
@@ -64,8 +65,10 @@ export async function syncCluster(envId: string, snap: { cluster?: ClusterPart |
   const optOut = await getSetting<string[]>('dco.f.serviceOptOut', { cached: false })
   const bad = optOut.filter(x => !x.includes('/'))
   if (bad.length) console.warn(`[dco] dco.f.serviceOptOut entries need namespace/name: ${bad.join(', ')}`)
-  const open = prev?.open ?? {}, hits = new Map<string, Hit>(), optedOut = new Set<string>()
+  const open = prev?.open ?? {}, hits = new Map<string, Hit>(), optedOut = new Set<string>(), kept = new Set<string>()
   for (const s of slices ?? []) {
+    const id = `noEndpoints|${s.namespace}/${s.service}`
+    if (!s.headless && s.managedBy === SLICE_MANAGER && s.ready === 0 && s.notReady === 0 && open[id]?.raised && !optOut.includes(`${s.namespace}/${s.service}`)) { kept.add(id); continue }
     if (s.headless || s.managedBy !== SLICE_MANAGER || s.ready > 0 || s.notReady === 0) continue
     if (optOut.includes(`${s.namespace}/${s.service}`)) { optedOut.add(`noEndpoints|${s.namespace}/${s.service}`); continue }
     hits.set(`noEndpoints|${s.namespace}/${s.service}`, { level: 'high', minutes: noEpMin, raw: { environmentId: envId, namespace: s.namespace, service: s.service, ready: s.ready, notReady: s.notReady, minutes: noEpMin } })
@@ -92,7 +95,7 @@ export async function syncCluster(envId: string, snap: { cluster?: ClusterPart |
     e.raised = true; e.sev = sev
   }
   for (const [id, e] of Object.entries(open)) {
-    if (hits.has(id) || frozen(id)) continue
+    if (hits.has(id) || kept.has(id) || frozen(id)) continue
     delete open[id]
     await recover(envId, id, e, now, optedOut.has(id) ? ' (opted out)' : RECOVERED)
   }
