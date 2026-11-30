@@ -18,10 +18,11 @@ export function createPrismaClient(opts: { encryption?: boolean } = {}): PrismaC
     log: process.env.NODE_ENV === 'development' ? ['error'] : [],
   })
   // Encryption extension — transparent encrypt/decrypt of Environment/ExternalModel
-  // secrets. Only active when ORION_ENCRYPTION_KEY is set; otherwise plaintext
-  // values pass through. The extension only adds query hooks (no new model
-  // methods), so the extended client is API-identical to PrismaClient.
-  if (opts.encryption !== false && process.env.ORION_ENCRYPTION_KEY) {
+  // secrets. Always attached (fail closed): without ORION_ENCRYPTION_KEY a write
+  // of a secret field throws instead of silently storing plaintext. The extension
+  // only adds query hooks (no new model methods), so the extended client is
+  // API-identical to PrismaClient. Only `encryption: false` (the backfill) opts out.
+  if (opts.encryption !== false) {
     return base.$extends(encryptionExtension) as unknown as PrismaClient
   }
   return base

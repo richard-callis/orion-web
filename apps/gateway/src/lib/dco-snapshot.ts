@@ -3,8 +3,8 @@
  * inventory (docs/design/dco-visibility.md §5.1). Nothing a caller sends reaches argv.
  *
  * Each listing is paged by kubectl itself (--chunk-size, API continue tokens) and projected
- * narrowly, so the output stays near 150 B/pod: nodes and pods with -o custom-columns (fields
- * that never hold whitespace), the Longhorn kinds with tab-separated -o jsonpath (a blank cell
+ * narrowly, so the output stays at a few hundred B/pod (custom-columns pads each column to its widest cell): nodes and pods with -o custom-columns (fields
+ * that never hold whitespace; the waiting reason is a kubelet CamelCase reason, and one with whitespace fails the pods listing), the Longhorn kinds with tab-separated -o jsonpath (a blank cell
  * is a real value there, and maps print as one-line JSON). jsonpath prints a string raw, so no
  * free-text string is projected: backups carry the whole .status map and recurringJobs the whole .spec map as JSON, parsed per listing. Output is never truncated:
  * the cap is turned off and the 16 MB maxBuffer fails the call loudly instead.
@@ -40,11 +40,18 @@ const SVC_HEADLESS = 'service.kubernetes.io/headless'
 const SVC_MANAGED_BY = 'endpointslice.kubernetes.io/managed-by'
 
 export const LISTINGS = {
-  nodes: list('nodes', 'nodes', ['.metadata.name', '.status.addresses[?(@.type=="InternalIP")].address', '.status.conditions[?(@.type=="Ready")].status']),
+  nodes: list('nodes', 'nodes', ['.metadata.name', '.status.addresses[?(@.type=="InternalIP")].address', '.status.conditions[?(@.type=="Ready")].status', '.spec.unschedulable', '.spec.taints[?(@.key=="node.kubernetes.io/unschedulable")].timeAdded']),
   pods: list('pods', 'pods', [
     '.metadata.uid', '.metadata.namespace', '.metadata.name',
     '.metadata.ownerReferences[?(@.controller==true)].kind', '.metadata.ownerReferences[?(@.controller==true)].name',
-    '.spec.nodeName', '.status.podIPs[*].ip', '.spec.hostNetwork', '.metadata.deletionTimestamp',
+    '.spec.nodeName', '.status.podIPs[*].ip', '.spec.hostNetwork',
+    // DCO-F2 status: phase, the Ready condition (the node lifecycle controller sets only Ready to False on a lost node) and its transition time, creation time (`since` of a Pending pod), and
+    // per-container restart counts and waiting reasons (init containers first; CrashLoopBackOff wins when any container reports it). `[*]` skips absent values.
+    '.status.phase', '.status.conditions[?(@.type=="Ready")].status', '.status.conditions[?(@.type=="Ready")].lastTransitionTime', '.metadata.creationTimestamp',
+    '.status.containerStatuses[*].restartCount', '.status.initContainerStatuses[*].restartCount',
+    '.status.initContainerStatuses[*].state.waiting.reason', '.status.containerStatuses[*].state.waiting.reason',
+    // Set while the pod is terminating (draining); F2 must not treat that as unready.
+    '.metadata.deletionTimestamp',
   ]),
   pvcs: tabList('pvcs', 'persistentvolumeclaims', ['.metadata.namespace', '.metadata.name', '.status.phase', '.status.capacity.storage', '.spec.storageClassName', '.spec.volumeName']),
   // One "e<ready>," token per endpoint (not per address): etrue, efalse, or a bare e when ready is nil (counts as ready, per the API). A slice with `endpoints: null` gives an empty cell.
@@ -83,6 +90,18 @@ const jsonMap = (s: string | undefined): Record<string, unknown> | null => {
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null)
 const numOf = (v: unknown): number | null => num(v === undefined || v === null ? undefined : String(v))
 
+/** A sum of comma-joined counts over the containers; nothing reported (or a non-count) → null. */
+const sumCounts = (...cells: Array<string | undefined>): number | null => {
+  const parts = cells.flatMap(csv)
+  return parts.length === 0 || parts.some(x => !/^\d+$/.test(x)) ? null : parts.reduce((n, x) => n + Number(x), 0)
+}
+/** CrashLoopBackOff if any container reports it, else the first waiting reason (init containers first). */
+const waitingReason = (...cells: Array<string | undefined>): string | null => {
+  const reasons = cells.flatMap(csv)
+  return reasons.includes('CrashLoopBackOff') ? 'CrashLoopBackOff' : reasons[0] ?? null
+}
+const triState = (s: string | undefined): boolean | null => (s === 'True' ? true : s === 'False' ? false : null)
+
 const condition = (s: string | undefined): 'True' | 'False' | 'Unknown' | null => (s === 'True' || s === 'False' || s === 'Unknown' ? s : null)
 
 /** The endpoint tokens of one slice: efalse is not ready; etrue or a bare e (nil ready) is ready. */
@@ -93,8 +112,20 @@ const endpointCounts = (s: string | undefined): { ready: number; notReady: numbe
 }
 
 export interface Snapshot {
-  nodes: Array<{ name: string; internalIPs: string[]; ready: 'True' | 'False' | 'Unknown' | null }>
-  pods: Array<{ uid: string; namespace: string; name: string; ownerKind: string | null; ownerName: string | null; node: string | null; podIPs: string[]; hostNetwork: boolean; /** Set while the pod is terminating (draining); null otherwise. */ deletionTimestamp: string | null }>
+  /** unschedulable: spec.unschedulable (cordoned); the API omits it when false, so a listed node is true or false, never null.
+   * unschedulableSince: the node.kubernetes.io/unschedulable taint's timeAdded (stamped by the node lifecycle controller, so a few seconds after the cordon); null when absent. PR #50 does not read it yet. */
+  nodes: Array<{ name: string; internalIPs: string[]; ready: 'True' | 'False' | 'Unknown' | null; unschedulable: boolean; unschedulableSince: string | null }>
+  /**
+   * Status fields are null when kubectl reports none. ready: the Ready condition (all containers ready and readiness gates; False when the node is lost; null while unscheduled).
+   * restarts: sum of restartCount over init and regular containers. waiting: CrashLoopBackOff if any container reports it, else the first waiting reason (init containers first).
+   * since: creationTimestamp for a Pending pod, else the Ready condition's lastTransitionTime, else creationTimestamp.
+   */
+  pods: Array<{
+    uid: string; namespace: string; name: string; ownerKind: string | null; ownerName: string | null; node: string | null; podIPs: string[]; hostNetwork: boolean
+    phase: string | null; ready: boolean | null; restarts: number | null; waiting: string | null; since: string | null
+    /** Set while the pod is terminating (draining); null otherwise. */
+    deletionTimestamp: string | null
+  }>
   /** DCO-F1 listings. Each is null when it failed (CRD absent, Forbidden, too large); none holds a Secret. */
   cluster: {
     ok: boolean
@@ -211,9 +242,10 @@ export async function collectSnapshot(): Promise<Snapshot> {
     }
   }
   return {
-    nodes: nodes.map(([name, ips, ready]) => ({ name, internalIPs: csv(ips), ready: ready === 'True' || ready === 'False' || ready === 'Unknown' ? ready : null })),
-    pods: pods.map(([uid, namespace, name, ownerKind, ownerName, node, ips, hostNet, deleting]) => ({
-      uid, namespace, name, ownerKind: val(ownerKind), ownerName: val(ownerName), node: val(node), podIPs: csv(ips), hostNetwork: hostNet === 'true', deletionTimestamp: val(deleting),
+    nodes: nodes.map(([name, ips, ready, unschedulable, cordonedAt]) => ({ name, internalIPs: csv(ips), ready: condition(ready), unschedulable: unschedulable === 'true', unschedulableSince: val(cordonedAt) })),
+    pods: pods.map(([uid, namespace, name, ownerKind, ownerName, node, ips, hostNet, phase, ready, readySince, created, restarts, initRestarts, initWaiting, waiting, deleting]) => ({
+      uid, namespace, name, ownerKind: val(ownerKind), ownerName: val(ownerName), node: val(node), podIPs: csv(ips), hostNetwork: hostNet === 'true',
+      phase: val(phase), ready: triState(ready), restarts: sumCounts(restarts, initRestarts), waiting: waitingReason(initWaiting, waiting), since: val(phase) === 'Pending' ? val(created) : val(readySince) ?? val(created), deletionTimestamp: val(deleting),
     })),
     cluster: {
       ok: clFailed.length === 0,

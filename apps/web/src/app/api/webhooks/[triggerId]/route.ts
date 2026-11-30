@@ -137,7 +137,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ tri
   const rawBody = await req.text()
 
   // Decrypt the stored secret (handles enc:v1: prefix and plaintext passthrough for legacy)
-  const triggerSecret = decrypt(trigger.secret)
+  const triggerSecret = decrypt(trigger.secret, 'WebhookTrigger.secret')
 
   // Verify signature based on source
   let verified: boolean

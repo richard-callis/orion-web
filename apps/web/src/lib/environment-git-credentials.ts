@@ -112,7 +112,7 @@ export async function getGatewayGitCredential(
   const existing = await prisma.environmentGitCredential.findUnique({ where: { environmentId: env.id } })
   if (existing) {
     let secret: string | null
-    try { secret = decrypt(existing.secret) } catch { secret = null }
+    try { secret = decrypt(existing.secret, 'EnvironmentGitCredential.secret') } catch { secret = null }
     // Reuse only if it still decrypts, belongs to the current provider, and
     // points at the env's current repo. Otherwise replace it.
     if (secret && existing.repoUrl === expectedUrl && sameProvider(existing.provider, config)) {
@@ -162,7 +162,7 @@ export async function getGatewayGitCredential(
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
       const winner = await prisma.environmentGitCredential.findUnique({ where: { environmentId: env.id } })
       if (winner) {
-        return { kind: winner.kind as CredentialKind, username: winner.username, secret: decrypt(winner.secret), repoUrl: winner.repoUrl, orgTokenFallback: false }
+        return { kind: winner.kind as CredentialKind, username: winner.username, secret: decrypt(winner.secret, 'EnvironmentGitCredential.secret'), repoUrl: winner.repoUrl, orgTokenFallback: false }
       }
     }
     throw err
