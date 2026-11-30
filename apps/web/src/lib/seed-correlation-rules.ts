@@ -360,6 +360,15 @@ const DEFAULT_RULES = [
     window: 0,
   },
 
+  // DCO-F2: crash-looping / pending / unready workloads and cordoned nodes (discord design §1.4). minSeverity 40 is the default Medium band's lower bound.
+  {
+    name: 'dco_workload',
+    ruleType: 'pattern',
+    params: { type: 'pattern', regex: '^dco\\.(workload|node)\\.', field: 'type', window: 0, sourceFilter: ['k8s_inventory'], minSeverity: 40 },
+    severity: 60,
+    window: 0,
+  },
+
   // Argo CD: degraded/missing apps (sev 70) and failed syncs (60) open an incident; OutOfSync (50) and the rest stay events.
   {
     name: 'argocd_app',
