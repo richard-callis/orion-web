@@ -94,8 +94,10 @@ export async function syncWorkloads(envId: string, snap: Pick<K8sSnapshot, 'pods
     const w = workloadOf(p), wk = `${p.namespace}/${w.kind}/${w.name}`
     if (p.phase === undefined || p.phase === 'Succeeded' || p.phase === 'Failed') continue
     if (p.deletionTimestamp != null && !(Date.parse(p.deletionTimestamp) < t - unreadyMin * MIN)) {
+      const old = prev?.pods?.[p.uid]
+      if (old) st.pods[p.uid] = old
       if (p.phase === 'Running' && p.ready === false && st.open[`unready|${wk}`]?.raised) kept.add(`unready|${wk}`)
-      if (backingOff(p.waiting) && st.open[`crashloop|${wk}`]?.raised) kept.add(`crashloop|${wk}`)
+      if ((backingOff(p.waiting) || old?.bumps.some(([at]) => t - at < windowMin * MIN)) && st.open[`crashloop|${wk}`]?.raised) kept.add(`crashloop|${wk}`)
       continue
     }
     const raw = { workload: `${w.kind}/${w.name}` }
