@@ -9,12 +9,15 @@ import { getConfigJson, setConfigJson } from './dco-config'
 import { observe } from './dco-power'
 import type { LonghornPart } from './dco-backup'
 import type { PodStatus } from './dco-workloads'
+import type { ClusterPart } from './dco-cluster'
 
 export interface K8sSnapshot {
   nodes: Array<{ name: string; internalIPs: string[]; ready: string | null; unschedulable?: boolean | null }>
   pods: Array<{ uid: string; namespace: string; name: string; ownerKind: string | null; ownerName: string | null; node: string | null; podIPs: string[]; hostNetwork: boolean } & PodStatus>
   /** Absent on a gateway older than the Longhorn listings. */
   longhorn?: LonghornPart
+  /** DCO-F1 listings; absent on an older gateway. Each is null when it failed (e.g. cert-manager absent). */
+  cluster?: ClusterPart
 }
 
 /** A node first seen as a UniFi client only joins on an IP binding the UniFi sync refreshed this recently. */

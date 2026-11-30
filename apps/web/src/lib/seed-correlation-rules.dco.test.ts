@@ -118,6 +118,15 @@ describe('DCO-F2 correlation rule', () => {
   })
 })
 
+describe('DCO-F4 correlation rule', () => {
+  it('dco_service_cert matches service and certificate events of any severity from k8s_inventory only', async () => {
+    h.events = [ev({ type: 'dco.cert.expiring', source: 'unifi', severity: 40 }), ev({ type: 'dco.workload.pending', source: 'k8s_inventory', severity: 40 })]
+    expect((await run(['dco_service_cert'])).drafts).toEqual([])
+    h.events.push(ev({ type: 'dco.service.no_endpoints', source: 'k8s_inventory', severity: 60, rawEvent: {} }), ev({ type: 'dco.cert.not_ready', source: 'k8s_inventory', severity: 40, rawEvent: {} }))
+    expect((await run(['dco_service_cert'])).drafts.map(d => d.ruleName)).toEqual(['dco_service_cert'])
+  })
+})
+
 describe('DCO integration correlation rule', () => {
   it('matches integration outages from the check sources by type, and nothing else', async () => {
     h.events = [ev({ type: 'dco.integration.down', source: 'unifi' }), ev({ type: 'dco.host.down', source: 'gateway_inbound' }), ev({ type: 'dco.integration.down', source: 'vault_reach', severity: 30 })]

@@ -369,6 +369,15 @@ const DEFAULT_RULES = [
     window: 0,
   },
 
+  // DCO-F4: services without ready endpoints and certificates expiring or not ready (discord design §1.4); severities follow alerting.severityBands at raise time.
+  {
+    name: 'dco_service_cert',
+    ruleType: 'pattern',
+    params: { type: 'pattern', regex: '^dco\\.(service|cert)\\.', field: 'type', window: 0, sourceFilter: ['k8s_inventory'], minSeverity: 0 },
+    severity: 60,
+    window: 0,
+  },
+
   // Argo CD: degraded/missing apps (sev 70) and failed syncs (60) open an incident; OutOfSync (50) and the rest stay events.
   {
     name: 'argocd_app',

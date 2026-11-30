@@ -1,0 +1,138 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { fakeDb } from './dco-fake-db.testutil'
+
+const h = vi.hoisted(() => ({ db: null as any }))
+vi.mock('@/lib/db', () => ({ get prisma() { return h.db.prisma } }))
+vi.mock('@/lib/rate-limit-redis', () => ({ getRedisClient: async () => null }))
+vi.mock('@/lib/audit', () => ({ logAudit: vi.fn(async () => undefined) }))
+
+import { setConfigJson } from './dco-config'
+import { syncCluster } from './dco-cluster'
+
+const T0 = new Date('2026-11-30T00:00:00Z').getTime(), MIN = 60_000, DAY = 86_400_000, ENV = 'env-1'
+const at = (min: number) => new Date(T0 + min * MIN)
+const slice = (o: Partial<{ service: string; ready: number; notReady: number; headless: boolean; managedBy: string | null }> = {}) =>
+  ({ namespace: 'apps', service: 'web', ready: 0, notReady: 2, headless: false, managedBy: 'endpointslice-controller.k8s.io', ...o })
+const cert = (days: number | null, o: Partial<{ name: string; ready: 'True' | 'False' | 'Unknown' | null }> = {}) =>
+  ({ namespace: 'apps', name: 'site', ready: 'True' as const, notAfter: days === null ? null : new Date(T0 + days * DAY).toISOString(), renewalTime: null, ...o })
+type Items = { endpointSlices?: ReturnType<typeof slice>[] | null; certificates?: ReturnType<typeof cert>[] | null }
+const run = (min: number, items: Items) => syncCluster(ENV, { cluster: { items } }, at(min))
+const events = () => h.db.t.securityEvent as any[]
+
+beforeEach(() => { h.db = fakeDb() })
+
+describe('service without endpoints', () => {
+  it('raises after the minutes, once per episode, then retitles on recovery', async () => {
+    await run(0, { endpointSlices: [slice()] })
+    await run(4, { endpointSlices: [slice()] })
+    expect(events()).toHaveLength(0)
+    await run(5, { endpointSlices: [slice()] })
+    await run(6, { endpointSlices: [slice()] })
+    expect(events()).toHaveLength(1)
+    expect(events()[0]).toMatchObject({ type: 'dco.service.no_endpoints', source: 'k8s_inventory', severity: 60, title: 'Service has no ready endpoints', environmentId: ENV })
+    expect(events()[0].rawEvent).toMatchObject({ namespace: 'apps', service: 'web', ready: 0, notReady: 2 })
+    await run(7, { endpointSlices: [slice({ ready: 1, notReady: 1 })] })
+    expect(events()).toHaveLength(1)
+    expect(events()[0].title).toBe('Service has no ready endpoints (recovered)')
+    await run(8, { endpointSlices: [slice()] }); await run(14, { endpointSlices: [slice()] })
+    expect(events()).toHaveLength(2) // a new episode, a new event
+  })
+  it('a blip shorter than the minutes never raises', async () => {
+    await run(0, { endpointSlices: [slice()] }); await run(3, { endpointSlices: [slice({ ready: 1 })] }); await run(6, { endpointSlices: [slice()] })
+    await run(9, { endpointSlices: [slice()] })
+    expect(events()).toHaveLength(0)
+  })
+  it.each([
+    ['headless', { headless: true }],
+    ['selector-less (slices not managed by the controller)', { managedBy: null }],
+    ['scaled to zero or no pods (0 ready, 0 not ready)', { notReady: 0 }],
+    ['with a ready endpoint', { ready: 1 }],
+  ])('excludes a %s service', async (_n, o) => {
+    await run(0, { endpointSlices: [slice(o)] }); await run(10, { endpointSlices: [slice(o)] })
+    expect(events()).toHaveLength(0)
+  })
+  it('honours the opt-out list at run time', async () => {
+    await setConfigJson('dco.f.serviceOptOut', ['apps/web'])
+    await run(0, { endpointSlices: [slice(), slice({ service: 'api' })] }); await run(10, { endpointSlices: [slice(), slice({ service: 'api' })] })
+    expect(events().map(e => e.rawEvent.service)).toEqual(['api'])
+  })
+  it('takes the minutes from the settings at run time', async () => {
+    await run(0, { endpointSlices: [slice()] }); await run(2, { endpointSlices: [slice()] })
+    expect(events()).toHaveLength(0)
+    await setConfigJson('dco.f.noEndpoints.minutes', 2)
+    await run(3, { endpointSlices: [slice()] })
+    expect(events()).toHaveLength(1)
+  })
+})
+
+describe('certificate expiry', () => {
+  it.each([[22, null], [21, 40], [8, 40], [7, 60], [3, 60], [2, 80], [-1, 80]])('%s days left → severity %s', async (days, sev) => {
+    await run(0, { certificates: [cert(days)] })
+    if (sev === null) return expect(events()).toHaveLength(0)
+    expect(events()).toHaveLength(1)
+    expect(events()[0]).toMatchObject({ type: 'dco.cert.expiring', severity: sev, title: 'Certificate is expiring' })
+    expect(events()[0].rawEvent).toMatchObject({ namespace: 'apps', certificate: 'site' })
+  })
+  it('escalates within one episode on the same event, and recovers on renewal', async () => {
+    await run(0, { certificates: [cert(10)] })
+    await run(60, { certificates: [cert(10)] })
+    expect(events()).toHaveLength(1)
+    expect(events()[0].severity).toBe(40)
+    const c = cert(10)
+    await syncCluster(ENV, { cluster: { items: { certificates: [c] } } }, new Date(T0 + 4 * DAY)) // 6 days left
+    await syncCluster(ENV, { cluster: { items: { certificates: [c] } } }, new Date(T0 + 4 * DAY + MIN))
+    expect(events()).toHaveLength(1)
+    expect(events()[0].severity).toBe(60)
+    await run(5 * 1440, { certificates: [{ ...cert(90), notAfter: new Date(T0 + 95 * DAY).toISOString() }] })
+    expect(events()[0].title).toBe('Certificate is expiring (recovered)')
+    expect(events()).toHaveLength(1)
+  })
+  it('takes the levels from the settings at run time', async () => {
+    await run(0, { certificates: [cert(5)] })
+    expect(events()[0].severity).toBe(60)
+    await setConfigJson('dco.f.cert.criticalDays', 6)
+    await run(1, { certificates: [cert(5)] })
+    expect(events()[0].severity).toBe(80)
+    expect(events()).toHaveLength(1)
+  })
+  it('ignores a certificate without a readable notAfter', async () => {
+    await run(0, { certificates: [cert(null), { ...cert(1), notAfter: 'soon' }] })
+    expect(events()).toHaveLength(0)
+  })
+})
+
+describe('certificate not ready', () => {
+  it('raises only for Ready=False after the grace, and recovers', async () => {
+    const bad = cert(60, { ready: 'False' })
+    await run(0, { certificates: [bad, cert(60, { name: 'u', ready: 'Unknown' }), cert(60, { name: 'n', ready: null })] })
+    await run(29, { certificates: [bad] })
+    expect(events()).toHaveLength(0)
+    await run(30, { certificates: [bad] })
+    expect(events()).toHaveLength(1)
+    expect(events()[0]).toMatchObject({ type: 'dco.cert.not_ready', severity: 40, title: 'Certificate is not ready' })
+    await run(31, { certificates: [cert(60)] })
+    expect(events()[0].title).toBe('Certificate is not ready (recovered)')
+  })
+  it('takes the grace from the settings at run time', async () => {
+    await setConfigJson('dco.f.cert.notReadyMinutes', 5)
+    await run(0, { certificates: [cert(60, { ready: 'False' })] }); await run(5, { certificates: [cert(60, { ready: 'False' })] })
+    expect(events()).toHaveLength(1)
+  })
+})
+
+describe('listings that are absent', () => {
+  it('raises nothing without cert-manager, an older gateway or no cluster part', async () => {
+    await run(0, { certificates: null, endpointSlices: null }); await run(60, { certificates: null })
+    await syncCluster(ENV, {}, at(90)); await syncCluster(ENV, { cluster: {} }, at(120))
+    expect(events()).toHaveLength(0)
+  })
+  it('a listing that fails keeps its open episodes, and the other listing still works', async () => {
+    await run(0, { certificates: [cert(1)] })
+    await run(1, { certificates: null, endpointSlices: [slice()] })
+    expect(events()[0].title).toBe('Certificate is expiring')
+    await run(7, { certificates: null, endpointSlices: [slice()] })
+    expect(events().map(e => e.type)).toEqual(['dco.cert.expiring', 'dco.service.no_endpoints'])
+    await run(8, { certificates: [], endpointSlices: [slice()] }) // an empty listing is a real "none": the episode ends
+    expect(events()[0].title).toBe('Certificate is expiring (recovered)')
+  })
+})
