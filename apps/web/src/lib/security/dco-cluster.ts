@@ -10,7 +10,7 @@
  *   hand-made slices, and one without the managed-by label cannot be told apart, so it is excluded);
  * - a Service with 0 ready and 0 not-ready endpoints is excluded: a workload scaled to zero looks the same as one whose selector matches no
  *   pod, and the snapshot cannot tell them apart. A Service whose pods exist but none is ready (not-ready > 0) is the case raised. A raised
- *   episode stays open through 0/0 (its pods were evicted or replaced and are still pending; the snapshot cannot tell that from a scale to zero, so a Service scaled to zero while raised also stays open until a ready endpoint appears, it leaves the listing or it is opted out): it ends when a ready endpoint appears or the Service leaves the listing;
+ *   episode stays open through 0/0 (its pods were evicted or replaced and are still pending; the snapshot cannot tell that from a scale to zero, so a Service scaled to zero while raised also stays open until a ready endpoint appears, it leaves the listing or it is opted out): it ends when a ready endpoint appears, the Service leaves the listing or it is opted out;
  * - Services named `namespace/name` in `dco.f.serviceOptOut` are excluded (edited through the registry's validated writer).
  * Certificate rule. `dco.cert.expiring` reports a certificate that is not getting renewed: one whose renewalTime is still ahead and which is
  * Ready is on schedule and not reported (short-lived certificates sit inside the warn window between renewals). It is raised when the
