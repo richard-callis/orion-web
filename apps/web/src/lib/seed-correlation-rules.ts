@@ -360,11 +360,11 @@ const DEFAULT_RULES = [
     window: 0,
   },
 
-  // DCO-F2: crash-looping / pending / unready workloads and cordoned nodes (discord design §1.4). minSeverity 40 is the default Medium band's lower bound.
+  // DCO-F2: crash-looping / pending / unready workloads and cordoned nodes (discord design §1.4). severities follow alerting.severityBands at raise time, so the rule does not filter on them.
   {
     name: 'dco_workload',
     ruleType: 'pattern',
-    params: { type: 'pattern', regex: '^dco\\.(workload|node)\\.', field: 'type', window: 0, sourceFilter: ['k8s_inventory'], minSeverity: 40 },
+    params: { type: 'pattern', regex: '^dco\\.(workload|node)\\.', field: 'type', window: 0, sourceFilter: ['k8s_inventory'], minSeverity: 0 },
     severity: 60,
     window: 0,
   },

@@ -110,10 +110,10 @@ describe('DCO power/host correlation rules', () => {
 })
 
 describe('DCO-F2 correlation rule', () => {
-  it('dco_workload matches workload and node events (sev >= 40) from k8s_inventory only', async () => {
-    h.events = [ev({ type: 'dco.workload.pending', source: 'unifi', severity: 40 }), ev({ type: 'dco.node.cordoned', source: 'k8s_inventory', severity: 30 }), ev({ type: 'dco.asset.new', source: 'k8s_inventory', severity: 50 })]
+  it('dco_workload matches workload and node events of any severity from k8s_inventory only', async () => {
+    h.events = [ev({ type: 'dco.workload.pending', source: 'unifi', severity: 40 }), ev({ type: 'dco.asset.new', source: 'k8s_inventory', severity: 50 })]
     expect((await run(['dco_workload'])).drafts).toEqual([])
-    h.events.push(ev({ type: 'dco.workload.crashloop', source: 'k8s_inventory', severity: 60, rawEvent: {} }), ev({ type: 'dco.node.cordoned', source: 'k8s_inventory', severity: 40, rawEvent: {} }))
+    h.events.push(ev({ type: 'dco.workload.crashloop', source: 'k8s_inventory', severity: 60, rawEvent: {} }), ev({ type: 'dco.node.cordoned', source: 'k8s_inventory', severity: 30, rawEvent: {} }))
     expect((await run(['dco_workload'])).drafts.map(d => d.ruleName)).toEqual(['dco_workload'])
   })
 })
