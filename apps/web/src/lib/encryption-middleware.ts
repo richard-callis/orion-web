@@ -142,7 +142,7 @@ function containsSecretField(v: unknown): boolean {
 
 const ENV_RELATION_KEYS = new Set(['environment', 'environments', 'coreDnsEnvironment', 'environmentsCreated'])
 
-/** True if a write on another model carries Environment secret fields in a nested `environment(s)` payload. */
+/** True if a write payload (data/create/update) on another model carries Environment secret fields under an Environment relation key (ENV_RELATION_KEYS). */
 function hasNestedEnvSecretWrite(v: unknown): boolean {
   if (Array.isArray(v)) return v.some(hasNestedEnvSecretWrite)
   if (!isRecord(v)) return false
