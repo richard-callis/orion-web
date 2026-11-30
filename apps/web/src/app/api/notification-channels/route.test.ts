@@ -7,11 +7,18 @@ const h = vi.hoisted(() => ({
   del: vi.fn(),
   destroy: vi.fn(),
   post: vi.fn(),
-  admin: vi.fn(async () => ({ id: 'admin-1' })),
+  admin: vi.fn(async (): Promise<{ id: string; role?: string }> => ({ id: 'admin-1' })),
+  dcDelete: vi.fn(async () => ({})), settingDelete: vi.fn(async () => ({})), settingFind: vi.fn(async (): Promise<{ value: unknown } | null> => null),
+  settingUpsert: vi.fn(async () => ({})), audit: vi.fn(async () => {}),
 }))
 vi.mock('node:dns/promises', () => ({ lookup: vi.fn(async () => ({})) }))
 vi.mock('@/lib/auth', () => ({ requireAdmin: h.admin }))
-vi.mock('@/lib/db', () => ({ prisma: { notificationChannel: h.model } }))
+vi.mock('@/lib/db', () => ({ prisma: {
+  notificationChannel: h.model,
+  discordChannel: { deleteMany: h.dcDelete },
+  systemSetting: { deleteMany: h.settingDelete, findUnique: h.settingFind, upsert: h.settingUpsert },
+} }))
+vi.mock('@/lib/audit', () => ({ logAudit: h.audit }))
 vi.mock('@/lib/ssrf-guard', () => ({ isPrivateUrl: vi.fn(async (u: string) => u.includes('10.0.0.5')) }))
 vi.mock('@/lib/vault', () => ({ updateVaultSecret: h.store, deleteVaultSecretMetadata: h.del, destroyOldVaultVersions: h.destroy, readVaultSecret: vi.fn(async () => ({ webhook_url: 'https://discord.com/api/webhooks/1/vaultval' })) }))
 vi.mock('@/lib/security/discord-alert', async orig => ({ ...(await orig<typeof import('@/lib/security/discord-alert')>()), postDiscordWebhook: h.post }))
@@ -19,6 +26,7 @@ vi.mock('@/lib/security/discord-alert', async orig => ({ ...(await orig<typeof i
 import { GET, POST } from './route'
 import { DELETE, PUT } from './[id]/route'
 import { POST as TEST } from './[id]/test/route'
+import { GET as ATTEST_GET, POST as ATTEST } from './[id]/attest-private/route'
 
 const URL_OK = 'https://discord.com/api/webhooks/123/secrettoken'
 const req = (body: unknown, method = 'POST') => new NextRequest('http://x', { method, body: JSON.stringify(body) })
@@ -95,6 +103,7 @@ describe('notification channel routes', () => {
 
   it('test-send posts an embed built from the Vault URL', async () => {
     h.model.findUnique.mockResolvedValue({ id: 'ch2', type: 'discord', name: 'ops', webhookUrl: '****oken' })
+    h.settingFind.mockResolvedValueOnce({ value: { webhookId: '1' } })
     const res = await TEST(req({}), { params: Promise.resolve({ id: 'ch2' }) })
     expect(await res.json()).toEqual({ ok: true })
     expect(h.post).toHaveBeenCalledWith('https://discord.com/api/webhooks/1/vaultval', expect.objectContaining({ allowed_mentions: { parse: [] } }))
@@ -123,10 +132,44 @@ describe('notification channel routes', () => {
     expect(embed.fields.map(f => f.name)).not.toContain('Severity')
   })
 
-  it('DELETE removes the Vault secret (all versions) and 404s for an unknown id', async () => {
+  it('test-send warns when the Discord channel is not attested private', async () => {
+    h.model.findUnique.mockResolvedValue({ id: 'ch7', type: 'discord', name: 'ops', webhookUrl: URL_OK })
+    expect(await (await TEST(req({}), { params: Promise.resolve({ id: 'ch7' }) })).json()).toEqual({ ok: true, warning: expect.stringContaining('not attested private') })
+    h.settingFind.mockResolvedValueOnce({ value: { webhookId: '123' } })
+    expect(await (await TEST(req({}), { params: Promise.resolve({ id: 'ch7' }) })).json()).toEqual({ ok: true })
+  })
+
+  it('attest-private records an audited attestation for an admin and never echoes the URL', async () => {
+    h.admin.mockResolvedValue({ id: 'admin-1', role: 'admin' })
+    h.model.findUnique.mockResolvedValue({ id: 'ch1', type: 'discord', name: 'ops', webhookUrl: '****oken' })
+    const res = await ATTEST(req({}), ctx)
+    expect(res.status).toBe(200)
+    const text = JSON.stringify(await res.json())
+    expect(text).toBe('{"ok":true}')
+    expect(h.settingUpsert).toHaveBeenCalledWith(expect.objectContaining({ where: { key: 'discord.privateAttestation.ch1' } }))
+    expect(h.audit).toHaveBeenCalledWith(expect.objectContaining({ action: 'discord.channel.attest_private', userId: 'admin-1' }))
+    h.model.findUnique.mockResolvedValue({ id: 'ch9', type: 'discord', name: 'ops', webhookUrl: '****oken' }) // fresh id: no cached URL
+    h.settingFind.mockResolvedValueOnce({ value: { webhookId: '1' } })
+    expect(await (await ATTEST_GET(req({}), { params: Promise.resolve({ id: 'ch9' }) })).json()).toEqual({ attested: true })
+  })
+
+  it('attest-private refuses a non-admin (403), an unknown channel (404) and a non-Discord channel (400)', async () => {
+    h.admin.mockRejectedValue(new Error('Unauthorized'))
+    expect((await ATTEST(req({}), ctx)).status).toBe(403)
+    h.admin.mockResolvedValue({ id: 'admin-1', role: 'admin' })
+    h.model.findUnique.mockResolvedValue(null)
+    expect((await ATTEST(req({}), ctx)).status).toBe(404)
+    h.model.findUnique.mockResolvedValue({ id: 'ch1', type: 'slack', webhookUrl: '****oken' })
+    expect((await ATTEST(req({}), ctx)).status).toBe(400)
+    expect(h.settingUpsert).not.toHaveBeenCalled()
+  })
+
+  it('DELETE removes the Vault secret (all versions), the path-B placeholder and the attestation, and 404s for an unknown id', async () => {
     h.model.findUnique.mockResolvedValue({ id: 'ch1', webhookUrl: '****oken' })
     expect((await DELETE(req({}, 'DELETE'), ctx)).status).toBe(204)
     expect(h.del).toHaveBeenCalledWith('orion/notification-channels/ch1')
+    expect(h.dcDelete).toHaveBeenCalledWith({ where: { purposeKey: 'path-b:ch1' } })
+    expect(h.settingDelete).toHaveBeenCalledWith({ where: { key: 'discord.privateAttestation.ch1' } })
     h.model.findUnique.mockResolvedValue(null)
     h.model.delete.mockClear()
     expect((await DELETE(req({}, 'DELETE'), ctx)).status).toBe(404)

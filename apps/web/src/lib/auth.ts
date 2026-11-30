@@ -75,6 +75,7 @@ export async function recordFailedLogin(userId: string): Promise<void> {
       body: `Account ${userId} locked after 5 failed login attempts. Locked until ${lockedUntil.toISOString()}.`,
       priority: 4,
       tags: ['warning', 'lock'],
+      dedupKey: `lockout:${userId}:${lockedUntil.toISOString()}`,
     }, { urgent: true })
   }
 }

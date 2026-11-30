@@ -346,6 +346,7 @@ async function correlateEnvironment(
         priority: incident.severity >= 90 ? 5 : incident.severity >= 70 ? 4 : 3,
         source: 'correlator',
         link: `/security/incidents/${incident.id}`,
+        dedupKey: `incident:${incident.id}`,
       }).catch(() => {})
 
       // Notify Warden in the security room. The typed `incidentId` link
