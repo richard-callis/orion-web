@@ -8,9 +8,17 @@ const h = vi.hoisted(() => ({
 vi.mock('@/lib/db', () => ({
   prisma: {
     notificationChannel: { findMany: vi.fn(async () => h.channels) },
+    systemSetting: { findUnique: vi.fn(async () => null) },
   },
 }))
-vi.mock('@/lib/settings-registry', () => ({ getSetting: async () => (h.quiet ? { enabled: true, start: '00:00', end: '23:59' } : { enabled: false, start: '23:00', end: '07:00' }) }))
+vi.mock('./discord-attestation', () => ({ isAttestedPrivate: async () => true }))
+vi.mock('@/lib/settings-registry', async () => {
+  const seed = (await import('../../../prisma/seed/discord-settings.json')).default.settings as { key: string; default: unknown }[]
+  return {
+    BANDS: ['Critical', 'High', 'Medium', 'Low', 'Info'],
+    getSetting: async (key: string) => key === 'socQuietHours' && h.quiet ? { enabled: true, start: '00:00', end: '23:59' } : seed.find(d => d.key === key)!.default,
+  }
+})
 const secrets = vi.hoisted(() => ({
   url: 'https://discord.com/api/webhooks/1/x',
   validate: (u: string) => (/^https:\/\/discord\.com\/api\/webhooks\//.test(u) ? null : 'bad'),
@@ -36,7 +44,7 @@ describe('Discord security alerts', () => {
     await sendNotification({ title: 'Alert', body: 'b', priority: 4, link: '/security/incidents/i1' })
     expect(h.post).toHaveBeenCalledTimes(1)
     const payload = h.post.mock.calls[0][1] as { allowed_mentions: unknown; embeds: { url: string; color: number }[] }
-    expect(payload.allowed_mentions).toEqual({ parse: [] })
+    expect(payload.allowed_mentions).toEqual({ parse: [] }) // no admins role id configured: posts without a mention
     expect(payload.embeds[0].url).toBe('https://orion.example.com/security/incidents/i1')
   })
 
@@ -46,11 +54,11 @@ describe('Discord security alerts', () => {
     expect(h.post).toHaveBeenCalledTimes(1)
   })
 
-  it('suppresses during quiet hours below severity 90 and bypasses at >= 90', async () => {
+  it('suppresses during quiet hours below the bypass band (High) and bypasses at High', async () => {
     h.quiet = true
-    await sendNotification({ title: 'x', body: 'y', priority: 3, severity: 89 })
+    await sendNotification({ title: 'x', body: 'y', priority: 3, severity: 59 })
     expect(h.post).not.toHaveBeenCalled()
-    await sendNotification({ title: 'x', body: 'y', priority: 3, severity: 90 })
+    await sendNotification({ title: 'x', body: 'y', priority: 3, severity: 60 })
     expect(h.post).toHaveBeenCalledTimes(1)
   })
 

@@ -8,6 +8,7 @@ export interface DiscordAlert {
   title: string
   body: string
   severity: number // 0-100
+  band?: string // configured band name (alerting.severityBands); colours and labels the embed
   source: string
   link?: string // absolute URL to the alert in Orion
   test?: boolean // a test post: green, no severity field
@@ -20,7 +21,10 @@ export function severityColor(sev: number): number {
   return 0x5865f2 // low / info
 }
 
-function severityLabel(sev: number): string {
+const BAND_COLOR: Record<string, number> = { Critical: 0xed4245, High: 0xe67e22, Medium: 0xfee75c, Low: 0x5865f2, Info: 0x5865f2 }
+
+function severityLabel(sev: number, band?: string): string {
+  if (band && band in BAND_COLOR) return band
   return sev >= 90 ? 'Critical' : sev >= 70 ? 'High' : sev >= 40 ? 'Medium' : 'Low'
 }
 
@@ -30,21 +34,24 @@ function truncate(s: string, max: number): string {
 
 /**
  * Embed payload within Discord limits (title 256, description 4096; with the capped fields the embed
- * stays under the 6000 total); mentions disabled.
+ * stays under the 6000 total). Mentions are disabled, except exactly one role id (§4.6): the caller's, never derived
+ * from alert text, and only if it is a bare snowflake.
  */
-export function buildAlertPayload(a: DiscordAlert, now: Date = new Date()): object {
+export function buildAlertPayload(a: DiscordAlert, now: Date = new Date(), pingRoleId?: string): object {
   const title = truncate(a.title, TITLE_MAX)
   const fields = [
-    ...(a.test ? [] : [{ name: 'Severity', value: `${severityLabel(a.severity)} (${Math.round(a.severity)}/100)`, inline: true }]),
+    ...(a.test ? [] : [{ name: 'Severity', value: `${severityLabel(a.severity, a.band)} (${Math.round(a.severity)}/100)`, inline: true }]),
     { name: 'Source', value: truncate(a.source, 200) || 'orion', inline: true },
   ]
   const description = truncate(a.body, DESC_MAX)
+  const ping = pingRoleId && /^\d{17,20}$/.test(pingRoleId) ? pingRoleId : null
   return {
-    allowed_mentions: { parse: [] },
+    ...(ping && { content: `<@&${ping}>` }),
+    allowed_mentions: { parse: [], ...(ping && { roles: [ping] }) },
     embeds: [{
       title,
       description,
-      color: a.test ? 0x57f287 : severityColor(a.severity),
+      color: a.test ? 0x57f287 : (a.band && BAND_COLOR[a.band]) || severityColor(a.severity),
       fields,
       timestamp: now.toISOString(),
       ...(a.link && /^https?:\/\//i.test(a.link) ? { url: a.link } : {}),
@@ -72,7 +79,8 @@ export async function postDiscordWebhook(url: string, payload: object): Promise<
       }
       return { ok: false, error: `Discord returned ${res.status}` }
     } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : String(e) }
+      const msg = e instanceof Error ? e.message : String(e)
+      return { ok: false, error: msg.split(url).join('[webhook]').replace(/webhooks\/\d+\/[\w-]+/g, 'webhooks/[redacted]') }
     }
   }
   return { ok: false, error: 'Discord rate limited the request' }
