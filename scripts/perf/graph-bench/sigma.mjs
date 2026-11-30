@@ -15,7 +15,6 @@ if (!document.createElement('canvas').getContext('webgl')) { m.error = 'no WebGL
 const t0 = performance.now()
 const raw = await (await fetch('/fixture.json')).json()
 m.fetchMs = performance.now() - t0
-m.linkCount = raw.links.length
 
 const graph = new Graph({ multi: false, type: 'undirected' })
 raw.nodes.forEach((n, i) => graph.addNode(n.id, { label: n.title, size: 4, color: COLORS[n.type] || COLORS.note, x: Math.cos(i) * 100 * Math.sqrt(i + 1), y: Math.sin(i) * 100 * Math.sqrt(i + 1) }))
@@ -23,6 +22,7 @@ for (const l of raw.links) {
   if (l.source === l.target || graph.hasEdge(l.source, l.target)) continue
   graph.addEdge(l.source, l.target, { size: l.type === 'semantic' ? 1.2 : 1.5, color: l.type === 'semantic' ? '#00A7E1' : '#475569' })
 }
+m.linkCount = graph.size
 
 const renderer = new Sigma(graph, document.getElementById('g'), { labelRenderedSizeThreshold: 6 })
 renderer.on('beforeRender', () => { m.preAt = performance.now() })
@@ -32,13 +32,15 @@ const layout = new FA2Layout(graph, { settings: { ...forceAtlas2.inferSettings(g
 layout.start()
 const snapshot = () => graph.mapNodes((_, a) => [a.x, a.y])
 let prev = snapshot()
+let moved = false
 const timer = setInterval(() => {
   const cur = snapshot()
   let minX = Infinity, maxX = -Infinity, d = 0
   cur.forEach(([x, y], i) => { minX = Math.min(minX, x); maxX = Math.max(maxX, x); d += Math.hypot(x - prev[i][0], y - prev[i][1]) })
+  if (d > 0) moved = true
   prev = cur
   m.settleCapped = performance.now() > 15000
-  if (d / cur.length < 0.0005 * (maxX - minX) || m.settleCapped) { clearInterval(timer); layout.stop(); m.settledAt ??= performance.now() }
+  if ((moved && d / cur.length < 0.0005 * (maxX - minX)) || m.settleCapped) { clearInterval(timer); layout.stop(); m.settledAt ??= performance.now() }
 }, 250)
 
 const loop = (t) => { m.frames.push(t); requestAnimationFrame(loop) }

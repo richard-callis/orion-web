@@ -17,8 +17,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE ?? 'playwright')
 const runs = Number(process.argv[2] ?? 5)
 const variants = (process.argv[3] ?? 'current,batch,labels,quick,warm,quickwarm,nopick,sigma').split(',')
-const sorted = (xs) => [...xs].sort((a, b) => a - b)
-const median = (xs) => sorted(xs)[xs.length >> 1]
+const median = (xs) => [...xs].sort((a, b) => a - b)[xs.length >> 1]
 const TICKS = 100 // same as cooldownTicks(100) on the client, so warm variants start from the layout the others end with
 
 // Server-side layout precompute (variant "warm" = what a cached-on-note-change layout would serve).
@@ -37,7 +36,7 @@ let browser, server, gl = null
 try {
   await build({ entryPoints: [join(here, 'page.mjs')], bundle: true, format: 'esm', outfile: join(dir, 'page.js'), minify: true, logLevel: 'error' })
   if (variants.includes('sigma')) {
-    execFileSync('npm', ['install', '--prefix', dir, '--no-audit', '--no-fund', '--loglevel=error', 'sigma@4.0.6', 'graphology@0.26.0', 'graphology-layout-forceatlas2@0.10.1'], { stdio: ['ignore', 2, 2] })
+    execFileSync('npm', ['install', '--prefix', dir, '--no-audit', '--no-fund', '--loglevel=error', '--ignore-scripts', 'sigma@4.0.6', 'graphology@0.26.0', 'graphology-layout-forceatlas2@0.10.1'], { stdio: ['ignore', 2, 2] })
     await build({ entryPoints: [join(here, 'sigma.mjs')], bundle: true, format: 'esm', outfile: join(dir, 'sigma.js'), minify: false, nodePaths: [join(dir, 'node_modules')], logLevel: 'error' })
   }
   server = createServer((req, res) => {
@@ -51,6 +50,14 @@ try {
   const base = `http://localhost:${server.address().port}`
 
   browser = await chromium.launch({ args: ['--enable-precise-memory-info', '--enable-unsafe-swiftshader', ...(process.env.BENCH_CHROMIUM_ARGS?.split(' ').filter(Boolean) ?? [])] })
+  { // one discarded warm-up load so browser/JIT cold start does not land in the first variant's runs
+    const wctx = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+    try {
+      const wp = await wctx.newPage()
+      await wp.goto(`${base}/?renderer=current`)
+      await wp.waitForFunction(() => window.__m?.settledAt, null, { timeout: 60000 })
+    } finally { await wctx.close() }
+  }
   for (const variant of variants) {
     for (let i = 0; i < runs; i++) {
       let ctx

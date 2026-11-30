@@ -1,7 +1,7 @@
 // Standalone harness page (bundled by run.mjs). ?renderer=current|batch|labels|quick|warm|quickwarm|nopick (sigma.mjs handles ?renderer=sigma)
 // "current" mirrors GraphView.tsx's force-graph config and paint callbacks, minus React state and the hover/click/highlight path
 //   (onNodeHover/onNodeClick, highlighted linkColor/linkWidth/paintNode); that cost is not measured. Node drag is off so panning never reheats the layout.
-// "batch" = control: links hidden from force-graph and redrawn as two canvas paths at the same width (also removes links from the hit-test canvas).
+// "batch" = control: links hidden from force-graph and redrawn as two canvas paths at the same width.
 // "labels" = current with labels only above zoom 1.5 (nothing else changed).
 // "nopick" = current with pointer hit-testing off (diagnostic only).
 import ForceGraph from 'force-graph'
@@ -62,7 +62,6 @@ const g = new ForceGraph(el)
   .linkVisibility(variant !== 'batch')
   .onRenderFramePre((ctx, globalScale) => {
     m.preAt = performance.now()
-    m.scale = globalScale
     if (variant === 'batch') {
       for (const [type, color, width] of [['wikilink', '#475569', 1.5], ['semantic', '#00A7E1', 1.2]]) {
         ctx.beginPath()
