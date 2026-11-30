@@ -67,7 +67,7 @@ export async function syncStorage(envId: string, snap: Pick<K8sSnapshot, 'cluste
     }
     const v = judged.full && p.volume ? lh.get(p.volume) : undefined // not Longhorn-backed: no usage, so never claimed full
     if (!v?.size || v.actualSize == null) continue
-    // An open episode is held until usage is 2 points below warnPct, so usage hovering around it does not close and reopen the episode.
+    // An open episode is held while usage is at most 2 points below warnPct (it closes once usage is under warnPct - 2), so usage hovering around warnPct does not close and reopen it.
     const held = st.open[`full|${target}`] && v.actualSize * 100 >= (warnPct - 2) * v.size
     const level: FLevel | null = v.actualSize * 100 >= criticalPct * v.size ? 'critical' : v.actualSize * 100 >= warnPct * v.size || held ? 'warn' : null
     if (level) hit({ kind: 'full', target, level, minutes: 0, raw: { ...raw, actualSize: v.actualSize, size: v.size, usedPct: Math.round(v.actualSize * 1000 / v.size) / 10, warnPct, criticalPct } })
@@ -95,10 +95,13 @@ export async function syncStorage(envId: string, snap: Pick<K8sSnapshot, 'cluste
       e = st.open[id] = { since: first ?? now.toISOString(), keys: [] }
     }
     if (t - Date.parse(e.since) < h.minutes * MIN) continue
-    if (h.kind === 'full' && h.level === 'warn') for (const dk of e.keys.filter(k => k.endsWith(':critical'))) { // usage fell from critical to warn
+    if (h.kind === 'full' && h.level === 'warn') for (const dk of e.keys.filter(k => k.includes(':critical'))) { // usage fell from critical to warn
       await retitle(dk, 'full'); e.keys.splice(e.keys.indexOf(dk), 1)
     }
-    const dk = dedupKey(envId, h.kind, h.target, e.since, h.level)
+    // each critical crossing within one full episode gets its own key (timestamped), so a second crossing after a drop to warn is a new event, not a reuse of the retitled one
+    const dk = h.kind === 'full' && h.level === 'critical'
+      ? e.keys.find(k => k.includes(':critical')) ?? `${dedupKey(envId, h.kind, h.target, e.since, h.level)}:${now.toISOString()}`
+      : dedupKey(envId, h.kind, h.target, e.since, h.level)
     await emit(RULES[h.kind].type, 'k8s_inventory', await fSeverity(h.level), RULES[h.kind].title, dk, { ...h.raw, since: e.since }, now, envId)
     if (!e.keys.includes(dk)) e.keys.push(dk)
   }

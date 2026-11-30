@@ -98,13 +98,16 @@ describe('PVC full', () => {
     await run(3, ...full(10))
     expect(events().map(e => e.title)).toEqual(['Volume claim is nearly full (recovered)', 'Volume claim is nearly full (recovered)'])
   })
-  it('critical falling to warn retitles the critical event and re-raising reuses it', async () => {
+  it('critical falling to warn retitles the critical event and a second critical crossing is a new event', async () => {
     await run(0, ...full(96)); await run(1, ...full(90))
     expect(events().map(e => [e.severity, e.title])).toEqual([[80, 'Volume claim is nearly full (recovered)'], [40, 'Volume claim is nearly full']])
     await run(2, ...full(96))
-    expect(events().map(e => e.title)).toEqual(['Volume claim is nearly full', 'Volume claim is nearly full'])
+    expect(events().map(e => [e.severity, e.title])).toEqual([[80, 'Volume claim is nearly full (recovered)'], [40, 'Volume claim is nearly full'], [80, 'Volume claim is nearly full']])
+    expect(events()[2].dedupKey).not.toBe(events()[0].dedupKey)
+    await run(3, ...full(96))
+    expect(events()).toHaveLength(3)
   })
-  it('an open episode is held until usage is 2 points below warnPct (84 / 85 / 84 / 85 is one event)', async () => {
+  it('an open episode is held while usage is within 2 points of warnPct (84 / 85 / 84 / 85 is one event)', async () => {
     await run(0, ...full(85)); await run(1, ...full(84)); await run(2, ...full(85))
     expect(events()).toHaveLength(1)
     expect(events()[0].title).toBe('Volume claim is nearly full')
@@ -196,8 +199,7 @@ describe('Longhorn volume health', () => {
     expect(events()[0].title).toBe('Longhorn volume is detached (recovered)')
   })
   it('a healthy volume, an attaching one and a healthy detached one raise nothing', async () => {
-    for (const x of [{}, { state: 'attaching' }, { state: 'detached', attachExpected: false }]) await run(0, [], v(x))
-    await run(60, [], v({}))
+    for (const x of [{}, { state: 'attaching', attachExpected: false }, { state: 'detached', attachExpected: false }]) { await run(0, [], v(x)); await run(60, [], v(x)) }
     expect(events()).toHaveLength(0)
   })
   it('a rebuilding replica (counted healthy) still raises degraded when the volume wants more than one replica', async () => {
