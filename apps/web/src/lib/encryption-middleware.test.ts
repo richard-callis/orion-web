@@ -98,6 +98,11 @@ describe('encryptionExtension helpers', () => {
     expect(hasNestedEnvSecretWrite({ data: { environment: { create: { name: 'e', gatewayToken: 't' } } } })).toBe(true)
     expect(hasNestedEnvSecretWrite({ data: { environment: { update: { kubeconfig: 'k' } } } })).toBe(true)
     expect(hasNestedEnvSecretWrite({ data: { environments: { create: [{ federationToken: 'f' }] } } })).toBe(true)
+    expect(hasNestedEnvSecretWrite({ data: { coreDnsEnvironment: { update: { gatewayToken: 't' } } } })).toBe(true)
+    expect(hasNestedEnvSecretWrite({ data: { environmentsCreated: { create: [{ kubeconfig: 'k' }] } } })).toBe(true)
+    expect(hasNestedEnvSecretWrite([undefined])).toBe(false)
+    // select/include/where are not write payloads; the hook passes only data/create/update here
+    expect(hasNestedEnvSecretWrite([undefined, undefined, undefined])).toBe(false)
     expect(hasNestedEnvSecretWrite({ data: { environment: { connect: { id: 'e1' } }, name: 'x' } })).toBe(false)
     expect(hasNestedEnvSecretWrite({ data: { gatewayToken: 'top-level-other-model' } })).toBe(false)
   })

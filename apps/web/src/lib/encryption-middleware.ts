@@ -140,12 +140,14 @@ function containsSecretField(v: unknown): boolean {
   return Object.entries(v).some(([k, x]) => ENCRYPTED_ENV_FIELDS.includes(k) || containsSecretField(x))
 }
 
+const ENV_RELATION_KEYS = new Set(['environment', 'environments', 'coreDnsEnvironment', 'environmentsCreated'])
+
 /** True if a write on another model carries Environment secret fields in a nested `environment(s)` payload. */
 function hasNestedEnvSecretWrite(v: unknown): boolean {
   if (Array.isArray(v)) return v.some(hasNestedEnvSecretWrite)
   if (!isRecord(v)) return false
   return Object.entries(v).some(([k, x]) =>
-    (k === 'environment' || k === 'environments') ? containsSecretField(x) : hasNestedEnvSecretWrite(x))
+    ENV_RELATION_KEYS.has(k) ? containsSecretField(x) : hasNestedEnvSecretWrite(x))
 }
 
 type Operation = { model: string; operation: string; args: unknown; query: (args: unknown) => Promise<unknown> }
@@ -166,7 +168,10 @@ export const encryptionExtension = Prisma.defineExtension({
     // Fail closed: a nested write from another model would bypass the extension above.
     $allModels: {
       $allOperations: ({ operation, args, query }) => {
-        if (WRITE_OPS.has(operation) && hasNestedEnvSecretWrite(args)) {
+        // Only the write payloads are inspected: select/include/where that merely read or
+        // filter on an Environment secret (e.g. include: { environment: { select: { gatewayToken: true } } }) are fine.
+        const a = (args ?? {}) as Record<string, unknown>
+        if (WRITE_OPS.has(operation) && hasNestedEnvSecretWrite([a.data, a.create, a.update])) {
           throw new Error('Nested writes of Environment/ExternalModel secret fields are not encrypted; write them with prisma.environment/externalModel directly')
         }
         return query(args)
