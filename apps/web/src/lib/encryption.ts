@@ -32,9 +32,31 @@ export function encrypt(plaintext: string): string {
   return PREFIX + Buffer.concat([iv, tag, body]).toString('base64')
 }
 
-export function decrypt(value: string): string {
+// The plaintext-passthrough warning is rate-limited per `source` so a hot read path
+// (every gateway heartbeat) cannot flood the log. Values are never logged.
+const PLAINTEXT_WARN_INTERVAL_MS = 60_000
+const plaintextWarned = new Map<string, { at: number; suppressed: number }>()
+
+function warnPlaintext(source: string): void {
+  const now = Date.now()
+  const prev = plaintextWarned.get(source)
+  if (prev && now - prev.at < PLAINTEXT_WARN_INTERVAL_MS) { prev.suppressed++; return }
+  const more = prev?.suppressed ? ` (${prev.suppressed} similar suppressed)` : ''
+  plaintextWarned.set(source, { at: now, suppressed: 0 })
+  console.warn(`[encryption] decrypt() called on unencrypted value (${source}) — plaintext passthrough (legacy). Migrate this value to encrypted format.${more}`)
+}
+
+/** Test helper: forget rate-limit state. */
+export function resetPlaintextWarnings(): void { plaintextWarned.clear() }
+
+/**
+ * `source` names where the value came from (e.g. 'Environment.gatewayToken') and is
+ * only used in the warning. Do not call this on values the Prisma encryption
+ * extension already decrypted — read them directly.
+ */
+export function decrypt(value: string, source = 'unknown'): string {
   if (!value.startsWith(PREFIX)) {
-    console.warn('[encryption] decrypt() called on unencrypted value — plaintext passthrough (legacy). Migrate this value to encrypted format.')
+    warnPlaintext(source)
     return value
   }
   const key    = getKey()
