@@ -1,7 +1,7 @@
 /**
  * DCO-F3 (docs/design/discord-integration.md §1.4): PVC and Longhorn volume rules over the `dco_k8s_snapshot`. Read-only; no remediation (F5).
  * `dco.pvc.pending` / `lost` (phase held for `dco.f.pvc.graceMinutes`), `dco.pvc.full` (warn / critical at `dco.f.pvc.warnPct` / `criticalPct`),
- * `dco.longhorn.volume_degraded` / `faulted` / `detached`. One event per PVC or volume and episode (a full PVC that reaches critical adds a second),
+ * `dco.longhorn.volume_degraded` / `faulted` / `detached`. One event per PVC or volume and episode (a full PVC adds one more event each time usage crosses criticalPct),
  * titles static (names and numbers only reach rawEvent), the episode retitled when it ends. A target that gets worse (pending to lost, degraded to
  * faulted) stays one episode: the milder event is not retitled while the worse one is open, and the worse one's grace counts from the first bad poll. Thresholds are read from the settings registry at every run; severity comes from fSeverity.
  * "Full" is judged only for Longhorn-backed PVCs (the Longhorn volume named like the PVC's volume: actualSize over size). Any other storage class
@@ -40,7 +40,7 @@ export interface PvcRow { namespace: string; name: string; phase: string | null;
  */
 export interface VolumeHealth { state?: string | null; robustness?: string | null; desiredReplicas?: number | null; healthyReplicas?: number | null; attachExpected?: boolean | null }
 
-interface Open { since: string; keys: string[] } // keys: the dedupKeys raised for the episode (a full PVC that turns critical raises a second one)
+interface Open { since: string; keys: string[] } // keys: the dedupKeys of the episode still open (a full PVC adds one per critical crossing; a critical key retitled on a drop to warn is removed)
 type State = { open: Record<string, Open> }
 interface Hit { kind: Kind; target: string; level: FLevel; minutes: number; raw: Record<string, unknown> }
 
