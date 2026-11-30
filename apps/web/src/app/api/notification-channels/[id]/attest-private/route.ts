@@ -30,7 +30,8 @@ export async function POST(
   const url = await resolveWebhookUrl(ch)
   if (!url) return NextResponse.json({ error: 'Webhook URL is not available (check Vault)' }, { status: 502 })
   try { await attestChannelPrivate(ch.id, url, { id: admin.id, role: admin.role }) } catch (e) {
-    return NextResponse.json({ error: e instanceof Error && e.message === 'Not a Discord webhook URL' ? e.message : 'Could not record the attestation' }, { status: 400 })
+    if (e instanceof Error && e.message === 'Not a Discord webhook URL') return NextResponse.json({ error: e.message }, { status: 400 })
+    return NextResponse.json({ error: 'Could not record the attestation' }, { status: 500 })
   }
   return NextResponse.json({ ok: true })
 }

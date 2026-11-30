@@ -71,6 +71,7 @@ vi.mock('./discord-attestation', async orig => ({ ...(await orig<typeof import('
 vi.mock('./discord-alert', async orig => ({ ...(await orig<typeof import('./discord-alert')>()), postDiscordWebhook: h.post }))
 
 import { discordSink, type SinkAlert } from './discord-sink'
+import { sendNotification, notifyIncidentLinked } from './notification-service'
 import { changeSetting, getDef, validSetting } from '@/lib/settings-registry'
 
 const def = (key: string) => structuredClone(seed.settings.find(d => d.key === key)!.default) as any
@@ -99,6 +100,13 @@ describe('ping policy', () => {
     expect(sent()).toHaveLength(2)
     for (const p of sent()) expect(p).toMatchObject(mention)
     expect(sent()[0].allowed_mentions.parse).toEqual([])
+  })
+
+  it('an incident-linked notification repeats the incident alert key, so it does not mention the admins again', async () => {
+    await sendNotification({ title: 't', body: 'b', severity: 95, dedupKey: 'incident:i1' })
+    await notifyIncidentLinked('i1', 'inv1', 'r', 95)
+    expect(sent()).toHaveLength(2)
+    expect(sent().filter(p => p.content === mention.content)).toHaveLength(1)
   })
 
   it('a Medium alert whose purpose is events goes to ntfy only', async () => {

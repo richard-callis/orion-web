@@ -52,6 +52,8 @@ export default function NotificationChannelsPage() {
   const [testError, setTestError] = useState<Record<string, string>>({})
   const [moving, setMoving] = useState<Record<string, boolean>>({})
   const [moveError, setMoveError] = useState<Record<string, string>>({})
+  const [attested, setAttested] = useState<Record<string, boolean>>({})
+  const [attestError, setAttestError] = useState<Record<string, string>>({})
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editHint, setEditHint] = useState('')
 
@@ -66,8 +68,33 @@ export default function NotificationChannelsPage() {
 
   async function load() {
     const res = await fetch('/api/notification-channels')
-    if (res.ok) setChannels(await res.json())
+    if (res.ok) {
+      const list = await res.json() as Channel[]
+      setChannels(list)
+      void loadAttestations(list)
+    }
     setLoading(false)
+  }
+
+  async function loadAttestations(list: Channel[]) {
+    const entries = await Promise.all(list.filter(c => c.type === 'discord').map(async c => {
+      const r = await fetch(`/api/notification-channels/${c.id}/attest-private`).catch(() => null)
+      const d = r?.ok ? await r.json() as { attested?: boolean } : null
+      return [c.id, !!d?.attested] as const
+    }))
+    setAttested(Object.fromEntries(entries))
+  }
+
+  async function handleAttest(id: string) {
+    if (!window.confirm('I confirm only chosen people can see this Discord channel')) return
+    setAttestError(s => ({ ...s, [id]: '' }))
+    const res = await fetch(`/api/notification-channels/${id}/attest-private`, { method: 'POST' })
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({})) as { error?: string }
+      setAttestError(s => ({ ...s, [id]: d.error ?? 'Could not record the attestation' }))
+      return
+    }
+    await load()
   }
 
   useEffect(() => { void load() }, [])
@@ -337,6 +364,18 @@ export default function NotificationChannelsPage() {
                           </button>
                         )}
                         {moveError[ch.id] && <span className="text-xs text-red-400">{moveError[ch.id]}</span>}
+                        {ch.type === 'discord' && (attested[ch.id] ? (
+                          <span className="px-1.5 py-0.5 rounded-sm text-xs border border-border-subtle text-text-secondary">Attested private (not verified)</span>
+                        ) : (
+                          <button
+                            onClick={() => handleAttest(ch.id)}
+                            title="Confirm that only chosen people can see this Discord channel"
+                            className="px-1.5 py-0.5 rounded-sm text-xs border border-yellow-500/40 text-yellow-300 hover:bg-bg-raised"
+                          >
+                            Attest private
+                          </button>
+                        ))}
+                        {attestError[ch.id] && <span className="text-xs text-red-400">{attestError[ch.id]}</span>}
                       </div>
                     </td>
                     <td className="px-3 py-2">

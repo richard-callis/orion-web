@@ -155,6 +155,7 @@ export async function notifyIncidentLinked(
     tags: ['link'],
     source: 'correlator',
     link: `/security/incidents/${incidentId}`,
+    dedupKey: `incident:${incidentId}`, // the incident was already alerted under this key (correlator): a repeat, so no second ping
   })
 }
 
@@ -171,7 +172,7 @@ export async function notifyStatusChanged(
     title: `Investigation: ${from} → ${to}`,
     body: `Investigation ${investigationId.slice(0, 8)} status changed from ${from} to ${to} by ${actor}`,
     priority: to === 'active' ? 4 : 3,
-    severity: 30, // never pings the Orion admins on Discord
+    severity: 30, // Low under the default bands: not posted to Discord, so no ping (ntfy/Slack use priority)
     tags: ['status'],
     link: `/security/investigations/${investigationId}`,
   })

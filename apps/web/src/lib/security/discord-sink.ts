@@ -9,8 +9,6 @@ import { isPrivateUrl } from '@/lib/ssrf-guard'
 import { buildAlertPayload, postDiscordWebhook } from './discord-alert'
 import { isAttestedPrivate, PATH_B_PURPOSE_PREFIX } from './discord-attestation'
 
-export { PATH_B_PURPOSE_PREFIX }
-
 export interface SinkAlert {
   title: string; body: string; severity: number; source: string
   link?: string // path inside Orion
@@ -53,7 +51,7 @@ export const discordSink: AlertSink = {
       if (purpose !== PATH_B_PURPOSE) return // ntfy only
       const policy = seeded ? tpl.purposes[purpose] : undefined // route template not seeded yet: safest state, no pings (§10.1)
       const threshold = policy?.pingMinSeverity ? floorOf(policy.pingMinSeverity, bands) : null
-      const mentionable = !!roleId && (policy?.pingRole === 'orion-admins' || policy?.pingRole === roleId)
+      const mentionable = !!roleId && policy?.pingRole === 'orion-admins'
       const base = (process.env.ORION_PUBLIC_URL || process.env.NEXTAUTH_URL || '').replace(/\/$/, '')
       const link = base ? `${base}${a.link ?? '/security'}` : undefined
       const dropped = a.quiet && !a.urgent && sev < floorOf(bypass, bands)
