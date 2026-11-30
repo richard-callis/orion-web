@@ -1,12 +1,13 @@
 'use client'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { LayoutDashboard, Settings, Cpu, Users, ShieldCheck, ScrollText, Layers, ShieldAlert, UsersRound, MessageSquare, KeyRound, Shield, Activity, Search } from 'lucide-react'
+import { LayoutDashboard, Settings, Cpu, Users, ShieldCheck, ScrollText, Layers, ShieldAlert, UsersRound, MessageSquare, KeyRound, Shield, Activity, Search, BellRing } from 'lucide-react'
 import { usePendingTools } from '@/hooks/usePendingTools'
 
 const adminNav = [
   { href: '/admin',               icon: LayoutDashboard, label: 'Overview'      },
   { href: '/admin/settings',      icon: Settings,        label: 'Settings'      },
+  { href: '/admin/discord-settings', icon: BellRing,     label: 'Discord & alerting' },
   { href: '/admin/models',        icon: Cpu,             label: 'Models'        },
   { href: '/admin/users',         icon: Users,           label: 'Users'         },
   { href: '/admin/environments',  icon: Layers,          label: 'Environments'  },

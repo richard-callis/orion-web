@@ -107,6 +107,11 @@ export async function register() {
       const { ensureSocConfig } = await import('./lib/seed-soc-config')
       await ensureSocConfig()
     })
+    await step('seedSettingsRegistry', async () => {
+      const { seedSettings } = await import('./lib/settings-registry')
+      const added = await seedSettings()
+      if (added.length) console.log(`[settings] seeded defaults: ${added.join(', ')}`)
+    })
     await step('seedFlowSettings', async () => {
       const { seedFlowSettings } = await import('./lib/security/dco-flows')
       await seedFlowSettings()

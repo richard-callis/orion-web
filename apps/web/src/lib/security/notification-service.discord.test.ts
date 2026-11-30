@@ -8,9 +8,9 @@ const h = vi.hoisted(() => ({
 vi.mock('@/lib/db', () => ({
   prisma: {
     notificationChannel: { findMany: vi.fn(async () => h.channels) },
-    systemSetting: { findUnique: vi.fn(async () => (h.quiet ? { value: { enabled: true, start: '00:00', end: '23:59' } } : null)) },
   },
 }))
+vi.mock('@/lib/settings-registry', () => ({ getSetting: async () => (h.quiet ? { enabled: true, start: '00:00', end: '23:59' } : { enabled: false, start: '23:00', end: '07:00' }) }))
 const secrets = vi.hoisted(() => ({
   url: 'https://discord.com/api/webhooks/1/x',
   validate: (u: string) => (/^https:\/\/discord\.com\/api\/webhooks\//.test(u) ? null : 'bad'),

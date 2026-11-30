@@ -244,6 +244,12 @@ export async function rateLimitRedis(
   }
 }
 
+/** The shared Redis client, or null when Redis is unavailable (callers fall back to their own state). */
+export async function getRedisClient(): Promise<any | null> {
+  if (!redisAvailable && !(await initRedisClient())) return null
+  return redisClient
+}
+
 /**
  * Get Redis connection status for health checks.
  */
