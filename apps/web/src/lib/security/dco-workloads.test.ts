@@ -180,6 +180,16 @@ describe('pending and unready', () => {
     expect(events()).toHaveLength(1)
     expect(events()[0].title).toBe('Workload is not ready')
   })
+  it('keeps a raised crash-loop episode open while its pod drains, and past its deletion deadline', async () => {
+    const bo = (d?: string) => pod({ uid: 'a', name: 'web-1', waiting: 'CrashLoopBackOff', ready: false, restarts: 4, deletionTimestamp: d ?? null })
+    await run(0, [bo()]); await run(1, [bo()])
+    await run(6, [bo(at(6.5).toISOString())])
+    expect(events()).toHaveLength(1)
+    expect(events()[0].title).toBe('Workload is crash-looping')
+    await run(17, [bo(at(6.5).toISOString())]); await run(18, [bo(at(6.5).toISOString())])
+    expect(events()).toHaveLength(1)
+    expect(events().map(e => e.title)).toEqual(['Workload is crash-looping'])
+  })
   it('uses the pod\'s own `since` when the gateway supplies it', async () => {
     await run(0, [pod({ uid: 'a', name: 'web-a', phase: 'Pending', ready: false, since: at(-30).toISOString() })])
     expect(events()).toHaveLength(1)

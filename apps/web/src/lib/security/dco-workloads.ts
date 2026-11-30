@@ -30,7 +30,7 @@ const RECOVERED = ' (recovered)', MIN = 60_000
  * the creationTimestamp (or PodScheduled transition) for a Pending one. Used for Pending and unready only.
  * `deletionTimestamp` = .metadata.deletionTimestamp: a terminating (draining) pod is skipped until its deletion deadline is more than
  * dco.f.unready.minutes past, so a rollout or node drain is no unready workload but a pod stuck terminating (lost node, finalizer) still is;
- * an unready episode already raised stays open while its pod drains.
+ * an unready or crash-loop episode already raised stays open while its pod drains.
  * Nodes: `unschedulable` = .spec.unschedulable.
  */
 export type PodStatus = { phase?: string | null; ready?: boolean | null; restarts?: number | null; waiting?: string | boolean | null; since?: string | null; deletionTimestamp?: string | null }
@@ -95,6 +95,7 @@ export async function syncWorkloads(envId: string, snap: Pick<K8sSnapshot, 'pods
     if (p.phase === undefined || p.phase === 'Succeeded' || p.phase === 'Failed') continue
     if (p.deletionTimestamp != null && !(Date.parse(p.deletionTimestamp) < t - unreadyMin * MIN)) {
       if (p.phase === 'Running' && p.ready === false && st.open[`unready|${wk}`]?.raised) kept.add(`unready|${wk}`)
+      if (backingOff(p.waiting) && st.open[`crashloop|${wk}`]?.raised) kept.add(`crashloop|${wk}`)
       continue
     }
     const raw = { workload: `${w.kind}/${w.name}` }
