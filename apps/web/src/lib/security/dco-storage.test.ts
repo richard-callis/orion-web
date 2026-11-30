@@ -9,7 +9,7 @@ vi.mock('@/lib/audit', () => ({ logAudit: vi.fn(async () => undefined) }))
 import { setConfigJson } from './dco-config'
 import { syncStorage, type PvcRow, type VolumeHealth } from './dco-storage'
 
-const T0 = new Date('2026-11-30T00:00:00Z').getTime(), MIN = 60_000, ENV = 'env-1', GI = 1024 ** 3
+const T0 = new Date('2026-11-30T00:00:00Z').getTime(), MIN = 60_000, ENV = 'env-1'
 const at = (min: number) => new Date(T0 + min * MIN)
 const pvc = (p: Partial<PvcRow> & { name: string }): PvcRow => ({ namespace: 'apps', phase: 'Bound', capacity: '10Gi', storageClass: 'longhorn', volume: `pvc-${p.name}`, ...p })
 const vol = (name: string, used: number, v: VolumeHealth = {}) => ({ name, size: 100, actualSize: used, recurringJobs: [], ...v })
@@ -47,6 +47,37 @@ describe('PVC pending and lost', () => {
     await run(5, [pvc({ name: 'data', phase: 'Lost' })])
     expect(events()[0]).toMatchObject({ type: 'dco.pvc.lost', severity: 80, title: 'Volume claim is lost' })
   })
+  it('pending then lost: lost raises at the original grace and pending is never posted as recovered while lost is open', async () => {
+    await run(0, [pvc({ name: 'data', phase: 'Pending' })]); await run(10, [pvc({ name: 'data', phase: 'Pending' })])
+    await run(11, [pvc({ name: 'data', phase: 'Lost' })])
+    expect(events().map(e => [e.type, e.title])).toEqual([['dco.pvc.pending', 'Volume claim is pending'], ['dco.pvc.lost', 'Volume claim is lost']])
+    await run(12, [pvc({ name: 'data', phase: 'Lost' })])
+    expect(events().map(e => e.title)).toEqual(['Volume claim is pending', 'Volume claim is lost'])
+    await run(13, [pvc({ name: 'data' })])
+    expect(events().map(e => e.title)).toEqual(['Volume claim is pending (recovered)', 'Volume claim is lost (recovered)'])
+  })
+  it('a claim that goes pending then lost inside the grace raises lost when the grace from the first poll is over', async () => {
+    await run(0, [pvc({ name: 'data', phase: 'Pending' })]); await run(6, [pvc({ name: 'data', phase: 'Lost' })])
+    expect(events()).toHaveLength(0)
+    await run(10, [pvc({ name: 'data', phase: 'Lost' })])
+    expect(events().map(e => e.type)).toEqual(['dco.pvc.lost'])
+    expect(events()[0].rawEvent).toMatchObject({ minutes: 10 })
+  })
+  it('a claim deleted while its episode is open is retitled', async () => {
+    await run(0, [pvc({ name: 'data', phase: 'Pending' })]); await run(10, [pvc({ name: 'data', phase: 'Pending' })])
+    await run(11, [])
+    expect(events()[0].title).toBe('Volume claim is pending (recovered)')
+  })
+  it('the same claim in two environments keeps two episodes', async () => {
+    const snap = { cluster: { items: { pvcs: [pvc({ name: 'data', phase: 'Lost' })] } } }
+    await setting('dco.f.pvc.graceMinutes', 1)
+    for (const env of ['env-1', 'env-2']) { await syncStorage(env, snap, at(0)); await syncStorage(env, snap, at(1)) }
+    expect(events().map(e => e.environmentId)).toEqual(['env-1', 'env-2'])
+    expect(new Set(events().map(e => e.dedupKey)).size).toBe(2)
+    expect(h.db.t.securityConfig.map((c: any) => c.key).sort()).toEqual(['dco.f.pvc.graceMinutes', 'dco.k8s.storage.env-1', 'dco.k8s.storage.env-2'])
+    await syncStorage('env-1', { cluster: { items: { pvcs: [pvc({ name: 'data' })] } } }, at(2))
+    expect(events().map(e => e.title)).toEqual(['Volume claim is lost (recovered)', 'Volume claim is lost'])
+  })
   it('a bound claim raises nothing', async () => {
     await run(0, [pvc({ name: 'data' })]); await run(60, [pvc({ name: 'data' })])
     expect(events()).toHaveLength(0)
@@ -66,6 +97,29 @@ describe('PVC full', () => {
     expect(events()[1].rawEvent).toMatchObject({ actualSize: 96, size: 100, usedPct: 96 })
     await run(3, ...full(10))
     expect(events().map(e => e.title)).toEqual(['Volume claim is nearly full (recovered)', 'Volume claim is nearly full (recovered)'])
+  })
+  it('critical falling to warn retitles the critical event and re-raising reuses it', async () => {
+    await run(0, ...full(96)); await run(1, ...full(90))
+    expect(events().map(e => [e.severity, e.title])).toEqual([[80, 'Volume claim is nearly full (recovered)'], [40, 'Volume claim is nearly full']])
+    await run(2, ...full(96))
+    expect(events().map(e => e.title)).toEqual(['Volume claim is nearly full', 'Volume claim is nearly full'])
+  })
+  it('an open episode is held until usage is 2 points below warnPct (84 / 85 / 84 / 85 is one event)', async () => {
+    await run(0, ...full(85)); await run(1, ...full(84)); await run(2, ...full(85))
+    expect(events()).toHaveLength(1)
+    expect(events()[0].title).toBe('Volume claim is nearly full')
+    await run(3, ...full(83))
+    expect(events()[0].title).toBe('Volume claim is nearly full')
+    await run(4, ...full(82))
+    expect(events()[0].title).toBe('Volume claim is nearly full (recovered)')
+    await run(7, ...full(84))
+    expect(events()).toHaveLength(1)
+  })
+  it('a claim deleted while full is retitled, and a volume listing without actualSize closes the episode', async () => {
+    await run(0, ...full(90)); await run(1, [])
+    expect(events()[0].title).toBe('Volume claim is nearly full (recovered)')
+    await run(2, ...full(90)); await run(3, [pvc({ name: 'data' })], [{ ...vol('pvc-data', 90), actualSize: null }])
+    expect(events()[1].title).toBe('Volume claim is nearly full (recovered)')
   })
   it('reads the percentages at run time', async () => {
     await run(0, ...full(70))
@@ -145,6 +199,59 @@ describe('Longhorn volume health', () => {
     for (const x of [{}, { state: 'attaching' }, { state: 'detached', attachExpected: false }]) await run(0, [], v(x))
     await run(60, [], v({}))
     expect(events()).toHaveLength(0)
+  })
+  it('a rebuilding replica (counted healthy) still raises degraded when the volume wants more than one replica', async () => {
+    const reb = v({ robustness: 'degraded', healthyReplicas: 3 })
+    await run(0, [], reb); await run(10, [], reb)
+    expect(events().map(e => e.type)).toEqual(['dco.longhorn.volume_degraded'])
+  })
+  it('degraded then faulted: faulted raises at once and degraded is not posted as recovered; faulted then degraded keeps the grace', async () => {
+    const deg = v({ robustness: 'degraded', healthyReplicas: 2 }), fau = v({ robustness: 'faulted', healthyReplicas: 0 })
+    await run(0, [], deg); await run(10, [], deg); await run(11, [], fau); await run(12, [], fau)
+    expect(events().map(e => e.title)).toEqual(['Longhorn volume is degraded', 'Longhorn volume is faulted'])
+    await run(13, [], deg)
+    expect(events().map(e => e.title)).toEqual(['Longhorn volume is degraded', 'Longhorn volume is faulted'])
+    await run(14, [], v({}))
+    expect(events().map(e => e.title)).toEqual(['Longhorn volume is degraded (recovered)', 'Longhorn volume is faulted (recovered)'])
+    await run(20, [], fau); await run(21, [], deg)
+    await run(30, [], deg)
+    expect(events().map(e => e.type)).toEqual(['dco.longhorn.volume_degraded', 'dco.longhorn.volume_faulted', 'dco.longhorn.volume_faulted', 'dco.longhorn.volume_degraded'])
+    expect(events()[2].title).toBe('Longhorn volume is faulted')
+  })
+  it('a volume that is attaching while a workload needs it raises detached after the minutes', async () => {
+    const att = v({ state: 'attaching', attachExpected: true })
+    await run(0, [], att); await run(9, [], att)
+    expect(events()).toHaveLength(0)
+    await run(10, [], att)
+    expect(events()[0]).toMatchObject({ type: 'dco.longhorn.volume_detached', title: 'Longhorn volume is detached' })
+  })
+  it('the minutes for detached are read at run time', async () => {
+    const det = v({ state: 'detached', attachExpected: true })
+    await run(0, [], det); await run(5, [], det)
+    expect(events()).toHaveLength(0)
+    await setting('dco.f.longhornDegraded.minutes', 5)
+    await run(6, [], det)
+    expect(events()).toHaveLength(1)
+  })
+  it('a volume deleted, or a listing that is OK but empty, retitles open volume episodes', async () => {
+    await run(0, [], v({ robustness: 'faulted' })); await run(1, [], v({ state: 'detached', attachExpected: true, healthyReplicas: 3 }))
+    await run(2, [], [])
+    expect(events().map(e => e.title)).toEqual(['Longhorn volume is faulted (recovered)'])
+    await run(3, [], v({ state: 'detached', attachExpected: true })); await run(13, [], v({ state: 'detached', attachExpected: true }))
+    await run(14, [], [])
+    expect(events().map(e => e.title)).toEqual(['Longhorn volume is faulted (recovered)', 'Longhorn volume is detached (recovered)'])
+  })
+  it('a gateway that stops sending the health fields closes open volume episodes', async () => {
+    await run(0, [], v({ robustness: 'faulted' }))
+    await run(1, [], [vol('pvc-data', 10)])
+    expect(events()[0].title).toBe('Longhorn volume is faulted (recovered)')
+  })
+  it('a failed (null) volume listing keeps degraded, faulted and detached episodes', async () => {
+    const three = [vol('pvc-a', 10, { ...healthy, robustness: 'degraded', healthyReplicas: 2 }), vol('pvc-b', 10, { ...healthy, robustness: 'faulted' }), vol('pvc-c', 10, { ...healthy, state: 'detached' })]
+    await run(0, [], three); await run(10, [], three)
+    expect(events().map(e => e.title)).toEqual(['Longhorn volume is faulted', 'Longhorn volume is degraded', 'Longhorn volume is detached'])
+    await run(11, [], null)
+    expect(events().map(e => e.title)).toEqual(['Longhorn volume is faulted', 'Longhorn volume is degraded', 'Longhorn volume is detached'])
   })
   it('is inert for volumes in the shape the gateway sends today', async () => {
     await run(0, [], [vol('pvc-data', 10)]); await run(60, [], [vol('pvc-data', 10)])

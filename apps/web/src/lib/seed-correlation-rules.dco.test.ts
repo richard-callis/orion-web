@@ -119,10 +119,10 @@ describe('DCO-F2 correlation rule', () => {
 })
 
 describe('DCO-F3 correlation rule', () => {
-  it('dco_storage matches PVC and Longhorn events (sev >= 40) from k8s_inventory only', async () => {
-    h.events = [ev({ type: 'dco.pvc.full', source: 'unifi', severity: 40 }), ev({ type: 'dco.pvc.pending', source: 'k8s_inventory', severity: 30 }), ev({ type: 'dco.workload.pending', source: 'k8s_inventory', severity: 40 })]
+  it('dco_storage matches PVC and Longhorn events of any severity from k8s_inventory only', async () => {
+    h.events = [ev({ type: 'dco.pvc.full', source: 'unifi', severity: 40 }), ev({ type: 'dco.workload.pending', source: 'k8s_inventory', severity: 40 })]
     expect((await run(['dco_storage'])).drafts).toEqual([])
-    h.events.push(ev({ type: 'dco.pvc.lost', source: 'k8s_inventory', severity: 80, rawEvent: {} }), ev({ type: 'dco.longhorn.volume_degraded', source: 'k8s_inventory', severity: 40, rawEvent: {} }))
+    h.events.push(ev({ type: 'dco.pvc.pending', source: 'k8s_inventory', severity: 30, rawEvent: {} }), ev({ type: 'dco.pvc.lost', source: 'k8s_inventory', severity: 80, rawEvent: {} }), ev({ type: 'dco.longhorn.volume_degraded', source: 'k8s_inventory', severity: 40, rawEvent: {} }))
     expect((await run(['dco_storage'])).drafts.map(d => d.ruleName)).toEqual(['dco_storage'])
   })
 })

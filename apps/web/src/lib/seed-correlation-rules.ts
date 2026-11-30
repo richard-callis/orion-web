@@ -369,11 +369,11 @@ const DEFAULT_RULES = [
     window: 0,
   },
 
-  // DCO-F3: PVC pending/lost/full and Longhorn volume degraded/faulted/detached (discord design §1.4).
+  // DCO-F3: PVC pending/lost/full and Longhorn volume degraded/faulted/detached (discord design §1.4). severities follow alerting.severityBands at raise time, so the rule does not filter on them.
   {
     name: 'dco_storage',
     ruleType: 'pattern',
-    params: { type: 'pattern', regex: '^dco\\.(pvc|longhorn)\\.', field: 'type', window: 0, sourceFilter: ['k8s_inventory'], minSeverity: 40 },
+    params: { type: 'pattern', regex: '^dco\\.(pvc|longhorn)\\.', field: 'type', window: 0, sourceFilter: ['k8s_inventory'], minSeverity: 0 },
     severity: 60,
     window: 0,
   },
