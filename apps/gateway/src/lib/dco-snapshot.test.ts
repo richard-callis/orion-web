@@ -49,7 +49,7 @@ beforeEach(() => {
     'u-2 kube-system kube-proxy-x DaemonSet kube-proxy node-02 10.0.0.12 true Running False 2026-01-03T00:00:00Z 2026-01-01T00:00:00Z 3,0,2 1 <none> CrashLoopBackOff',
     'u-3 default job-1 <none> <none> <none> <none> <none> Pending <none> <none> 2026-01-04T00:00:00Z <none> <none> <none> <none>',
     'u-4 default dual-1 StatefulSet dual node-01 10.244.0.9,fd00::9 <none> <none> <none> <none> <none> <none> <none> <none> <none>',
-    'u-5 default init-1 ReplicaSet init-1 node-01 10.244.0.10 <none> Pending False 2026-01-05T00:00:00Z 2026-01-01T00:00:00Z 0 4 CrashLoopBackOff PodInitializing',
+    'u-5 default init-1 ReplicaSet init-1 node-01 10.244.0.10 <none> Pending False 2026-01-05T00:00:00Z 2026-01-01T00:00:00Z 0 4 ImagePullBackOff PodInitializing',
     'u-6 default two-1 ReplicaSet two-1 node-01 10.244.0.11 <none> Running False 2026-01-06T00:00:00Z 2026-01-01T00:00:00Z 1,1 <none> <none> ImagePullBackOff,CrashLoopBackOff',
     'u-7 default odd-1 ReplicaSet odd-1 node-01 10.244.0.12 <none> Running True 2026-01-07T00:00:00Z 2026-01-01T00:00:00Z 1,x <none> <none> <none>',
   ].join('\n') + '\n')
@@ -134,7 +134,7 @@ describe('collectSnapshot', () => {
     // nothing reported at all
     expect(s.pods[3]).toMatchObject({ phase: null, ready: null, restarts: null, waiting: null, since: null })
     // an init container's reason comes before the regular containers'; a Pending pod's since is its creationTimestamp, not the readiness transition
-    expect(s.pods[4]).toMatchObject({ phase: 'Pending', ready: false, restarts: 4, waiting: 'CrashLoopBackOff', since: '2026-01-01T00:00:00Z' })
+    expect(s.pods[4]).toMatchObject({ phase: 'Pending', ready: false, restarts: 4, waiting: 'ImagePullBackOff', since: '2026-01-01T00:00:00Z' })
     // CrashLoopBackOff wins over an earlier waiting reason
     expect(s.pods[5]).toMatchObject({ restarts: 2, waiting: 'CrashLoopBackOff' })
     // a non-numeric restart count gives null, not a guess
