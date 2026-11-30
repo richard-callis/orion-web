@@ -41,7 +41,12 @@ export async function POST(
     return NextResponse.json({ error: 'IngressPoint has no associated environment' }, { status: 422 })
   }
 
-  const env = point.environment
+  // The encryption extension only decrypts top-level Environment reads, so re-read
+  // the environment directly instead of using the copy included via the point.
+  const env = await prisma.environment.findUnique({ where: { id: point.environment.id } })
+  if (!env) {
+    return NextResponse.json({ error: 'IngressPoint has no associated environment' }, { status: 422 })
+  }
 
   // Determine execution mode: a gateway that can write first, else the local kubeconfig
   const gwUrl = env.gatewayUrl

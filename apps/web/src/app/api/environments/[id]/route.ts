@@ -3,7 +3,6 @@ import { prisma } from '@/lib/db'
 import { requireAdmin, requireAuth, assertCanModify } from '@/lib/auth'
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit'
 import { parseBodyOrError, CreateEnvironmentSchema } from '@/lib/validate'
-import { encrypt, decrypt } from '@/lib/encryption'
 import { timingSafeEqual } from 'crypto'
 import { toEnvironmentDTO, isUnchangedSecret, mergeEnvironmentMetadata } from '@/lib/environment-dto'
 import { revokeEnvironmentGitCredential } from '@/lib/environment-git-credentials'
@@ -55,7 +54,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
     try {
-      const storedToken = decrypt(envCheck.gatewayToken)
+      // Already decrypted by the Prisma encryption extension.
+      const storedToken = envCheck.gatewayToken
       if (storedToken.length !== token.length || !timingSafeEqual(Buffer.from(storedToken), Buffer.from(token))) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
       }
@@ -92,7 +92,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
     try {
-      const storedGatewayToken = decrypt(env.gatewayToken)
+      const storedGatewayToken = env.gatewayToken  // decrypted by the Prisma extension
       const bearerToken = auth.slice(7)
       if (storedGatewayToken.length !== bearerToken.length ||
           !timingSafeEqual(Buffer.from(storedGatewayToken), Buffer.from(bearerToken))) {
@@ -171,10 +171,8 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     }
     if (data.federationRole  !== undefined) updateData.federationRole  = data.federationRole  === 'standalone' ? null : (data.federationRole ?? null)
     if (!isUnchangedSecret(data.federationToken)) {
-      const rawFedToken = data.federationToken || null
-      updateData.federationToken = rawFedToken && process.env.ORION_ENCRYPTION_KEY
-        ? encrypt(rawFedToken)
-        : rawFedToken
+      // The Prisma encryption extension encrypts this on write.
+      updateData.federationToken = data.federationToken || null
     }
     if (data.spokeUrl        !== undefined) updateData.spokeUrl        = data.spokeUrl        ?? null
     if (data.hubUrl          !== undefined) updateData.hubUrl          = data.hubUrl          ?? null
