@@ -4,6 +4,8 @@ node_modules
 dist/
 .claude/*
 !.claude/skills/
+.claude/skills/*
+!.claude/skills/speckit-*/
 
 # Spec Kit: catalog cache is machine-local (the vendored files under .specify/ are tracked)
 .specify/extensions/.cache/
