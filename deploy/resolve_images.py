@@ -22,9 +22,10 @@ has an image:
           deploy, the build's own follows. Every component is looked at before exiting,
           so all the missing images are built in the same run;
   exit 1  a build already ran for this commit and left no image (a run of main's head
-          that did not succeed counts too); also on any registry or API error. A build
-          is dispatched at most once per commit: a run in any state for HEAD or main's
-          head stops a second one.
+          that did not succeed counts too; a run of an older commit that a newer push
+          cancelled does not: main's head is built instead); also on any registry or API
+          error. A build is dispatched at most once per commit: a run in any state of
+          main's head, or a run of HEAD that wasn't cancelled, stops a second one.
 
 Usage: resolve_images.py [repository]   (default: the one this file is in)
 Environment: GITHUB_ORG; GITHUB_REPOSITORY and GH_TOKEN to ask GitHub about builds
@@ -116,7 +117,8 @@ def building(workflow, commits):
 
 def dispatch(workflow, head):
     """Build main's head, once. 'dispatched' or 'building' (a build of main exists, its own deploy follows);
-    Failed when a build of HEAD or main's head already ran and left no image."""
+    Failed when a build of main's head, or a build of HEAD that wasn't cancelled by a newer push,
+    already ran and left no image."""
     repo, headers = github()
     body, _ = fetch(f'{API}/repos/{repo}/commits/main', headers)
     main_head = json.loads(body)['sha']

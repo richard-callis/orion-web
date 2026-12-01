@@ -6,8 +6,8 @@ name: Deploy ORION
 #      config changes land even when no app code changed)
 #   3. Manually via workflow_dispatch
 #
-# Concurrency=deploy-orion serializes runs so two near-simultaneous triggers
-# don't race against each other on the host.
+# Concurrency=deploy-orion (on the deploy job) serializes deploys so two near-simultaneous triggers
+# don't race against each other on the host; wait-for-ci and report-failure run without waiting.
 #
 # Bootstrap is idempotent — re-running on every deploy is the design. It
 # generates any missing secrets, enables the Vault file audit device, pulls
