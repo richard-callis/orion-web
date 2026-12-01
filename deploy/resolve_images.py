@@ -7,19 +7,24 @@ Builds run only for pushes that touch a component, and tag its image with the co
 pushed. An image built at commit X is right for HEAD when every path of the component
 has identical content at X and at HEAD (compared by git object id, not by history: a
 fast-forwarded "merge main into branch" commit counts as a change to rev-list but not to
-the push, so no build ran for it). The newest tagged commit in that same-content window
-of the first-parent history wins. Never :latest: that is whatever was built last, from
-any commit, and queued deploys cancel each other, so a deploy can't count on having
-been triggered by the build it needs.
+the push, so no build ran for it, and main's built commits sit on the merge's second
+parent). The newest tagged commit in the same-content window wins: the region connected
+to HEAD through commits of the same content, over all parents, first-parent commits
+first. Never :latest: that is whatever was built last, from any commit, and queued
+deploys cancel each other, so a deploy can't count on having been triggered by the build
+it needs.
 
-The walk stops at the first commit whose content differs: older images are not used,
+The walk never steps through a commit whose content differs: older images are not used,
 since that code may have failed CI, or been rolled back. When no commit of the window
 has an image:
   exit 3  a build of it on main is still running, or none was and this dispatched one
-          (workflow_dispatch, amd64 only): skip this deploy, the build's own follows;
-  exit 1  its build already ran for this commit and left no image; also on any registry
-          or API error. A build is dispatched at most once per commit: a run in any state
-          for HEAD or main's head stops a second one.
+          (workflow_dispatch, amd64 only), or a build of main's head exists: skip this
+          deploy, the build's own follows. Every component is looked at before exiting,
+          so all the missing images are built in the same run;
+  exit 1  a build already ran for this commit and left no image (a run of main's head
+          that did not succeed counts too); also on any registry or API error. A build
+          is dispatched at most once per commit: a run in any state for HEAD or main's
+          head stops a second one.
 
 Usage: resolve_images.py [repository]   (default: the one this file is in)
 Environment: GITHUB_ORG; GITHUB_REPOSITORY and GH_TOKEN to ask GitHub about builds
@@ -110,15 +115,34 @@ def building(workflow, commits):
 
 
 def dispatch(workflow, head):
-    """Build main's head, once: a run in any state for HEAD or main's head means it was tried."""
+    """Build main's head, once. 'dispatched' or 'building' (a build of main exists, its own deploy follows);
+    Failed when a build of HEAD or main's head already ran and left no image."""
     repo, headers = github()
     body, _ = fetch(f'{API}/repos/{repo}/commits/main', headers)
-    shas = list(dict.fromkeys([head, json.loads(body)['sha']]))
-    if runs(workflow, shas):
-        return False
+    main_head = json.loads(body)['sha']
+    for sha in dict.fromkeys([head, main_head]):
+        found = runs(workflow, [sha])
+        if any(r.get('status') != 'completed' or sha != head and r.get('conclusion') == 'success' for r in found):
+            log('notice', f"a build of main's head {main_head[:12]} exists; its own deploy follows")
+            return 'building'
+        if found:
+            raise Failed(f'{workflow} already ran for {sha[:12]} and built no image')
+    # A dispatched build cancels a running one of the same workflow on main (their concurrency group).
+    for status in ('queued', 'in_progress'):
+        body, _ = fetch(f'{API}/repos/{repo}/actions/workflows/{workflow}/runs?branch=main&status={status}&per_page=1',
+                        headers)
+        if json.loads(body).get('workflow_runs'):
+            log('notice', f'a build of main is {status.replace("_", " ")}; its own deploy follows')
+            return 'building'
     fetch(f'{API}/repos/{repo}/actions/workflows/{workflow}/dispatches', headers, tries=1,
           data=json.dumps({'ref': 'main', 'inputs': {'multiarch': 'false'}}).encode())
-    return True
+    # The run is listed a moment later: wait for it, so a deploy queued behind this one sees it.
+    for _ in range(12):
+        if runs(workflow, [main_head]):
+            return 'dispatched'
+        time.sleep(5)
+    log('warning', f'{workflow} was dispatched but no run of it showed up within a minute')
+    return 'dispatched'
 
 
 def git(repo, *args, stdin=None):
@@ -127,17 +151,30 @@ def git(repo, *args, stdin=None):
 
 
 def window(repo, paths):
-    """HEAD and the first-parent commits before it whose content of paths equals HEAD's, newest first."""
-    commits = git(repo, 'rev-list', '--first-parent', 'HEAD')
+    """HEAD and the commits connected to it through commits whose content of paths equals HEAD's, over all
+    parents, never stepping through one that differs: first-parent commits first, then the rest in topo order."""
+    lines = [line.split() for line in git(repo, 'rev-list', '--parents', '--topo-order', 'HEAD')]
+    commits, parents = [c[0] for c in lines], {c[0]: c[1:] for c in lines}
     out = git(repo, 'cat-file', '--batch-check=%(objectname)', stdin=''.join(f'{c}:{p}\n' for c in commits for p in paths))
     # A path missing at a commit prints "<commit>:<path> missing": it compares equal to missing at HEAD.
-    ids = [tuple(o if not o.endswith(' missing') else None for o in out[i:i + len(paths)])
-           for i in range(0, len(out), len(paths))]
-    n = next((i for i, c in enumerate(ids) if c != ids[0]), len(commits))
-    return commits[:n]
+    ids = {c: tuple(o if not o.endswith(' missing') else None for o in out[i * len(paths):(i + 1) * len(paths)])
+           for i, c in enumerate(commits)}
+    same, todo = {commits[0]}, [commits[0]]
+    while todo:
+        for p in parents[todo.pop()]:
+            if p not in same and ids[p] == ids[commits[0]]:
+                same.add(p)
+                todo.append(p)
+    first = []
+    for c in git(repo, 'rev-list', '--first-parent', 'HEAD'):
+        if c not in same:
+            break
+        first.append(c)
+    return first + [c for c in commits if c in same and c not in first]
 
 
 def resolve(repo, org, var, image, workflow, paths):
+    """VAR=<commit>, or None when the image is being built or was just dispatched (skip this deploy)."""
     since = window(repo, paths)
     for attempt in (1, 2):
         have = tags(org, image)
@@ -148,12 +185,11 @@ def resolve(repo, org, var, image, workflow, paths):
             break
         if building(workflow, since):
             log('notice', f'{image}: a build of this code is still running; its own deploy follows')
-            raise SystemExit(3)
+            return None
         # It may have finished between the two questions: look once more.
-    if dispatch(workflow, since[0]):
-        log('notice', f'{image}: nothing was built from this code; dispatched {workflow} on main, its own deploy follows')
-        raise SystemExit(3)
-    raise Failed(f'{image}: {workflow} already ran for {since[0][:12]} and built no image')
+    if dispatch(workflow, since[0]) == 'dispatched':
+        log('notice', f'{image}: no image of this code was found; dispatched {workflow} on main, its own deploy follows')
+    return None
 
 
 def main():
@@ -167,6 +203,8 @@ def main():
     except Failed as e:
         log('error', str(e))
         return 1
+    if None in lines:
+        return 3
     print('\n'.join(lines))
     return 0
 

@@ -15,7 +15,7 @@ SCRIPT = os.path.join(ROOT, 'deploy', 'resolve_images.py')
 
 
 class Fake(BaseHTTPRequestHandler):
-    """ghcr: /token, /v2/<org>/<image>/tags/list (2 tags a page); GitHub: workflow runs."""
+    """ghcr: /token, /v2/<org>/<image>/tags/list (2 tags a page); GitHub: workflow runs, commits/main, and workflow dispatches (POST)."""
     state = None
 
     def log_message(self, *args):
@@ -46,6 +46,11 @@ class Fake(BaseHTTPRequestHandler):
             link = [('Link', f'</v2/org/{m.group(1)}/tags/list?n=2&last={page[-1]}>; rel="next"')] \
                 if start + 2 < len(tags) else []
             return self.send(200, {'tags': page}, link)
+        m = re.match(r'/repos/org/orion-web/actions/workflows/([\w.-]+)/runs\?branch=main&status=(\w+)', self.path)
+        if m:
+            going = [{'status': 'in_progress'}] if m.group(2) == 'in_progress' and \
+                any(w == m.group(1) for w, _ in st['running']) else []
+            return self.send(200, {'workflow_runs': going})
         m = re.match(r'/repos/org/orion-web/actions/workflows/([\w.-]+)/runs\?head_sha=(\w+)&branch=main', self.path)
         if m:
             if st['api_down']:
@@ -55,7 +60,8 @@ class Fake(BaseHTTPRequestHandler):
             if (m.group(1), m.group(2)) in st['running']:
                 return self.send(200, {'workflow_runs': [{'status': 'in_progress'}]})
             ran = (m.group(1), m.group(2)) in st['ran']
-            return self.send(200, {'workflow_runs': [{'status': 'completed'}] if ran else []})
+            done = [{'status': 'completed', 'conclusion': st.get('conclusion', 'failure')}]
+            return self.send(200, {'workflow_runs': done if ran else []})
         if self.path == '/repos/org/orion-web/commits/main':
             return self.send(200, {'sha': st['tip']})
         self.send(404, {})
@@ -69,6 +75,7 @@ class Fake(BaseHTTPRequestHandler):
         if st.get('no_dispatch'):
             return self.send(403, {})
         st['dispatched'].append((m.group(1), body))
+        st['ran'].add((m.group(1), st['tip']))  # the run is listed at once
         self.send_response(204)
         self.end_headers()
 
@@ -194,21 +201,33 @@ class Resolve(unittest.TestCase):
         r, _ = self.run_script()
         self.assertEqual((r.returncode, [d[0] for d in self.st['dispatched']]), (3, ['build-web.yml']))
 
-    def test_a_fast_forwarded_merge_of_main_into_a_branch_uses_the_older_image(self):
-        # "Merge main into the branch", then main fast-forwarded to it: the merge is on main's first-parent
-        # line but no push of it changed the gateway, so no gateway build ran for it or the commits around it.
+    def merged_main_into_branch(self, path):
+        """Main gets a commit changing path; a branch merges main with --no-ff; main is fast-forwarded to it.
+        The built commit is on the merge's second parent. Returns that commit."""
         self.git('checkout', '-q', '-b', 'perf')
         self.commit('docs/branch')
         self.git('checkout', '-q', 'main')
-        self.commit('apps/web/b')
+        built = self.commit(path)
         self.git('checkout', '-q', 'perf')
         self.git('merge', '-q', '--no-ff', '-m', 'Merge branch main into perf', 'main')
         self.commit('docs/more')
         self.git('checkout', '-q', 'main')
         self.git('merge', '-q', '--ff-only', 'perf')
-        self.publish('web', self.git('rev-parse', 'HEAD'))
         self.st['tip'] = self.git('rev-parse', 'HEAD')
-        self.check(web=self.st['tip'])
+        return built
+
+    def test_a_fast_forwarded_merge_of_main_into_a_branch_uses_the_older_image(self):
+        # "Merge main into the branch", then main fast-forwarded to it: the merge is on main's first-parent
+        # line but no push of it changed the web app, so no build ran for it or the commits around it.
+        b = self.merged_main_into_branch('apps/web/b')
+        self.publish('web', b)
+        self.check(web=b)
+        self.assertEqual(self.st['dispatched'], [])
+
+    def test_a_fast_forwarded_merge_of_main_into_a_branch_uses_the_older_gateway_image(self):
+        g = self.merged_main_into_branch('apps/gateway/b')
+        self.publish('gateway', g)
+        self.check(gateway=g)
         self.assertEqual(self.st['dispatched'], [])
 
     def test_a_refused_dispatch_fails(self):
@@ -227,13 +246,45 @@ class Resolve(unittest.TestCase):
         self.assertIn('already ran', r.stderr)
         self.assertEqual(self.st['dispatched'], [])
 
-    def test_a_run_for_main_s_head_is_not_repeated(self):
-        self.st['tip'] = self.commit('apps/web/b')
-        head = self.commit('apps/web/c')
-        self.st['ran'].add(('build-web.yml', self.st['tip']))
-        self.assertEqual(self.run_script()[0].returncode, 1)
+    def test_a_build_of_main_s_head_is_waited_for(self):
+        # Main has moved on while this older head is deployed: the build of main's head is queued, and its
+        # own deploy follows.
+        self.commit('apps/web/b')
+        self.st['tip'] = 'a' * 40
+        self.st['running'].add(('build-web.yml', self.st['tip']))
+        r, _ = self.run_script()
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn('its own deploy follows', r.stderr)
         self.assertEqual(self.st['dispatched'], [])
-        self.assertNotEqual(head, self.st['tip'])
+
+    def test_a_successful_build_of_main_s_head_is_waited_for(self):
+        self.commit('apps/web/b')
+        self.st['tip'] = 'a' * 40
+        self.st['ran'].add(('build-web.yml', self.st['tip']))
+        self.st['conclusion'] = 'success'
+        self.assertEqual(self.run_script()[0].returncode, 3)
+        self.assertEqual(self.st['dispatched'], [])
+
+    def test_a_failed_build_of_main_s_head_is_not_repeated(self):
+        self.commit('apps/web/b')
+        self.st['tip'] = 'a' * 40
+        self.st['ran'].add(('build-web.yml', self.st['tip']))
+        r, _ = self.run_script()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(f"already ran for {'a' * 12}", r.stderr)
+        self.assertEqual(self.st['dispatched'], [])
+
+    def test_a_running_build_of_main_is_not_cancelled_by_a_dispatch(self):
+        self.st['tip'] = self.commit('apps/web/b')
+        self.st['running'].add(('build-web.yml', 'a' * 40))
+        self.assertEqual(self.run_script()[0].returncode, 3)
+        self.assertEqual(self.st['dispatched'], [])
+
+    def test_every_missing_image_is_dispatched_in_one_run(self):
+        self.st['tip'] = self.commit('apps/web/b', 'apps/gateway/b')
+        r, _ = self.run_script()
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertEqual(sorted(d[0] for d in self.st['dispatched']), ['build-gateway.yml', 'build-web.yml'])
 
     def test_github_unreachable_fails(self):
         self.commit('apps/web/b')
@@ -259,16 +310,18 @@ class Resolve(unittest.TestCase):
         self.check()
 
     def test_merges_count_as_one_commit(self):
+        # The merge has the content of the feature's commit, so its image is the merge's.
         self.git('checkout', '-q', '-b', 'feature')
         inner = self.commit('apps/web/b')
-        self.publish('web', inner)  # never pushed to main by itself
+        self.publish('web', inner)
         self.git('checkout', '-q', 'main')
         self.git('merge', '-q', '--no-ff', '-m', 'm', 'feature')
         self.st['tip'] = self.git('rev-parse', 'HEAD')
-        self.assertEqual(self.run_script()[0].returncode, 3)
-        merge = self.git('rev-parse', 'HEAD')
+        self.check(web=inner)
+        merge = self.st['tip']
         self.publish('web', merge)
         self.check(web=merge)
+        self.assertEqual(self.st['dispatched'], [])
 
     def test_a_passing_registry_error_is_retried(self):
         self.st['broken'] = 2

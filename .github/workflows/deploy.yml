@@ -14,8 +14,8 @@ name: Deploy ORION
 # images, and runs `docker compose up -d` which picks up any new services.
 #
 # Safety net:
-#   - Every ORION image is pinned to the one built for this commit's history
-#     (deploy/resolve_images.py), never :latest.
+#   - Every ORION image is pinned to the newest image built from the same component content as this
+#     commit (deploy/resolve_images.py), never :latest.
 #   - A PostgreSQL dump is taken before anything changes (migrations run on
 #     container start and cannot be rolled back).
 #   - The deploy FAILS if ORION is not healthy within 5 minutes, or the worker
@@ -178,10 +178,15 @@ jobs:
           GITHUB_ORG=$(sed -n 's/^GITHUB_ORG=//p' "$DEPLOY_DIR/.env" | tail -1 | tr -d "\"'")
           export GITHUB_ORG
           set +e
-          /opt/orion/deploy/resolve_images.py > "$RUNNER_TEMP/images"
+          /opt/orion/deploy/resolve_images.py > "$RUNNER_TEMP/images" 2> "$RUNNER_TEMP/resolve.err"
           rc=$?
           set -e
+          cat "$RUNNER_TEMP/resolve.err" >&2
           if [ "$rc" = 3 ]; then
+            {
+              echo "Deploy skipped: an image build is running or was dispatched; its own deploy follows."
+              sed -n 's/^::notice:://p' "$RUNNER_TEMP/resolve.err"
+            } >> "$GITHUB_STEP_SUMMARY"
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -288,18 +293,52 @@ jobs:
 
       - name: Report the failure
         # A deploy that fails must not wait for someone to look. The job summary and an error
-        # annotation need nothing; the host's own Discord notifier (deploy/dco/notify-discord.sh,
-        # installed by bootstrap.sh once its webhook file exists) is used if present and working.
-        # (A failure of wait-for-ci, i.e. CI itself, is reported by CI, not here.)
+        # annotation need nothing. The host's Discord notifier (deploy/dco/notify-discord.sh) posts
+        # only when this runner can read its root-only webhook file, which normally it can't: the
+        # summary and the ::error:: are the reliable alert. (A failed build or wait-for-ci is
+        # reported by report-failure below.)
         if: failure()
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           OUTCOMES: "images=${{ steps.pins.outcome }} bootstrap=${{ steps.bootstrap.outcome }} health=${{ steps.health.outcome }} watch=${{ steps.watch.outcome }}"
+          BOOTSTRAP_OUTCOME: ${{ steps.bootstrap.outcome }}
         run: |
           step=$(printf '%s\n' $OUTCOMES | sed -n 's/=failure$//p' | paste -sd, -)
-          msg="Deploy of ${DEPLOY_SHA:0:12} failed at: ${step:-the sync, backup or another step}. $RUN_URL"
+          # The commit actually deployed: the host keeps a newer tree than DEPLOY_SHA when it has one.
+          sha=$(git -C /opt/orion rev-parse --short=12 HEAD 2>/dev/null || echo "${DEPLOY_SHA:0:12}")
+          msg="Deploy of $sha failed at: ${step:-the sync, backup or another step}. $RUN_URL"
+          if [ "${step%%,*}" = images ] && [ -s "$RUNNER_TEMP/resolve.err" ]; then
+            why=$(sed -n 's/^::error:://p' "$RUNNER_TEMP/resolve.err" | tail -1)
+            [ -z "$why" ] || msg="$msg Reason: $why"
+          fi
+          if [ "$BOOTSTRAP_OUTCOME" != skipped ] && [ -f "$DEPLOY_DIR/.last-rollback" ]; then
+            msg="$msg Rollback: $(head -c 300 "$DEPLOY_DIR/.last-rollback" | tr '\n' ' ')"
+          fi
           echo "::error::$msg"
           printf '### Deploy failed\n%s\n' "$msg" >> "$GITHUB_STEP_SUMMARY"
-          if command -v orion-notify-discord >/dev/null; then
+          f=/etc/orion/discord-heartbeat
+          if command -v orion-notify-discord >/dev/null && [ -r "$f" ]; then
             orion-notify-discord "ORION deploy failed" "$msg" || echo "::warning::the Discord notifier did not post"
           fi
+
+  # A build that fails (or a CI gate that fails or times out) never reaches the deploy job: say so,
+  # or nobody hears (the failure mail goes to the actor that started the run).
+  report-failure:
+    needs: wait-for-ci
+    if: always() && (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' || needs.wait-for-ci.result == 'failure')
+    runs-on: ubuntu-latest
+    env:
+      BUILD_NAME: ${{ github.event.workflow_run.name }}
+      BUILD_SHA: ${{ github.event.workflow_run.head_sha }}
+      BUILD_URL: ${{ github.event.workflow_run.html_url }}
+      BUILD_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - run: |
+          if [ "$BUILD_CONCLUSION" = failure ]; then
+            msg="Build $BUILD_NAME of ${BUILD_SHA:0:12} failed: $BUILD_URL"
+          else
+            msg="The CI check before deploying failed or timed out: $RUN_URL"
+          fi
+          echo "::error::$msg"
+          printf '### Deploy not started\n%s\n' "$msg" >> "$GITHUB_STEP_SUMMARY"
