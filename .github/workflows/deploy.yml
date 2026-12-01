@@ -43,10 +43,6 @@ on:
         type: boolean
         default: false
 
-concurrency:
-  group: deploy-orion
-  cancel-in-progress: false
-
 # Read-only token. The deploy git-fetches with the host's own credentials and pulls
 # images with its docker config; the token is used only to read workflow runs (the
 # deploy job alone also gets actions: write, below).
@@ -120,6 +116,11 @@ jobs:
     needs: wait-for-ci
     if: needs.wait-for-ci.outputs.proceed == 'true'
     runs-on: [self-hosted, linux, x64]
+    # On the job, not the workflow: a run waiting for its turn must not replace a queued one that would
+    # report a failed build (report-failure).
+    concurrency:
+      group: deploy-orion
+      cancel-in-progress: false
     # actions: write only to dispatch a missing image's build (deploy/resolve_images.py).
     permissions:
       contents: read

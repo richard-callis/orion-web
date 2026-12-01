@@ -120,27 +120,40 @@ def dispatch(workflow, head):
     repo, headers = github()
     body, _ = fetch(f'{API}/repos/{repo}/commits/main', headers)
     main_head = json.loads(body)['sha']
-    for sha in dict.fromkeys([head, main_head]):
-        found = runs(workflow, [sha])
-        if any(r.get('status') != 'completed' or sha != head and r.get('conclusion') == 'success' for r in found):
+    main_runs = []
+    if main_head != head:
+        main_runs = runs(workflow, [main_head])
+        if any(r.get('status') != 'completed' or r.get('conclusion') == 'success' for r in main_runs):
             log('notice', f"a build of main's head {main_head[:12]} exists; its own deploy follows")
             return 'building'
-        if found:
-            raise Failed(f'{workflow} already ran for {sha[:12]} and built no image')
+    head_runs = runs(workflow, [head])
+    if any(r.get('status') != 'completed' for r in head_runs):
+        log('notice', f'a build of {head[:12]} exists; its own deploy follows')
+        return 'building'
+    # A build of an older head that a newer push cancelled (their concurrency group) built nothing, and
+    # the build of main's head, which is not going, is checked below.
+    if main_head != head:
+        head_runs = [r for r in head_runs if r.get('conclusion') != 'cancelled']
+    if head_runs:
+        raise Failed(f'{workflow} already ran for {head[:12]} and built no image')
+    if main_runs:
+        raise Failed(f'{workflow} already ran for {main_head[:12]} and built no image')
     # A dispatched build cancels a running one of the same workflow on main (their concurrency group).
-    for status in ('queued', 'in_progress'):
-        body, _ = fetch(f'{API}/repos/{repo}/actions/workflows/{workflow}/runs?branch=main&status={status}&per_page=1',
-                        headers)
-        if json.loads(body).get('workflow_runs'):
-            log('notice', f'a build of main is {status.replace("_", " ")}; its own deploy follows')
-            return 'building'
+    body, _ = fetch(f'{API}/repos/{repo}/actions/workflows/{workflow}/runs?branch=main&per_page=20', headers)
+    if any(r.get('status') != 'completed' for r in json.loads(body).get('workflow_runs') or []):
+        log('notice', 'a build of main is going; its own deploy follows')
+        return 'building'
     fetch(f'{API}/repos/{repo}/actions/workflows/{workflow}/dispatches', headers, tries=1,
           data=json.dumps({'ref': 'main', 'inputs': {'multiarch': 'false'}}).encode())
     # The run is listed a moment later: wait for it, so a deploy queued behind this one sees it.
-    for _ in range(12):
-        if runs(workflow, [main_head]):
-            return 'dispatched'
-        time.sleep(5)
+    try:
+        for _ in range(12):
+            if runs(workflow, [main_head]):
+                return 'dispatched'
+            time.sleep(5)
+    except Failed as e:
+        log('warning', f'{workflow} was dispatched; could not confirm its run: {e}')
+        return 'dispatched'
     log('warning', f'{workflow} was dispatched but no run of it showed up within a minute')
     return 'dispatched'
 

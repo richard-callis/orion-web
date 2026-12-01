@@ -46,10 +46,9 @@ class Fake(BaseHTTPRequestHandler):
             link = [('Link', f'</v2/org/{m.group(1)}/tags/list?n=2&last={page[-1]}>; rel="next"')] \
                 if start + 2 < len(tags) else []
             return self.send(200, {'tags': page}, link)
-        m = re.match(r'/repos/org/orion-web/actions/workflows/([\w.-]+)/runs\?branch=main&status=(\w+)', self.path)
+        m = re.match(r'/repos/org/orion-web/actions/workflows/([\w.-]+)/runs\?branch=main&per_page=20$', self.path)
         if m:
-            going = [{'status': 'in_progress'}] if m.group(2) == 'in_progress' and \
-                any(w == m.group(1) for w, _ in st['running']) else []
+            going = [{'status': 'in_progress'} for w, _ in st['running'] if w == m.group(1)]
             return self.send(200, {'workflow_runs': going})
         m = re.match(r'/repos/org/orion-web/actions/workflows/([\w.-]+)/runs\?head_sha=(\w+)&branch=main', self.path)
         if m:
@@ -60,7 +59,8 @@ class Fake(BaseHTTPRequestHandler):
             if (m.group(1), m.group(2)) in st['running']:
                 return self.send(200, {'workflow_runs': [{'status': 'in_progress'}]})
             ran = (m.group(1), m.group(2)) in st['ran']
-            done = [{'status': 'completed', 'conclusion': st.get('conclusion', 'failure')}]
+            done = [{'status': 'completed',
+                     'conclusion': st.get('conclusions', {}).get(m.group(2), st.get('conclusion', 'failure'))}]
             return self.send(200, {'workflow_runs': done if ran else []})
         if self.path == '/repos/org/orion-web/commits/main':
             return self.send(200, {'sha': st['tip']})
@@ -274,6 +274,17 @@ class Resolve(unittest.TestCase):
         self.assertIn(f"already ran for {'a' * 12}", r.stderr)
         self.assertEqual(self.st['dispatched'], [])
 
+    def test_a_cancelled_build_of_an_older_head_waits_for_main_s_build(self):
+        # A newer push cancelled this head's build; the build of main's head is running.
+        head = self.commit('apps/web/b')
+        self.st['tip'] = 'a' * 40
+        self.st['ran'].add(('build-web.yml', head))
+        self.st['conclusions'] = {head: 'cancelled'}
+        self.st['running'].add(('build-web.yml', self.st['tip']))
+        r, _ = self.run_script()
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertEqual(self.st['dispatched'], [])
+
     def test_a_running_build_of_main_is_not_cancelled_by_a_dispatch(self):
         self.st['tip'] = self.commit('apps/web/b')
         self.st['running'].add(('build-web.yml', 'a' * 40))
@@ -309,8 +320,8 @@ class Resolve(unittest.TestCase):
         self.git('checkout', '-q', 'main')
         self.check()
 
-    def test_merges_count_as_one_commit(self):
-        # The merge has the content of the feature's commit, so its image is the merge's.
+    def test_a_merged_feature_commit_s_image_serves_the_merge(self):
+        # The merge has the same web content as the feature commit, so the feature commit's image serves it until the merge has its own.
         self.git('checkout', '-q', '-b', 'feature')
         inner = self.commit('apps/web/b')
         self.publish('web', inner)
