@@ -22,6 +22,7 @@ const ACTION_LABELS: Record<string, string> = {
   'discord.setting.change': 'Discord/alerting setting changed',
   'discord.channel.attest_private': 'Discord channel attested private',
   'dco.setting.change':     'DCO setting changed',
+  'notes.setting.change':   'Notes setting changed',
 }
 
 const ACTION_COLORS: Record<string, string> = {

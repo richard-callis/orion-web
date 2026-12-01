@@ -1,12 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const h = vi.hoisted(() => ({ caller: null as any, flag: false, rows: [] as any[], requests: [] as any[] }))
+const h = vi.hoisted(() => ({ caller: null as any, flag: false, rows: [] as any[], requests: [] as any[], findManyFails: false }))
 vi.mock('@/lib/auth', () => ({ requireServiceAuth: vi.fn(async () => h.caller) }))
 vi.mock('@/lib/settings-registry', () => ({ getSetting: vi.fn(async (k: string) => (k === 'notes.graph.savedLayout' ? h.flag : 100)) }))
 vi.mock('@/lib/db', () => ({
   prisma: {
-    noteGraphLayout: { findMany: vi.fn(async () => h.rows) },
+    noteGraphLayout: { findMany: vi.fn(async () => { if (h.findManyFails) throw new Error('db down'); return h.rows }) },
     systemSetting: { upsert: vi.fn(async (a: any) => { h.requests.push(a) }) },
   },
 }))
@@ -25,7 +25,7 @@ import { graphHash } from '@/lib/graph-layout'
 const get = async (qs = '') => (await GET(new NextRequest(`http://x/api/notes/graph-data${qs}`))).json()
 const hash = graphHash(100, [{ id: 'a' }, { id: 'b' }], [{ source: 'a', target: 'b' }])
 
-beforeEach(() => { h.caller = { id: 'u', role: 'admin' }; h.flag = false; h.rows = [{ noteId: 'a', x: 1.5, y: -2, layoutHash: hash }, { noteId: 'b', x: 3, y: 4, layoutHash: hash }]; h.requests = [] })
+beforeEach(() => { h.caller = { id: 'u', role: 'admin' }; h.flag = false; h.rows = [{ noteId: 'a', x: 1.5, y: -2, layoutHash: hash }, { noteId: 'b', x: 3, y: 4, layoutHash: hash }]; h.requests = []; h.findManyFails = false })
 
 describe('GET /api/notes/graph-data', () => {
   it('flag off: same nodes and links as before, no positions', async () => {
@@ -57,11 +57,33 @@ describe('GET /api/notes/graph-data', () => {
     expect('x' in body.nodes[1]).toBe(false)
     expect(h.requests).toHaveLength(1)
   })
-  it('a scoped (non-admin) caller gets positions but cannot judge staleness, so queues nothing', async () => {
+  it('a scoped (non-admin) caller gets the live graph: no positions, nothing queued', async () => {
     h.flag = true
     h.caller = { id: 'u', role: 'user' }
-    h.rows = [{ noteId: 'a', x: 1, y: 2, layoutHash: 'old' }]
-    expect((await get()).nodes[0].x).toBe(1)
+    const body = await get('?graph=saved')
+    expect(body.savedLayout).toBe(false)
+    expect('x' in body.nodes[0]).toBe(false)
     expect(h.requests).toEqual([])
+  })
+  it('a service caller (the gateway tool) gets no positions and queues nothing', async () => {
+    h.flag = true
+    h.caller = null
+    h.rows = []
+    const body = await get()
+    expect(body.savedLayout).toBe(false)
+    expect('x' in body.nodes[0]).toBe(false)
+    expect(h.requests).toEqual([])
+  })
+  it('a failure reading the saved layout serves the live graph instead of a 500', async () => {
+    h.flag = true
+    h.findManyFails = true
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const res = await GET(new NextRequest('http://x/api/notes/graph-data'))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.savedLayout).toBe(false)
+    expect(body.nodes.every((n: any) => !('x' in n))).toBe(true)
+    expect(body.links).toHaveLength(1)
+    err.mockRestore()
   })
 })

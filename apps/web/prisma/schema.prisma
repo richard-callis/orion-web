@@ -482,11 +482,6 @@ model NoteEmbedding {
   @@map("note_embeddings")
 }
 
-// ── Knowledge Graph: Semantic Connections ──────────────────────────────────────
-// Pre-computed semantic edges for the knowledge graph visualization.
-// Each row is a vector-similarity match between two notes.
-// Threshold (≥0.5) applied in the graph-data API to avoid noise.
-
 // Saved force layout for Notes → Graph (the worker's graph-layout job). One row per note; every
 // row carries the hash of the node+edge set (and tick count) the layout was computed for.
 model NoteGraphLayout {
@@ -498,6 +493,11 @@ model NoteGraphLayout {
 
   @@map("note_graph_layout")
 }
+
+// ── Knowledge Graph: Semantic Connections ──────────────────────────────────────
+// Pre-computed semantic edges for the knowledge graph visualization.
+// Each row is a vector-similarity match between two notes.
+// Threshold (≥0.5) applied in the graph-data API to avoid noise.
 
 model SemanticConnection {
   sourceNoteId String

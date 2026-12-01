@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const h = vi.hoisted(() => ({
   request: null as any, flag: true, debounce: 60, ticks: 100, stored: null as any, storedCount: 0,
-  updatedAt: new Date(1000), jobs: [] as any[], saved: [] as any[], deleted: 0,
+  updatedAt: new Date(1000), jobs: [] as any[], saved: [] as any[], deleted: 0, fail: false,
 }))
 vi.mock('@/lib/db', () => ({
   prisma: {
@@ -17,7 +17,7 @@ vi.mock('@/lib/settings-registry', () => ({
 }))
 vi.mock('@/lib/job-runner', () => ({
   periodKey: () => 'p',
-  startJobOnce: vi.fn(async (_t: string, _n: string, key: string, _o: unknown, fn: (l: any) => Promise<void>) => { h.jobs.push(key); await fn(async () => {}); return 'job1' }),
+  startJobOnce: vi.fn(async (_t: string, _n: string, key: string, _o: unknown, fn: (l: any) => Promise<void>) => { if (h.fail) throw new Error('boom'); h.jobs.push(key); await fn(async () => {}); return 'job1' }),
 }))
 vi.mock('@/lib/graph-layout', async orig => ({
   ...(await orig<typeof import('@/lib/graph-layout')>()),
@@ -28,7 +28,7 @@ vi.mock('@/lib/graph-layout', async orig => ({
 import { graphLayoutTick, resetGraphLayoutState } from './graph-layout'
 import { graphHash } from '@/lib/graph-layout'
 
-beforeEach(() => { Object.assign(h, { request: null, flag: true, debounce: 60, ticks: 100, stored: null, storedCount: 0, jobs: [], saved: [], deleted: 0 }); resetGraphLayoutState() })
+beforeEach(() => { Object.assign(h, { request: null, flag: true, debounce: 60, ticks: 100, stored: null, storedCount: 0, updatedAt: new Date(1000), jobs: [], saved: [], deleted: 0, fail: false }); resetGraphLayoutState() })
 
 describe('graphLayoutTick', () => {
   it('does nothing with the flag off and no request', async () => {
@@ -76,5 +76,27 @@ describe('graphLayoutTick', () => {
     h.request = { value: 'now' }
     await graphLayoutTick(62_000)
     expect(h.jobs).toHaveLength(2)
+  })
+  it('a change on every tick cannot postpone the layout forever: it runs once the first change is 10 debounces old', async () => {
+    for (let t = 0; t < 600_000; t += 15_000) {
+      h.updatedAt = new Date(t + 1)
+      await graphLayoutTick(t)
+      if (t < 600_000 - 15_000) expect(h.jobs).toEqual([])
+    }
+    h.updatedAt = new Date(600_001)
+    await graphLayoutTick(600_000)
+    expect(h.jobs).toHaveLength(1)
+  })
+  it('a failed start keeps the request, so the next tick retries', async () => {
+    h.flag = false
+    h.request = { value: 'now' }
+    h.fail = true
+    await expect(graphLayoutTick(0)).rejects.toThrow('boom')
+    expect(h.deleted).toBe(0)
+    expect(h.request).not.toBeNull()
+    h.fail = false
+    await graphLayoutTick(15_000)
+    expect(h.jobs).toHaveLength(1)
+    expect(h.deleted).toBe(1)
   })
 })

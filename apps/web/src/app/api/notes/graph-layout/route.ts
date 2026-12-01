@@ -1,4 +1,4 @@
-/** POST /api/notes/graph-layout: admin asks the worker to recompute the saved graph layout now (no debounce). Returns at once; the worker does the work. */
+/** POST /api/notes/graph-layout: admin asks the worker to recompute the saved layout now if it is stale (no debounce). Returns at once; the worker does the work. */
 import { NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/auth'
 import { requestGraphLayout } from '@/lib/graph-layout'

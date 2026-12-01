@@ -49,6 +49,19 @@ export function planSavedLayout(nodes: PositionedNode[], links: Edge[], enabled:
   return { mode: 'partial', pinned }
 }
 
+/** force-graph's default d3AlphaDecay. */
+const DEFAULT_ALPHA_DECAY = 0.0228
+
+/**
+ * Engine props for the plan. The shortened run applies to the initial load only: once the engine has stopped (`afterLoad`) the
+ * graph gets today's 100 ticks and decay back, so a drag (which reheats the engine) moves the neighbours as it does on main.
+ * Settled runs one tick with a high decay on load: alpha ends near 0.1, about where a 100-tick layout ends, and nodes barely move.
+ */
+export function engineProps(plan: SavedLayoutPlan, afterLoad: boolean): { cooldownTicks: number; d3AlphaDecay: number } {
+  if (plan.mode === 'live' || afterLoad) return { cooldownTicks: 100, d3AlphaDecay: DEFAULT_ALPHA_DECAY }
+  return plan.mode === 'settled' ? { cooldownTicks: 1, d3AlphaDecay: 0.9 } : { cooldownTicks: PARTIAL_TICKS, d3AlphaDecay: DEFAULT_ALPHA_DECAY }
+}
+
 /** Releases the pins once the short simulation has finished, so dragging works as before. */
 export function unpin(pinned: PositionedNode[]): void {
   for (const n of pinned) { delete n.fx; delete n.fy }

@@ -32,12 +32,20 @@ export async function GET(req: NextRequest) {
   const { nodes, links, counts } = await loadGraph(noteWhere, includeSemantic, threshold)
 
   // Saved layout (notes.graph.savedLayout, or ?graph=saved|live for one visit): add the stored x,y; the layout is computed by the worker.
-  const savedLayout = resolveGraphMode(searchParams.get('graph'), await getSetting<boolean>('notes.graph.savedLayout').catch(() => false))
+  // Only a caller that sees the whole default graph gets it: the stored layout covers every note, so a scoped subset would sit off-centre,
+  // and only the whole graph can tell whether the stored layout is stale. Service callers (the gateway tool) never use positions.
+  const wholeGraph = !isService && Object.keys(noteWhere).length === 0 && includeSemantic && threshold === DEFAULT_SEMANTIC_THRESHOLD
+  let savedLayout = wholeGraph && resolveGraphMode(searchParams.get('graph'), await getSetting<boolean>('notes.graph.savedLayout').catch(() => false))
   if (savedLayout) {
-    // Only a caller that sees the whole default graph can tell whether the stored layout is stale.
-    const wholeGraph = Object.keys(noteWhere).length === 0 && includeSemantic && threshold === DEFAULT_SEMANTIC_THRESHOLD
-    const ticks = wholeGraph ? await getSetting<number>('notes.graph.layoutTicks') : 0
-    await attachSavedLayout(nodes, wholeGraph ? graphHash(ticks, nodes, links) : null)
+    // A failure here (database blip, flag on before the migration ran) must not break the live graph.
+    try {
+      const ticks = await getSetting<number>('notes.graph.layoutTicks')
+      await attachSavedLayout(nodes, graphHash(ticks, nodes, links))
+    } catch (e) {
+      console.error('[graph-data] saved layout unavailable:', e)
+      for (const n of nodes) { delete n.x; delete n.y }
+      savedLayout = false
+    }
   }
 
   return NextResponse.json({ nodes, links, counts, savedLayout })

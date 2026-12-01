@@ -143,7 +143,7 @@ export async function getSetting<T = unknown>(key: string, opts: { cached?: bool
 export interface Actor { id: string; role?: string }
 export type ChangeResult = { ok: true; before: unknown; after: unknown } | { ok: false; status: 400 | 403; error: string }
 
-/** The one validated, audited writer (`dco.setting.change` for dco.f.*, else `discord.setting.change`). */
+/** The one validated, audited writer (`dco.setting.change` for dco.f.*, `notes.setting.change` for notes.graph.*, else `discord.setting.change`). */
 export async function changeSetting(key: string, value: unknown, actor: Actor, meta: { reset?: boolean; ipAddress?: string; userAgent?: string } = {}): Promise<ChangeResult> {
   const d = getDef(key)
   if (!d) return { ok: false, status: 400, error: `Unknown setting ${key}` }
@@ -155,7 +155,7 @@ export async function changeSetting(key: string, value: unknown, actor: Actor, m
   await writeRaw(d, value)
   cache.clear()
   try { await (await getRedisClient())?.incr(REV_KEY) } catch { /* a missed bump is covered by the cache's maximum age */ }
-  const action = key.startsWith('dco.f.') ? 'dco.setting.change' : 'discord.setting.change'
+  const action = key.startsWith('dco.f.') ? 'dco.setting.change' : key.startsWith('notes.graph.') ? 'notes.setting.change' : 'discord.setting.change'
   await logAudit({ userId: actor.id, action, target: `setting:${key}`, detail: { key, before, after: value, ...(meta.reset && { reset: true }) }, ipAddress: meta.ipAddress, userAgent: meta.userAgent })
   return { ok: true, before, after: value }
 }

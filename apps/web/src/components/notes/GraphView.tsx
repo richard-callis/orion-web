@@ -4,7 +4,7 @@ import useSWR from 'swr'
 import ForceGraph2D, { type ForceGraphMethods, type LinkObject, type NodeObject } from 'react-force-graph-2d'
 import { Search, X, ArrowLeft } from 'lucide-react'
 import { useRouter } from 'next/navigation'
-import { PARTIAL_TICKS, planSavedLayout, unpin } from './graph-saved-layout'
+import { engineProps, planSavedLayout, unpin } from './graph-saved-layout'
 
 interface HoverTooltip {
   node: GraphNode
@@ -18,7 +18,7 @@ interface GraphNode {
   type: string
   folder: string
   pinned: boolean
-  // Injected at runtime by react-force-graph
+  // From the saved layout (graph-data, when savedLayout) or set by react-force-graph at runtime
   x?: number
   y?: number
 }
@@ -56,6 +56,9 @@ export function GraphView() {
   const { data = null, isLoading: loading } = useSWR<GraphData>(graphParam ? `/api/notes/graph-data?graph=${graphParam}` : '/api/notes/graph-data', { revalidateOnFocus: false })
   // Saved layout: start from the stored positions with no simulation; live (setting off, or too few positions): as before.
   const layoutPlan = useMemo(() => (data ? planSavedLayout(data.nodes, data.links, data.savedLayout === true) : ({ mode: 'live' } as const)), [data])
+  // The data the engine has already stopped on once: the shortened saved-layout run applies to the first load of each data set only.
+  const [stoppedOn, setStoppedOn] = useState<GraphData | null>(null)
+  const engine = engineProps(layoutPlan, data !== null && stoppedOn === data)
   const [searchTerm, setSearchTerm] = useState('')
   const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null)
   const [highlightedNodes, setHighlightedNodes] = useState<Set<string>>(new Set())
@@ -258,8 +261,9 @@ export function GraphView() {
             linkColor={linkColor}
             linkWidth={linkWidth}
             backgroundColor="#0f172a"
-            cooldownTicks={layoutPlan.mode === 'settled' ? 0 : layoutPlan.mode === 'partial' ? PARTIAL_TICKS : 100}
-            onEngineStop={layoutPlan.mode === 'partial' ? () => unpin(layoutPlan.pinned) : undefined}
+            cooldownTicks={engine.cooldownTicks}
+            d3AlphaDecay={engine.d3AlphaDecay}
+            onEngineStop={layoutPlan.mode === 'live' ? undefined : () => { if (layoutPlan.mode === 'partial') unpin(layoutPlan.pinned); setStoppedOn(data) }}
           />
         )}
 

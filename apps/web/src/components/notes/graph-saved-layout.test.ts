@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { planSavedLayout, MAX_MISSING_FRACTION } from './graph-saved-layout'
+import { planSavedLayout, engineProps, MAX_MISSING_FRACTION, PARTIAL_TICKS } from './graph-saved-layout'
 
 const mk = (n: number, positioned: number) => Array.from({ length: n }, (_, i): any => (i < positioned ? { id: `n${i}`, x: i * 10, y: -i * 10 } : { id: `n${i}` }))
 
@@ -36,5 +36,27 @@ describe('planSavedLayout', () => {
     expect(nodes.every(n => n.x === undefined)).toBe(true)
     expect(planSavedLayout(mk(4, 0), [], true)).toEqual({ mode: 'live' })
     expect(planSavedLayout([], [], true)).toEqual({ mode: 'live' })
+  })
+})
+
+describe('planSavedLayout fallback boundary', () => {
+  it('2 of 10 missing is still partial; 3 of 10 falls back to live', () => {
+    expect(planSavedLayout(mk(10, 8), [], true).mode).toBe('partial')
+    expect(planSavedLayout(mk(10, 7), [], true).mode).toBe('live')
+  })
+})
+
+describe('engineProps', () => {
+  it('live: today\'s engine settings, before and after load', () => {
+    expect(engineProps({ mode: 'live' }, false)).toEqual({ cooldownTicks: 100, d3AlphaDecay: 0.0228 })
+    expect(engineProps({ mode: 'live' }, true)).toEqual({ cooldownTicks: 100, d3AlphaDecay: 0.0228 })
+  })
+  it('settled: one quick tick on load, then today\'s settings so a drag reheats the graph as on main', () => {
+    expect(engineProps({ mode: 'settled' }, false)).toEqual({ cooldownTicks: 1, d3AlphaDecay: 0.9 })
+    expect(engineProps({ mode: 'settled' }, true)).toEqual({ cooldownTicks: 100, d3AlphaDecay: 0.0228 })
+  })
+  it('partial: a short run on load, then 100 ticks', () => {
+    expect(engineProps({ mode: 'partial', pinned: [] }, false)).toEqual({ cooldownTicks: PARTIAL_TICKS, d3AlphaDecay: 0.0228 })
+    expect(engineProps({ mode: 'partial', pinned: [] }, true)).toEqual({ cooldownTicks: 100, d3AlphaDecay: 0.0228 })
   })
 })

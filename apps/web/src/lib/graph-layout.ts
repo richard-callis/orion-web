@@ -1,7 +1,7 @@
 /**
  * Saved layout for Notes → Graph (flag notes.graph.savedLayout). The worker runs the same force engine the browser runs
  * (force-graph's: d3-force-3d, link + charge + center, default alphaDecay/velocityDecay, 2 dimensions) headless and
- * stores x,y per note; graph-data serves them. Nothing here runs on a request except the hash and one indexed read.
+ * stores x,y per note; graph-data serves them. Nothing here runs on a request except the hash, one indexed read and, when the layout is stale, one upsert of the recompute request.
  */
 import { createHash } from 'node:crypto'
 import { forceSimulation, forceLink, forceManyBody, forceCenter } from 'd3-force-3d'
@@ -87,5 +87,5 @@ export async function attachSavedLayout(nodes: GraphNode[], currentHash: string 
   const rows = await prisma.noteGraphLayout.findMany({ where: { noteId: { in: nodes.map(n => n.id) } } })
   const byId = new Map(rows.map(r => [r.noteId, r]))
   for (const n of nodes) { const r = byId.get(n.id); if (r) { n.x = r.x; n.y = r.y } }
-  if (currentHash && nodes.length > 0 && (rows.length === 0 || rows.some(r => r.layoutHash !== currentHash))) await requestGraphLayout().catch(() => {})
+  if (currentHash && nodes.length > 0 && (rows.length === 0 || rows.some(r => r.layoutHash !== currentHash))) await requestGraphLayout().catch(e => console.error('[graph-layout] recompute request failed:', e))
 }
