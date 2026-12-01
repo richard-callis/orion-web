@@ -32,7 +32,7 @@ const RECOVERED = ' (recovered)', MIN = 60_000
 
 export interface PvcRow { namespace: string; name: string; phase: string | null; capacity: string | null; storageClass: string | null; volume: string | null }
 /**
- * Longhorn volume health the gateway must add to its `volumes` listing (the contract; absent today: the three Longhorn rules then judge nothing).
+ * Longhorn volume health the gateway must add to its `volumes` listing (the contract, sent by the gateway's volumes and replicas listings; a gateway without them: the three Longhorn rules judge nothing).
  * `state` = .status.state (attached, detached, attaching…); `robustness` = .status.robustness (healthy, degraded, faulted, unknown);
  * `desiredReplicas` = .spec.numberOfReplicas; `healthyReplicas` = the volume's replicas (replicas.longhorn.io with spec.volumeName = the volume) that have spec.healthyAt set and
  * spec.failedAt empty, i.e. rebuilt and in RW mode (a rebuilding or failed replica is not healthy); `attachExpected` = a non-terminated pod in the

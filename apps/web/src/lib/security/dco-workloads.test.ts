@@ -11,7 +11,7 @@ import { syncWorkloads, workloadOf } from './dco-workloads'
 
 const T0 = new Date('2026-11-30T00:00:00Z').getTime(), MIN = 60_000, ENV = 'env-1'
 const at = (min: number) => new Date(T0 + min * MIN)
-type P = { uid: string; name: string; ownerKind?: string | null; ownerName?: string | null; phase?: string; ready?: boolean; restarts?: number; waiting?: string | null; since?: string | null }
+type P = { uid: string; name: string; ownerKind?: string | null; ownerName?: string | null; phase?: string; ready?: boolean; restarts?: number; waiting?: string | null; since?: string | null; deletionTimestamp?: string | null }
 const pod = (p: P) => ({ namespace: 'apps', ownerKind: 'ReplicaSet', ownerName: 'web-5d8f9c', node: 'n1', podIPs: [], hostNetwork: false, phase: 'Running', ready: true, restarts: 0, waiting: null, ...p })
 const node = (name: string, unschedulable: boolean) => ({ name, internalIPs: [], ready: 'True', unschedulable })
 const run = (min: number, pods: ReturnType<typeof pod>[], nodes = [node('n1', false)]) => syncWorkloads(ENV, { pods, nodes }, at(min))
@@ -153,6 +153,50 @@ describe('pending and unready', () => {
     await setting('dco.f.unready.minutes', 3)
     await run(5, [un])
     expect(events()[0]).toMatchObject({ type: 'dco.workload.unready', title: 'Workload is not ready' })
+  })
+  it('skips a terminating pod: a draining pod is not an unready, pending or crash-looping workload', async () => {
+    for (const m of [0, 10, 20]) {
+      const gone = (p: P) => pod({ ...p, deletionTimestamp: at(m + 1).toISOString() }) // the deadline is still ahead of each run
+      await run(m, [gone({ uid: 'a', name: 'web-a', ready: false }), gone({ uid: 'b', name: 'web-b', phase: 'Pending', ready: false }), gone({ uid: 'c', name: 'web-c', restarts: m, waiting: 'CrashLoopBackOff' })])
+    }
+    expect(events()).toHaveLength(0)
+    await run(30, [pod({ uid: 'a', name: 'web-a', ready: false, deletionTimestamp: null })]); await run(40, [pod({ uid: 'a', name: 'web-a', ready: false })])
+    expect(events()).toHaveLength(1) // the same pod without a deletionTimestamp is judged
+  })
+  it('judges a pod stuck terminating: its deletion deadline is more than the unready minutes past', async () => {
+    const stuck = pod({ uid: 'a', name: 'web-a', ready: false, deletionTimestamp: at(-30).toISOString() }) // e.g. a lost node, or a finalizer
+    await run(0, [stuck])
+    expect(events()).toHaveLength(0) // the unready clock starts now
+    await run(11, [stuck])
+    expect(events()).toHaveLength(1)
+    expect(events()[0]).toMatchObject({ type: 'dco.workload.unready', title: 'Workload is not ready' })
+  })
+  it('keeps a raised unready episode open while its pod drains, without judging the pod', async () => {
+    await setting('dco.f.unready.minutes', 3)
+    const un = pod({ uid: 'a', name: 'web-a', ready: false })
+    await run(0, [un]); await run(4, [un])
+    expect(events()[0]).toMatchObject({ title: 'Workload is not ready' })
+    await run(5, [pod({ uid: 'a', name: 'web-a', ready: false, deletionTimestamp: at(6).toISOString() })])
+    expect(events()).toHaveLength(1)
+    expect(events()[0].title).toBe('Workload is not ready')
+  })
+  it('keeps a raised crash-loop episode open while its pod drains, and past its deletion deadline', async () => {
+    const bo = (d?: string) => pod({ uid: 'a', name: 'web-1', waiting: 'CrashLoopBackOff', ready: false, restarts: 4, deletionTimestamp: d ?? null })
+    await run(0, [bo()]); await run(1, [bo()])
+    await run(6, [bo(at(6.5).toISOString())])
+    expect(events()).toHaveLength(1)
+    expect(events()[0].title).toBe('Workload is crash-looping')
+    await run(17, [bo(at(6.5).toISOString())]); await run(18, [bo(at(6.5).toISOString())])
+    expect(events()).toHaveLength(1)
+    expect(events().map(e => e.title)).toEqual(['Workload is crash-looping'])
+  })
+  it('keeps a raised crash-loop episode open while its pod drains between backoffs, with a restart in the window', async () => {
+    const cl = (restarts: number, waiting: string | null, d?: string) => pod({ uid: 'a', name: 'web-1', waiting, ready: false, restarts, deletionTimestamp: d ?? null })
+    await run(0, [cl(4, 'CrashLoopBackOff')]); await run(1, [cl(4, 'CrashLoopBackOff')])
+    await run(2, [cl(6, null)]) // just restarted: no backoff reported, two restarts in the window
+    await run(3, [cl(6, null, at(4).toISOString())])
+    expect(events()).toHaveLength(1)
+    expect(events()[0].title).toBe('Workload is crash-looping')
   })
   it('uses the pod\'s own `since` when the gateway supplies it', async () => {
     await run(0, [pod({ uid: 'a', name: 'web-a', phase: 'Pending', ready: false, since: at(-30).toISOString() })])

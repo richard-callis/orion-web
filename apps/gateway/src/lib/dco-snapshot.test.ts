@@ -30,7 +30,7 @@ case "$2" in
     f="$2" ;;
   *) f="$2" ;;
 esac
-[ -n "$BIG" ] && [ "$2" = pods ] && { yes 'u-1 default p ReplicaSet p node-01 10.244.0.5 <none> Running True 2026-01-01T00:00:00Z 2026-01-01T00:00:00Z 0 <none> <none> <none>' | head -c 17000000; exit 0; }
+[ -n "$BIG" ] && [ "$2" = pods ] && { yes 'u-1 default p ReplicaSet p node-01 10.244.0.5 <none> Running True 2026-01-01T00:00:00Z 2026-01-01T00:00:00Z 0 <none> <none> <none> <none>' | head -c 17000000; exit 0; }
 cat "$FIXDIR/$f"
 `)
   chmodSync(path.join(dir, 'kubectl'), 0o755)
@@ -45,13 +45,13 @@ beforeEach(() => {
   fix('nodes', 'node-01 10.0.0.11 True <none> <none>\nnode-02 10.0.0.12 Unknown true 2026-01-08T00:00:00Z\nnode-03 10.0.0.13 <none> false <none>\n')
   // After hostNetwork: phase, the Ready condition, its transition time, creationTimestamp, restart counts (containers, init), waiting reasons (init, containers).
   fix('pods', [
-    'u-1 kube-system coredns-abc ReplicaSet coredns-abc node-01 10.244.0.5 <none> Running True 2026-01-02T00:00:00Z 2026-01-01T00:00:00Z 0 <none> <none> <none>',
-    'u-2 kube-system kube-proxy-x DaemonSet kube-proxy node-02 10.0.0.12 true Running False 2026-01-03T00:00:00Z 2026-01-01T00:00:00Z 3,0,2 1 <none> CrashLoopBackOff',
-    'u-3 default job-1 <none> <none> <none> <none> <none> Pending <none> <none> 2026-01-04T00:00:00Z <none> <none> <none> <none>',
-    'u-4 default dual-1 StatefulSet dual node-01 10.244.0.9,fd00::9 <none> <none> <none> <none> <none> <none> <none> <none> <none>',
-    'u-5 default init-1 ReplicaSet init-1 node-01 10.244.0.10 <none> Pending False 2026-01-05T00:00:00Z 2026-01-01T00:00:00Z 0 4 ImagePullBackOff PodInitializing',
-    'u-6 default two-1 ReplicaSet two-1 node-01 10.244.0.11 <none> Running False 2026-01-06T00:00:00Z 2026-01-01T00:00:00Z 1,1 <none> <none> ImagePullBackOff,CrashLoopBackOff',
-    'u-7 default odd-1 ReplicaSet odd-1 node-01 10.244.0.12 <none> Running True 2026-01-07T00:00:00Z 2026-01-01T00:00:00Z 1,x <none> <none> <none>',
+    'u-1 kube-system coredns-abc ReplicaSet coredns-abc node-01 10.244.0.5 <none> Running True 2026-01-02T00:00:00Z 2026-01-01T00:00:00Z 0 <none> <none> <none> <none>',
+    'u-2 kube-system kube-proxy-x DaemonSet kube-proxy node-02 10.0.0.12 true Running False 2026-01-03T00:00:00Z 2026-01-01T00:00:00Z 3,0,2 1 <none> CrashLoopBackOff <none>',
+    'u-3 default job-1 <none> <none> <none> <none> <none> Pending <none> <none> 2026-01-04T00:00:00Z <none> <none> <none> <none> <none>',
+    'u-4 default dual-1 StatefulSet dual node-01 10.244.0.9,fd00::9 <none> <none> <none> <none> <none> <none> <none> <none> <none> 2026-11-30T01:02:03Z',
+    'u-5 default init-1 ReplicaSet init-1 node-01 10.244.0.10 <none> Pending False 2026-01-05T00:00:00Z 2026-01-01T00:00:00Z 0 4 ImagePullBackOff PodInitializing <none>',
+    'u-6 default two-1 ReplicaSet two-1 node-01 10.244.0.11 <none> Running False 2026-01-06T00:00:00Z 2026-01-01T00:00:00Z 1,1 <none> <none> ImagePullBackOff,CrashLoopBackOff <none>',
+    'u-7 default odd-1 ReplicaSet odd-1 node-01 10.244.0.12 <none> Running True 2026-01-07T00:00:00Z 2026-01-01T00:00:00Z 1,x <none> <none> <none> <none>',
   ].join('\n') + '\n')
   // Tab-separated jsonpath: a blank cell is a real value (empty storage class, no capacity, no volume).
   fix('persistentvolumeclaims', 'apps\tdata-0\tBound\t10Gi\tlonghorn\tpvc-1111\napps\tdata-1\tPending\t\t\t\nweb\tcache\tLost\t1Gi\t\tpvc-2222\napps\tstatic\tPending\t\t\t\n')
@@ -80,7 +80,23 @@ beforeEach(() => {
     ['bk-6', st({ state: 'Error', progress: 0, volumeName: 'vol-a', error: 'line one\nline two\tx', messages: { error: 'line one\nline two\ttabbed a b c d e f g h' } })],
     ['bk-7', ''],
   ))
-  fix('volumes.longhorn.io', tsv(['vol-a', '6000000000', '5000000000', labels], ['vol-b', '1', '0', '']))
+  // name, size, actualSize, labels, state, robustness, numberOfReplicas, one "<podStatus>," per workload, lastPodRefAt.
+  fix('volumes.longhorn.io', tsv(
+    ['vol-a', '6000000000', '5000000000', labels, 'attached', 'degraded', '3', 'Running,', ''],
+    ['vol-b', '1', '0', '', 'detached', 'unknown', '', '', ''],
+    ['vol-c', '10', '1', '', 'attached', 'healthy', '1', 'Running,', ''], // a one-replica volume by design
+    ['vol-d', '10', '1', '', 'detached', 'unknown', '2', 'Succeeded,', ''], // only a finished pod
+    ['vol-e', '10', '1', '', 'detached', 'unknown', '2', 'Running,', '2026-11-29T00:00:00Z'], // a stale workloadsStatus entry, but lastPodRefAt says no workload any more
+    ['vol-f', '10', '1', '', 'detached', 'unknown', '2', 'Pending,', ''], // a workload still wants it
+  ))
+  // volumeName, healthyAt, failedAt, deletionTimestamp, active: only a started, not failed, not deleting, not inactive replica counts.
+  const H = '2026-11-29T00:00:00Z'
+  fix('replicas.longhorn.io', tsv(
+    ['vol-a', H, '', '', 'true'], ['vol-a', H, '', '', ''], ['vol-a', H, '2026-11-30T00:00:00Z', '', 'true'], // healthy; healthy (older Longhorn: no active); failed
+    ['vol-a', '', '', '', 'true'], // rebuilding: no healthyAt yet
+    ['vol-a', H, '', '2026-11-30T00:00:00Z', 'true'], ['vol-a', H, '', '', 'false'], // being deleted; inactive (live migration)
+    ['vol-c', H, '', '', 'true'], ['vol-d', '', '2026-11-30T00:00:00Z', '', 'true'],
+  ))
   fix('recurringjobs.longhorn.io', tsv(
     ['nightly', st({ task: 'backup', retain: 7, groups: ['default', 'extra'], cron: '0 2 * * *' })],
     ['tabbed', st({ task: 'snapshot', retain: 3, groups: [], cron: '0\t2 * * *' })],
@@ -97,11 +113,12 @@ describe('collectSnapshot', () => {
     ])
     expect(s.pods[0]).toEqual({
       uid: 'u-1', namespace: 'kube-system', name: 'coredns-abc', ownerKind: 'ReplicaSet', ownerName: 'coredns-abc', node: 'node-01', podIPs: ['10.244.0.5'], hostNetwork: false,
-      phase: 'Running', ready: true, restarts: 0, waiting: null, since: '2026-01-02T00:00:00Z',
+      phase: 'Running', ready: true, restarts: 0, waiting: null, since: '2026-01-02T00:00:00Z', deletionTimestamp: null,
     })
     expect(s.pods[1].hostNetwork).toBe(true)
     expect(s.pods[2]).toMatchObject({ ownerKind: null, ownerName: null, node: null, podIPs: [] })
     expect(s.pods[3].podIPs).toEqual(['10.244.0.9', 'fd00::9'])
+    expect(s.pods[3].deletionTimestamp).toBe('2026-11-30T01:02:03Z')
     expect(s.longhorn.ok).toBe(true)
     const bk = s.longhorn.items.backups!
     expect(bk).toHaveLength(7)
@@ -117,8 +134,12 @@ describe('collectSnapshot', () => {
     expect(bk[5].error).toBe('line one\nline two\tx')
     expect(bk[6]).toEqual({ name: 'bk-7', state: null, progress: null, volume: null, size: null, createdAt: null, messages: null, error: null })
     expect(bk[5].messages).toEqual({ error: 'line one\nline two\ttabbed a b c d e f g h' })
-    expect(s.longhorn.items.volumes![0]).toEqual({ name: 'vol-a', size: 6000000000, actualSize: 5000000000, recurringJobs: ['recurring-job-group.longhorn.io/default', 'recurring-job.longhorn.io/nightly'] })
-    expect(s.longhorn.items.volumes![1].recurringJobs).toEqual([])
+    const vols = s.longhorn.items.volumes!
+    expect(vols[0]).toEqual({ name: 'vol-a', size: 6000000000, actualSize: 5000000000, recurringJobs: ['recurring-job-group.longhorn.io/default', 'recurring-job.longhorn.io/nightly'], state: 'attached', robustness: 'degraded', desiredReplicas: 3, healthyReplicas: 2, attachExpected: true })
+    expect(vols[1]).toMatchObject({ recurringJobs: [], state: 'detached', robustness: 'unknown', desiredReplicas: null, healthyReplicas: 0, attachExpected: false })
+    expect(vols[2]).toMatchObject({ robustness: 'healthy', desiredReplicas: 1, healthyReplicas: 1, attachExpected: true }) // replica-1 volume: healthy at 1 of 1
+    expect(vols.slice(3).map(v => v.attachExpected)).toEqual([false, false, true]) // finished pod only; stale entry with lastPodRefAt; Pending, no lastPodRefAt
+    expect(vols[3].healthyReplicas).toBe(0)
     expect(s.longhorn.items.recurringJobs).toEqual([
       { name: 'nightly', task: 'backup', retain: 7, groups: ['default', 'extra'], cron: '0 2 * * *' },
       { name: 'tabbed', task: 'snapshot', retain: 3, groups: [], cron: '0\t2 * * *' },
@@ -145,13 +166,17 @@ describe('collectSnapshot', () => {
     const cols = (l: { args: string[] }) => l.args.find(a => a.startsWith('custom-columns='))!
     expect(cols(LISTINGS.nodes)).toContain('.spec.unschedulable')
     expect(cols(LISTINGS.nodes)).toContain('.spec.taints[?(@.key=="node.kubernetes.io/unschedulable")].timeAdded')
-    for (const f of ['.status.phase', '.status.conditions[?(@.type=="Ready")].status', '.status.containerStatuses[*].restartCount', '.status.initContainerStatuses[*].restartCount', 'state.waiting.reason', '.metadata.creationTimestamp']) expect(cols(LISTINGS.pods)).toContain(f)
+    for (const f of ['.status.phase', '.status.conditions[?(@.type=="Ready")].status', '.status.containerStatuses[*].restartCount', '.status.initContainerStatuses[*].restartCount', 'state.waiting.reason', '.metadata.creationTimestamp', '.metadata.deletionTimestamp']) expect(cols(LISTINGS.pods)).toContain(f)
     expect(cols(LISTINGS.pods)).not.toContain('ContainersReady')
     for (const l of [LISTINGS.nodes, LISTINGS.pods]) expect(l.args.join(' ')).not.toMatch(/secret|\.data/i)
+    const jp = (l: { args: string[] }) => l.args.find(a => a.startsWith('jsonpath='))!
+    for (const f of ['{.status.state}', '{.status.robustness}', '{.spec.numberOfReplicas}', '{range .status.kubernetesStatus.workloadsStatus[*]}{.podStatus}{","}{end}', '{.status.kubernetesStatus.lastPodRefAt}']) expect(jp(LISTINGS.volumes)).toContain(f)
+    for (const f of ['{.spec.volumeName}', '{.spec.healthyAt}', '{.spec.failedAt}', '{.metadata.deletionTimestamp}', '{.spec.active}']) expect(jp(LISTINGS.replicas)).toContain(f)
+    expect(LISTINGS.replicas.args).toContain('longhorn-system')
   })
 
   it('returns a 3000-pod listing (>256 KB) untruncated', async () => {
-    const line = (i: number) => `uid-${String(i).padStart(5, '0')} workloads app-${i}-6d9f7b8c5-abcde ReplicaSet app-${i}-6d9f7b8c5 node-0${i % 3} 10.244.${i % 250}.${i % 200} <none> Running True 2026-01-01T00:00:00Z 2026-01-01T00:00:00Z 0 <none> <none> <none>`
+    const line = (i: number) => `uid-${String(i).padStart(5, '0')} workloads app-${i}-6d9f7b8c5-abcde ReplicaSet app-${i}-6d9f7b8c5 node-0${i % 3} 10.244.${i % 250}.${i % 200} <none> Running True 2026-01-01T00:00:00Z 2026-01-01T00:00:00Z 0 <none> <none> <none> <none>`
     const text = Array.from({ length: 3000 }, (_, i) => line(i)).join('\n') + '\n'
     expect(text.length).toBeGreaterThan(256 * 1024)
     fix('pods', text)
@@ -171,8 +196,8 @@ describe('collectSnapshot', () => {
     await expect(collectSnapshot()).rejects.toThrow(/nodes: unparsable kubectl row \(4 of 5 columns\)/)
     fix('nodes', 'node-01 10.0.0.11 True <none> <none>\n')
     fix('pods', 'u-1 default p ReplicaSet p node-01 10.244.0.5 <none>\n')
-    await expect(collectSnapshot()).rejects.toThrow(/pods: unparsable kubectl row \(8 of 16 columns\)/)
-    fix('pods', 'u-1 default p ReplicaSet p node-01 10.244.0.5 <none> Running True 2026-01-01T00:00:00Z 2026-01-01T00:00:00Z 0 <none> <none> <none>\n')
+    await expect(collectSnapshot()).rejects.toThrow(/pods: unparsable kubectl row \(8 of 17 columns\)/)
+    fix('pods', 'u-1 default p ReplicaSet p node-01 10.244.0.5 <none> Running True 2026-01-01T00:00:00Z 2026-01-01T00:00:00Z 0 <none> <none> <none> <none>\n')
     fix('backups.longhorn.io', 'bk-1\tInProgress\t37\tvol-a\n')
     const s = await collectSnapshot()
     expect(s.longhorn.ok).toBe(false)
@@ -180,7 +205,7 @@ describe('collectSnapshot', () => {
   })
 
   it('names a Longhorn map parse failure per listing and still returns nodes and pods', async () => {
-    fix('volumes.longhorn.io', 'vol-a\t6000000000\t5000000000\tnot json\n')
+    fix('volumes.longhorn.io', 'vol-a\t6000000000\t5000000000\tnot json\tattached\thealthy\t3\t\t\n')
     const s = await collectSnapshot()
     expect(s.nodes).toHaveLength(3)
     expect(s.pods).toHaveLength(7)
@@ -197,7 +222,17 @@ describe('collectSnapshot', () => {
     expect(s.pods).toHaveLength(7)
     expect(s.longhorn.ok).toBe(false)
     expect(s.longhorn.error).toMatch(/doesn't have a resource type/)
-    expect(s.longhorn.items).toEqual({ backups: null, volumes: null, recurringJobs: null })
+    expect(s.longhorn.items).toEqual({ backups: null, volumes: null, recurringJobs: null }) // no replica listing leaks into the items
+  })
+
+  it('keeps the volumes, with null healthyReplicas, when only the replicas listing fails', async () => {
+    fix('replicas.longhorn.io', 'vol-a\n')
+    const s = await collectSnapshot()
+    expect(s.longhorn.ok).toBe(true) // backups and volumes were read: backup tracking goes on
+    expect(s.longhorn.error).toMatch(/^replicas: unparsable kubectl row/)
+    expect(s.longhorn.items.volumes).toHaveLength(6)
+    expect(s.longhorn.items.volumes!.every(v => v.healthyReplicas === null)).toBe(true)
+    expect(s.longhorn.items.volumes![0]).toMatchObject({ state: 'attached', desiredReplicas: 3 })
   })
 
   it('reports an RBAC failure from the Error line, not a leading warning', async () => {
@@ -215,7 +250,7 @@ describe('collectSnapshot', () => {
     expect(s.longhorn.error).toMatch(/^backups: .*Forbidden/)
     expect(s.longhorn.error).not.toMatch(/volumes|recurringJobs/)
     expect(s.longhorn.items.backups).toBeNull()
-    expect(s.longhorn.items.volumes).toHaveLength(2)
+    expect(s.longhorn.items.volumes).toHaveLength(6)
     expect(s.longhorn.items.recurringJobs).toHaveLength(2)
     expect(s.nodes).toHaveLength(3)
     expect(s.pods).toHaveLength(7)

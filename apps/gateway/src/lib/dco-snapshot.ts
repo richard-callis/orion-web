@@ -50,13 +50,19 @@ export const LISTINGS = {
     '.status.phase', '.status.conditions[?(@.type=="Ready")].status', '.status.conditions[?(@.type=="Ready")].lastTransitionTime', '.metadata.creationTimestamp',
     '.status.containerStatuses[*].restartCount', '.status.initContainerStatuses[*].restartCount',
     '.status.initContainerStatuses[*].state.waiting.reason', '.status.containerStatuses[*].state.waiting.reason',
+    // Set while the pod is terminating (draining); F2 must not treat that as unready.
+    '.metadata.deletionTimestamp',
   ]),
   pvcs: tabList('pvcs', 'persistentvolumeclaims', ['.metadata.namespace', '.metadata.name', '.status.phase', '.status.capacity.storage', '.spec.storageClassName', '.spec.volumeName']),
   // One "e<ready>," token per endpoint (not per address): etrue, efalse, or a bare e when ready is nil (counts as ready, per the API). A slice with `endpoints: null` gives an empty cell.
   endpointSlices: tabList('endpointSlices', 'endpointslices.discovery.k8s.io', ['.metadata.namespace', '.addressType', '.metadata.labels', '{range .endpoints[*]}{"e"}{.conditions.ready}{","}{end}']),
   certificates: list('certificates', 'certificates.cert-manager.io', ['.metadata.namespace', '.metadata.name', '.status.conditions[?(@.type=="Ready")].status', '.status.notAfter', '.status.renewalTime']),
   backups: tabList('backups', 'backups.longhorn.io', ['.metadata.name', '.status'], LH),
-  volumes: tabList('volumes', 'volumes.longhorn.io', ['.metadata.name', '.spec.size', '.status.actualSize', '.metadata.labels'], LH),
+  // DCO-F3 health: state, robustness, desired replica count, one "<podStatus>," token per workload referencing the volume (kubernetesStatus.workloadsStatus), and lastPodRefAt (set once none does).
+  volumes: tabList('volumes', 'volumes.longhorn.io', ['.metadata.name', '.spec.size', '.status.actualSize', '.metadata.labels', '.status.state', '.status.robustness', '.spec.numberOfReplicas',
+    '{range .status.kubernetesStatus.workloadsStatus[*]}{.podStatus}{","}{end}', '.status.kubernetesStatus.lastPodRefAt'], LH),
+  // The Volume status has no replica count, so healthy replicas come from the replica objects (read-only): healthy = healthyAt set, no failedAt, not being deleted and not an inactive (live-migration) replica.
+  replicas: tabList('replicas', 'replicas.longhorn.io', ['.spec.volumeName', '.spec.healthyAt', '.spec.failedAt', '.metadata.deletionTimestamp', '.spec.active'], LH),
   recurringJobs: tabList('recurringJobs', 'recurringjobs.longhorn.io', ['.metadata.name', '.spec'], LH),
 } as const
 
@@ -117,6 +123,8 @@ export interface Snapshot {
   pods: Array<{
     uid: string; namespace: string; name: string; ownerKind: string | null; ownerName: string | null; node: string | null; podIPs: string[]; hostNetwork: boolean
     phase: string | null; ready: boolean | null; restarts: number | null; waiting: string | null; since: string | null
+    /** Set while the pod is terminating (draining); null otherwise. */
+    deletionTimestamp: string | null
   }>
   /** DCO-F1 listings. Each is null when it failed (CRD absent, Forbidden, too large); none holds a Secret. */
   cluster: {
@@ -147,7 +155,14 @@ export interface Snapshot {
     /** A listing that failed is null, which is not the same as [] (none exist). */
     items: {
       backups: Array<{ name: string; state: string | null; progress: number | null; volume: string | null; size: number | null; createdAt: string | null; messages: Record<string, unknown> | null; error: string | null }> | null
-      volumes: Array<{ name: string; size: number | null; actualSize: number | null; recurringJobs: string[] }> | null
+      /**
+       * state/robustness: .status.state/.status.robustness; desiredReplicas: .spec.numberOfReplicas; healthyReplicas: the volume's replica
+       * objects with healthyAt set and no failedAt, not being deleted and not inactive (null when the replicas listing failed, named in
+       * error; ok is unaffected); attachExpected: a workload still references the volume (a non-finished podStatus and no lastPodRefAt),
+       * so a detached one is a fault, not a scaled-down workload; a stale workloadsStatus entry is ignored because Longhorn sets
+       * lastPodRefAt once no pod uses the volume.
+       */
+      volumes: Array<{ name: string; size: number | null; actualSize: number | null; recurringJobs: string[]; state: string | null; robustness: string | null; desiredReplicas: number | null; healthyReplicas: number | null; attachExpected: boolean }> | null
       recurringJobs: Array<{ name: string; task: string | null; retain: number | null; groups: string[]; cron: string | null }> | null
     }
   }
@@ -169,7 +184,7 @@ const exec = async <T = string[]>(l: Listing, map: (r: string[]) => T = (r => r)
 /**
  * Nodes and pods must succeed (a failure, including output over maxBuffer, rejects).
  * Longhorn and the cluster listings (PVCs, EndpointSlices, cert-manager Certificates) are best-effort:
- * a listing that is absent, forbidden, too large or unparsable is null and its block has ok=false;
+ * a listing that is absent, forbidden, too large or unparsable is null and its block has ok=false (a failed replicas listing only nulls healthyReplicas and is named in error; ok is unaffected);
  * nodes and pods are still returned.
  */
 export async function collectSnapshot(): Promise<Snapshot> {
@@ -190,20 +205,25 @@ export async function collectSnapshot(): Promise<Snapshot> {
         const st = jsonMap(status) ?? {}
         return { name, state: str(st.state), progress: numOf(st.progress), volume: str(st.volumeName), size: numOf(st.size), createdAt: str(st.backupCreatedAt), messages: asMap(st.messages), error: str(st.error) }
       }),
-      exec(LISTINGS.volumes, ([name, size, actualSize, labels]) => ({
+      exec(LISTINGS.volumes, ([name, size, actualSize, labels, state, robustness, desired, workloads, lastPodRef]) => ({
         name, size: num(size), actualSize: num(actualSize), recurringJobs: Object.keys(jsonMap(labels) ?? {}).filter(k => k.startsWith('recurring-job')),
+        state: val(state), robustness: val(robustness), desiredReplicas: num(desired),
+        attachExpected: val(lastPodRef) === null && csv(workloads).some(p => p !== '' && p !== 'Succeeded' && p !== 'Failed'),
       })),
       exec(LISTINGS.recurringJobs, ([name, spec]) => {
         const sp = jsonMap(spec) ?? {}
         return { name, task: str(sp.task), retain: numOf(sp.retain), groups: Array.isArray(sp.groups) ? sp.groups.filter((g): g is string => typeof g === 'string' && g !== '') : [], cron: str(sp.cron) }
       }),
+      exec(LISTINGS.replicas, ([volume, healthyAt, failedAt, deleting, active]) => ({ volume, healthy: val(healthyAt) !== null && val(failedAt) === null && val(deleting) === null && val(active) !== 'false' })),
     ]),
   ])
   const failures = (rs: PromiseSettledResult<unknown>[]) => rs.flatMap(r => r.status === 'rejected' ? [(r.reason as Error).message] : [])
-  const failed = failures(lh), clFailed = failures(cl)
+  const failed = failures(lh.slice(0, 3)), replicaFailed = failures([lh[3]]), clFailed = failures(cl)
   const names = ['pvcs', 'endpointSlices', 'certificates'] as const
   const errors: Snapshot['cluster']['errors'] = {}
   cl.forEach((r, i) => { if (r.status === 'rejected') errors[names[i]] = (r.reason as Error).message })
+  const healthy = new Map<string, number>() // volume → healthy replicas, when the replicas listing worked
+  if (lh[3].status === 'fulfilled') for (const r of lh[3].value) healthy.set(r.volume, (healthy.get(r.volume) ?? 0) + (r.healthy ? 1 : 0))
   const families = new Map<string, Map<string, { ready: number; notReady: number }>>()
   const services = new Map<string, { namespace: string; service: string; ready: number; notReady: number; headless: boolean; managedBy: string | null }>()
   if (cl[1].status === 'fulfilled') {
@@ -225,9 +245,9 @@ export async function collectSnapshot(): Promise<Snapshot> {
   }
   return {
     nodes: nodes.map(([name, ips, ready, unschedulable, cordonedAt]) => ({ name, internalIPs: csv(ips), ready: condition(ready), unschedulable: unschedulable === 'true', unschedulableSince: val(cordonedAt) })),
-    pods: pods.map(([uid, namespace, name, ownerKind, ownerName, node, ips, hostNet, phase, ready, readySince, created, restarts, initRestarts, initWaiting, waiting]) => ({
+    pods: pods.map(([uid, namespace, name, ownerKind, ownerName, node, ips, hostNet, phase, ready, readySince, created, restarts, initRestarts, initWaiting, waiting, deleting]) => ({
       uid, namespace, name, ownerKind: val(ownerKind), ownerName: val(ownerName), node: val(node), podIPs: csv(ips), hostNetwork: hostNet === 'true',
-      phase: val(phase), ready: triState(ready), restarts: sumCounts(restarts, initRestarts), waiting: waitingReason(initWaiting, waiting), since: val(phase) === 'Pending' ? val(created) : val(readySince) ?? val(created),
+      phase: val(phase), ready: triState(ready), restarts: sumCounts(restarts, initRestarts), waiting: waitingReason(initWaiting, waiting), since: val(phase) === 'Pending' ? val(created) : val(readySince) ?? val(created), deletionTimestamp: val(deleting),
     })),
     cluster: {
       ok: clFailed.length === 0,
@@ -241,10 +261,10 @@ export async function collectSnapshot(): Promise<Snapshot> {
     },
     longhorn: {
       ok: failed.length === 0,
-      ...(failed.length ? { error: failed.join('; ') } : {}),
+      ...(failed.length || replicaFailed.length ? { error: [...failed, ...replicaFailed].join('; ') } : {}),
       items: {
         backups: lh[0].status === 'fulfilled' ? lh[0].value : null,
-        volumes: lh[1].status === 'fulfilled' ? lh[1].value : null,
+        volumes: lh[1].status === 'fulfilled' ? lh[1].value.map(v => ({ ...v, healthyReplicas: lh[3].status === 'fulfilled' ? healthy.get(v.name) ?? 0 : null })) : null,
         recurringJobs: lh[2].status === 'fulfilled' ? lh[2].value : null,
       },
     },
