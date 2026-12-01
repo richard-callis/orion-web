@@ -7,20 +7,12 @@
  * Query params:
  *   includeSemantic=true|false — include semantic edges (default: true)
  *   threshold=0.XX — minimum similarity score for semantic edges (default: 0.5)
+ *   graph=saved|live — use / ignore the stored layout for this request (default: setting notes.graph.savedLayout)
  */
 import { NextRequest, NextResponse } from 'next/server'
-import { prisma } from '@/lib/db'
-import { computeOutgoingEdges } from '@/lib/wiki-links'
 import { requireServiceAuth } from '@/lib/auth'
-
-interface NoteRow {
-  id: string
-  title: string
-  content: string | null
-  type: string
-  folder: string
-  pinned: boolean
-}
+import { getSetting } from '@/lib/settings-registry'
+import { attachSavedLayout, DEFAULT_SEMANTIC_THRESHOLD, graphHash, loadGraph, resolveGraphMode } from '@/lib/graph-layout'
 
 export const dynamic = 'force-dynamic'
 
@@ -37,51 +29,24 @@ export async function GET(req: NextRequest) {
     ? { OR: [{ createdBy: caller.id }, { createdBy: null }] }
     : {}
 
-  const notes = await prisma.note.findMany({
-    where: Object.keys(noteWhere).length ? noteWhere : undefined,
-    orderBy: { updatedAt: 'desc' },
-    take: 2000,
-  })
+  const { nodes, links, counts } = await loadGraph(noteWhere, includeSemantic, threshold)
 
-  const nodes = notes.map((n: any) => ({
-    id: n.id,
-    title: n.title,
-    type: n.type,
-    folder: n.folder,
-    pinned: n.pinned,
-  }))
-
-  // Wikilink edges (existing)
-  const wikilinkEdges = computeOutgoingEdges(
-    notes.map((n: any) => ({ id: n.id, title: n.title, content: n.content ?? '' })),
-  ).map(e => ({
-    source: e.source,
-    target: e.target,
-    type: 'wikilink',
-  }))
-
-  // Semantic edges (new)
-  let semanticLinks: Array<{ source: string; target: string; type: 'semantic'; score: number }> = []
-  if (includeSemantic) {
-    // SOC2: scope edges to notes already in the (possibly caller-scoped)
-    // `notes` set above — otherwise an edge to/from a note the caller can't
-    // see would leak that note's id even though its title/content stay hidden.
-    const noteIds = notes.map((n: any) => n.id)
-    const connections = await prisma.semanticConnection.findMany({
-      select: { sourceNoteId: true, targetNoteId: true, score: true },
-      where: { score: { gte: threshold }, sourceNoteId: { in: noteIds }, targetNoteId: { in: noteIds } },
-      orderBy: { score: 'desc' },
-      take: 5000,
-    })
-    semanticLinks = connections.map((c: any) => ({
-      source: c.sourceNoteId,
-      target: c.targetNoteId,
-      type: 'semantic',
-      score: c.score,
-    }))
+  // Saved layout (notes.graph.savedLayout, or ?graph=saved|live for one visit): add the stored x,y; the layout is computed by the worker.
+  // Only a caller that sees the whole default graph gets it: the stored layout covers every note, so a scoped subset would sit off-centre,
+  // and only the whole graph can tell whether the stored layout is stale. Service callers (the gateway tool) never use positions.
+  const wholeGraph = !isService && Object.keys(noteWhere).length === 0 && includeSemantic && threshold === DEFAULT_SEMANTIC_THRESHOLD
+  let savedLayout = wholeGraph && resolveGraphMode(searchParams.get('graph'), await getSetting<boolean>('notes.graph.savedLayout').catch(() => false))
+  if (savedLayout) {
+    // A failure here (database blip, flag on before the migration ran) must not break the live graph.
+    try {
+      const ticks = await getSetting<number>('notes.graph.layoutTicks')
+      await attachSavedLayout(nodes, graphHash(ticks, nodes, links))
+    } catch (e) {
+      console.error('[graph-data] saved layout unavailable:', e)
+      for (const n of nodes) { delete n.x; delete n.y }
+      savedLayout = false
+    }
   }
 
-  const links = [...wikilinkEdges, ...semanticLinks]
-
-  return NextResponse.json({ nodes, links, counts: { wikilinks: wikilinkEdges.length, semantic: semanticLinks.length } })
+  return NextResponse.json({ nodes, links, counts, savedLayout })
 }

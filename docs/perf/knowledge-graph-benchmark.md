@@ -54,4 +54,4 @@ Behind a query flag first; items 1 and 2 are visual changes that need owner appr
 
 - WebGL (`sigma` variant): the harness exists (`sigma.mjs`, ForceAtlas2 in its worker, own settled signal) but could not be measured: headless Chromium in this sandbox has no WebGL context (no GPU, SwiftShader unavailable), so every run errors out immediately. Run it on a machine with WebGL.
 - Layout in a Web Worker for d3-force and a WASM layout build: neither was built or tested. A GPU run of the canvas variants was also not possible here.
-- Production changes and the flag: none made; the default UI is unchanged.
+- Production changes: the `warm` variant is now implemented behind `notes.graph.savedLayout` (default off; `?graph=saved|live` overrides it per visit): the worker stores x,y per note and the graph opens without the client simulation. The default UI is unchanged. Top-k edges and the other variants are still not implemented.

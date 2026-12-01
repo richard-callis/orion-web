@@ -13,7 +13,7 @@ import seed from '../../prisma/seed/discord-settings.json'
 
 export interface SettingDef {
   key: string; group: string; label: string; description: string
-  type: 'int' | 'enum' | 'stringList' | 'quietHours' | 'severityBands' | 'routeTemplate'
+  type: 'int' | 'bool' | 'enum' | 'stringList' | 'quietHours' | 'severityBands' | 'routeTemplate'
   default: unknown; min?: number; max?: number; values?: string[]
   store?: 'security'
   changedBy: 'admin'
@@ -23,7 +23,7 @@ const byKey = new Map(SETTINGS.map(d => [d.key, d]))
 export const getDef = (key: string) => byKey.get(key)
 
 /** Keys the registry owns, registered or not: the generic settings routes must not write them. */
-export const isRegistryKey = (key: string) => /^(discord\.|alerting\.|dco\.f\.)/.test(key) || key === 'socQuietHours'
+export const isRegistryKey = (key: string) => /^(discord\.|alerting\.|dco\.f\.|notes\.graph\.)/.test(key) || key === 'socQuietHours'
 export const REGISTRY_KEY_ERROR = (key: string) => `${key} is managed by the settings registry (Settings → Discord & alerting)`
 
 /** Severity band names, highest first. Info has no lower bound (everything below Low). */
@@ -40,6 +40,7 @@ const NAME = /^[A-Za-z0-9_./-]{1,253}$/
 export function validSetting(d: SettingDef, v: unknown): boolean {
   switch (d.type) {
     case 'int': return Number.isInteger(v) && (v as number) >= (d.min ?? -Infinity) && (v as number) <= (d.max ?? Infinity)
+    case 'bool': return typeof v === 'boolean'
     case 'enum': return typeof v === 'string' && !!d.values?.includes(v)
     case 'stringList': return Array.isArray(v) && v.length <= 200 && v.every(x => typeof x === 'string' && NAME.test(x))
     case 'quietHours': {
@@ -69,6 +70,7 @@ const decode = (d: SettingDef, raw: unknown) => {
 export function describeSetting(d: SettingDef): string {
   switch (d.type) {
     case 'int': return `${d.key} must be an integer from ${d.min ?? '-∞'} to ${d.max ?? '∞'}`
+    case 'bool': return `${d.key} must be true or false`
     case 'enum': return `${d.key} must be one of: ${(d.values ?? []).join(', ')}`
     case 'stringList': return `${d.key} must be a list of names (letters, digits, . _ / -)`
     case 'quietHours': return `${d.key}: expected {"start":"HH:MM","end":"HH:MM","enabled":true|false}`
@@ -141,7 +143,7 @@ export async function getSetting<T = unknown>(key: string, opts: { cached?: bool
 export interface Actor { id: string; role?: string }
 export type ChangeResult = { ok: true; before: unknown; after: unknown } | { ok: false; status: 400 | 403; error: string }
 
-/** The one validated, audited writer (`dco.setting.change` for dco.f.*, else `discord.setting.change`). */
+/** The one validated, audited writer (`dco.setting.change` for dco.f.*, `notes.setting.change` for notes.graph.*, else `discord.setting.change`). */
 export async function changeSetting(key: string, value: unknown, actor: Actor, meta: { reset?: boolean; ipAddress?: string; userAgent?: string } = {}): Promise<ChangeResult> {
   const d = getDef(key)
   if (!d) return { ok: false, status: 400, error: `Unknown setting ${key}` }
@@ -153,7 +155,7 @@ export async function changeSetting(key: string, value: unknown, actor: Actor, m
   await writeRaw(d, value)
   cache.clear()
   try { await (await getRedisClient())?.incr(REV_KEY) } catch { /* a missed bump is covered by the cache's maximum age */ }
-  const action = key.startsWith('dco.f.') ? 'dco.setting.change' : 'discord.setting.change'
+  const action = key.startsWith('dco.f.') ? 'dco.setting.change' : key.startsWith('notes.graph.') ? 'notes.setting.change' : 'discord.setting.change'
   await logAudit({ userId: actor.id, action, target: `setting:${key}`, detail: { key, before, after: value, ...(meta.reset && { reset: true }) }, ipAddress: meta.ipAddress, userAgent: meta.userAgent })
   return { ok: true, before, after: value }
 }

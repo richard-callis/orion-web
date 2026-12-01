@@ -130,11 +130,13 @@ describe('write', () => {
     expect(await r.changeSetting('dco.f.pvc.warnPct', 70, { id: 'u', role: 'user' })).toMatchObject({ ok: false, status: 403 })
     expect(h.audit).not.toHaveBeenCalled()
   })
-  it('audits before, after and actor: dco.setting.change for dco.f.*, discord.setting.change otherwise; reset restores the default', async () => {
+  it('audits before, after and actor: dco.setting.change for dco.f.*, notes.setting.change for notes.graph.*, discord.setting.change otherwise; reset restores the default', async () => {
     await r.changeSetting('dco.f.pvc.warnPct', 70, admin)
     expect(h.audit).toHaveBeenLastCalledWith(expect.objectContaining({ userId: 'admin-1', action: 'dco.setting.change', target: 'setting:dco.f.pvc.warnPct', detail: { key: 'dco.f.pvc.warnPct', before: 85, after: 70 } }))
     await r.changeSetting('socQuietHours', { start: '22:00', end: '06:00', enabled: true }, admin)
     expect(h.audit).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'discord.setting.change' }))
+    await r.changeSetting('notes.graph.layoutTicks', 200, admin)
+    expect(h.audit).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'notes.setting.change', target: 'setting:notes.graph.layoutTicks' }))
     expect(await r.resetSetting('dco.f.pvc.warnPct', admin)).toMatchObject({ ok: true, before: 70, after: 85 })
     expect(h.audit).toHaveBeenLastCalledWith(expect.objectContaining({ detail: { key: 'dco.f.pvc.warnPct', before: 70, after: 85, reset: true } }))
     expect(await r.getSetting('dco.f.pvc.warnPct')).toBe(85)
@@ -191,4 +193,13 @@ describe('revision', () => {
 describe('ownership', () => {
   it.each(['discord.enabled', 'alerting.severityBands', 'dco.f.pvc.warnPct', 'socQuietHours'])('%s is a registry key', k => expect(r.isRegistryKey(k)).toBe(true))
   it.each(['dco.flows.topN', 'site.name', 'discordish', 'dco.fx'])('%s is not', k => expect(r.isRegistryKey(k)).toBe(false))
+})
+
+describe('notes.graph settings', () => {
+  it('are registered with the documented defaults, ranges and a boolean type', () => {
+    expect(['notes.graph.savedLayout', 'notes.graph.layoutTicks', 'notes.graph.layoutDebounceSeconds'].map(k => r.getDef(k)?.default)).toEqual([false, 100, 60])
+    const bool = r.getDef('notes.graph.savedLayout')!, ticks = r.getDef('notes.graph.layoutTicks')!
+    expect([r.validSetting(bool, true), r.validSetting(bool, 'true'), r.validSetting(ticks, 19), r.validSetting(ticks, 20), r.validSetting(ticks, 1000), r.validSetting(ticks, 1001)]).toEqual([true, false, false, true, true, false])
+    expect(r.isRegistryKey('notes.graph.layoutTicks')).toBe(true)
+  })
 })
