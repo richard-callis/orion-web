@@ -15,6 +15,7 @@ import { runMaintenanceTasks } from '@/lib/worker-tasks'
 import { ensureSecurityRetentionJobScheduled } from './security-retention-daily'
 import { ensureSecurityStaleCheckJobScheduled } from './security-stale-check'
 import { ensureAuditExportJobScheduled } from './audit-export-daily'
+import { ensureGraphLayoutScheduled } from './graph-layout'
 
 const tasks: ScheduledTask[] = []
 
@@ -52,6 +53,7 @@ export function registerScheduledJobs(): void {
   register('security-stale-check', ensureSecurityStaleCheckJobScheduled)
   register('audit-export-daily', ensureAuditExportJobScheduled)
   register('audit-retention-daily', ensureAuditRetentionJobScheduled)
+  register('graph-layout', ensureGraphLayoutScheduled)
 }
 
 export function stopScheduledJobs(): void {

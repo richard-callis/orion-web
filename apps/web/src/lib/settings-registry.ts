@@ -13,7 +13,7 @@ import seed from '../../prisma/seed/discord-settings.json'
 
 export interface SettingDef {
   key: string; group: string; label: string; description: string
-  type: 'int' | 'enum' | 'stringList' | 'quietHours' | 'severityBands' | 'routeTemplate'
+  type: 'int' | 'bool' | 'enum' | 'stringList' | 'quietHours' | 'severityBands' | 'routeTemplate'
   default: unknown; min?: number; max?: number; values?: string[]
   store?: 'security'
   changedBy: 'admin'
@@ -23,7 +23,7 @@ const byKey = new Map(SETTINGS.map(d => [d.key, d]))
 export const getDef = (key: string) => byKey.get(key)
 
 /** Keys the registry owns, registered or not: the generic settings routes must not write them. */
-export const isRegistryKey = (key: string) => /^(discord\.|alerting\.|dco\.f\.)/.test(key) || key === 'socQuietHours'
+export const isRegistryKey = (key: string) => /^(discord\.|alerting\.|dco\.f\.|notes\.graph\.)/.test(key) || key === 'socQuietHours'
 export const REGISTRY_KEY_ERROR = (key: string) => `${key} is managed by the settings registry (Settings → Discord & alerting)`
 
 /** Severity band names, highest first. Info has no lower bound (everything below Low). */
@@ -40,6 +40,7 @@ const NAME = /^[A-Za-z0-9_./-]{1,253}$/
 export function validSetting(d: SettingDef, v: unknown): boolean {
   switch (d.type) {
     case 'int': return Number.isInteger(v) && (v as number) >= (d.min ?? -Infinity) && (v as number) <= (d.max ?? Infinity)
+    case 'bool': return typeof v === 'boolean'
     case 'enum': return typeof v === 'string' && !!d.values?.includes(v)
     case 'stringList': return Array.isArray(v) && v.length <= 200 && v.every(x => typeof x === 'string' && NAME.test(x))
     case 'quietHours': {
@@ -69,6 +70,7 @@ const decode = (d: SettingDef, raw: unknown) => {
 export function describeSetting(d: SettingDef): string {
   switch (d.type) {
     case 'int': return `${d.key} must be an integer from ${d.min ?? '-∞'} to ${d.max ?? '∞'}`
+    case 'bool': return `${d.key} must be true or false`
     case 'enum': return `${d.key} must be one of: ${(d.values ?? []).join(', ')}`
     case 'stringList': return `${d.key} must be a list of names (letters, digits, . _ / -)`
     case 'quietHours': return `${d.key}: expected {"start":"HH:MM","end":"HH:MM","enabled":true|false}`

@@ -4,6 +4,7 @@ import useSWR from 'swr'
 import ForceGraph2D, { type ForceGraphMethods, type LinkObject, type NodeObject } from 'react-force-graph-2d'
 import { Search, X, ArrowLeft } from 'lucide-react'
 import { useRouter } from 'next/navigation'
+import { PARTIAL_TICKS, planSavedLayout, unpin } from './graph-saved-layout'
 
 interface HoverTooltip {
   node: GraphNode
@@ -33,6 +34,8 @@ interface GraphData {
   nodes: GraphNode[]
   links: GraphLink[]
   counts?: { wikilinks: number; semantic: number }
+  // True when the API served stored positions (notes.graph.savedLayout, or ?graph=saved)
+  savedLayout?: boolean
 }
 
 const CATEGORY_COLORS: Record<string, string> = {
@@ -48,7 +51,11 @@ const WIKILINK_COLOR = '#475569'
 export function GraphView() {
   const router = useRouter()
   // Graph data loads once; the graph layout is expensive to recompute on refocus.
-  const { data = null, isLoading: loading } = useSWR<GraphData>('/api/notes/graph-data', { revalidateOnFocus: false })
+  // ?graph=saved|live overrides the notes.graph.savedLayout setting for this visit (this component only renders in the browser).
+  const [graphParam] = useState(() => { const g = new URLSearchParams(window.location.search).get('graph'); return g === 'saved' || g === 'live' ? g : null })
+  const { data = null, isLoading: loading } = useSWR<GraphData>(graphParam ? `/api/notes/graph-data?graph=${graphParam}` : '/api/notes/graph-data', { revalidateOnFocus: false })
+  // Saved layout: start from the stored positions with no simulation; live (setting off, or too few positions): as before.
+  const layoutPlan = useMemo(() => (data ? planSavedLayout(data.nodes, data.links, data.savedLayout === true) : ({ mode: 'live' } as const)), [data])
   const [searchTerm, setSearchTerm] = useState('')
   const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null)
   const [highlightedNodes, setHighlightedNodes] = useState<Set<string>>(new Set())
@@ -251,7 +258,8 @@ export function GraphView() {
             linkColor={linkColor}
             linkWidth={linkWidth}
             backgroundColor="#0f172a"
-            cooldownTicks={100}
+            cooldownTicks={layoutPlan.mode === 'settled' ? 0 : layoutPlan.mode === 'partial' ? PARTIAL_TICKS : 100}
+            onEngineStop={layoutPlan.mode === 'partial' ? () => unpin(layoutPlan.pinned) : undefined}
           />
         )}
 
