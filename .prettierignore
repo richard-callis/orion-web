@@ -9,3 +9,5 @@ apps/web/prisma/fresh-install/baseline.sql
 docs/archive
 context
 *.md
+.specify
+.claude/skills/speckit-*

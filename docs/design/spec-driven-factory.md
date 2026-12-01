@@ -1,6 +1,6 @@
 # Design: spec-driven software factory (GitHub Spec Kit) integrated with Orion
 
-Status: proposal, revision 1 · 2026-11-30 · docs only. Repo names are the factory's repo names; hosts (`example.com`) and addresses (`10.0.0.x`) are placeholders; nothing here is a real host, address or identifier.
+Status: proposal, revision 2 · 2026-12-01 (owner decisions recorded in §11; Spec Kit vendored in SK-W1, §0) · docs only. Repo names are the factory's repo names; hosts (`example.com`) and addresses (`10.0.0.x`) are placeholders; nothing here is a real host, address or identifier.
 
 Owner decision (2026-11-30): adopt GitHub Spec Kit (MIT, https://github.com/github/spec-kit) and integrate it with Orion. "All software development in the factory should do this."
 
@@ -21,7 +21,17 @@ Spec Kit facts used (from the pages above):
 | Artifacts: a constitution (`memory/constitution.md` in `spec-driven.md`; the README lists a `.specify/memory` directory); per feature `specs/<NNN-feature>/` with `spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `tasks.md`, `contracts/`; `[P]` marks tasks safe to run in parallel; ambiguities are written `[NEEDS CLARIFICATION: question]` and none may remain before a spec is complete | `spec-driven.md` |
 | `--integration-options="--events false"` stops Spec Kit writing event handlers into `.claude/settings.json`; `--no-model-invocation` makes core skills user-invocable only, which cuts their share of Claude's skill-listing budget. Both can be combined | Claude page |
 
-**To verify in slice SK-W1 (the docs do not say):** the constitution's exact path; the clarify and analyze command names in the installed version; the exact `tasks.md` line format; what `--events false` leaves in `.claude/settings.json` (diff the file before and after); whether `/speckit-specify` creates git branches itself (the dispatcher owns branches, §10); that a headless `claude -p "/speckit-…"` run with `--no-model-invocation` executes the skill; the report format of `/speckit-bug-assess` (estimate of added lines and files), which §3.5 reads. The design below holds for either answer; only paths change.
+**Settled in slice SK-W1** (pinned `v1.4.5`, 2026-12-01; the full verification list is in the SK-W1 PR text):
+
+- Pin: `specify-cli` v1.4.5 = commit `6ba8beefff8d6408cadd62038e92d459093e33a8` (latest release at the time). Installed with `uv tool install specify-cli --from git+https://github.com/github/spec-kit.git@v1.4.5`, then `specify init --here --force --non-interactive --integration claude --integration-options="--events false --no-model-invocation"` (no `integration install` is needed: `init` takes `--here`; `integration install` needs an existing `.specify/`). `init` calls no model.
+- Created: `.claude/skills/speckit-{constitution,specify,clarify,plan,checklist,tasks,analyze,implement,converge}/SKILL.md` (so clarify and analyze are separate skills, `/speckit-clarify` and `/speckit-analyze`), and `.specify/{memory,templates,scripts/bash,workflows,integrations}`. `init` also installs the bundled `speckit` workflow (`.specify/workflows/`); it is vendored output and not used in v1. The constitution path is `.specify/memory/constitution.md`; `init` leaves the unfilled template there (SK-W2 replaces it).
+- `--events false`: no `.claude/settings.json` is created or touched and `.specify/extensions.yml` has `hooks: {}`. `--no-model-invocation` sets `disable-model-invocation: true` on the nine core skills only; in v1.4.5 the `bug` extension's three skills keep `disable-model-invocation: false`, so the model can start them by itself. Deciding whether to override that (a hand edit of generated files) is left to the owner.
+- The `bug` extension ships in the default catalog (v1.0.2, `specify extension add bug`): skills `speckit-bug-assess`, `speckit-bug-fix`, `speckit-bug-test`; reports `.specify/bugs/<slug>/{assessment,fix,test}.md`. **`assessment.md` has a Verdict (`valid`, `likely valid, needs reproduction`, `invalid`), a Severity, and a "Files likely to change" list, but no estimate of added lines.** §3.5 therefore cannot read a line estimate from it: the files count comes from that list, and the line estimate needs a line added to the factory's brief or a preset (decide in SK-W10); the gate's measured diff stays the authority. `test.md` records `Result: verified | partial | failed`.
+- `tasks.md` line format: `- [ ] T001 [P] [US1] Description with file path` (ID, optional `[P]`, optional story tag). Slice headers (§3.7) are not part of Spec Kit's template; SK-W2 adds them by preset text.
+- `/speckit-specify` does not create git branches itself: that is a `before_specify` hook of the optional `git` extension, which we do not install. It creates `specs/NNN-<name>/spec.md` itself (`resolve-template.sh`, then `mkdir`) and records the path in `.specify/feature.json`, which `.specify/.gitignore` keeps out of git.
+- A headless `claude -p` session in the repo lists all twelve skills (system init event); a skill body was not run, because every command does model work. Whether a headless `claude -p "/speckit-<name>"` executes a skill marked `disable-model-invocation: true` is still open; SK-T3 verifies it in the agent image before any stage is dispatched.
+
+**Was to be verified in SK-W1 (the docs did not say; answers above, except the headless-execution check, still open):** the constitution's exact path; the clarify and analyze command names in the installed version; the exact `tasks.md` line format; what `--events false` leaves in `.claude/settings.json` (diff the file before and after); whether `/speckit-specify` creates git branches itself (the dispatcher owns branches, §10); that a headless `claude -p "/speckit-…"` run with `--no-model-invocation` executes the skill; the report format of `/speckit-bug-assess` (estimate of added lines and files), which §3.5 reads. One answer changes the design: the assess report has no line estimate (§3.5).
 
 ## 1. Goals, non-goals, and how Spec Kit maps onto the factory
 
@@ -42,7 +52,7 @@ Spec Kit facts used (from the pages above):
 - No new review path, no lighter merge path, no change to who merges (owner-only paths stay owner-merged). The gate and the dispatcher's limits and pause switch still decide.
 - Not a replacement for the long-form design docs in `docs/design/`. Those stay as research (§6).
 - Not a second task system. Orion's own `Epic` / `Feature` / `Task` models run Orion's in-process agents; the factory does not reuse them for dispatcher work (§3.6).
-- No Spec Kit "branching for exploration" (several implementations of one spec), no community catalog extensions, presets or workflows in v1. Core SDD plus the `bug` extension. `assess` is optional (open question 12).
+- No Spec Kit "branching for exploration" (several implementations of one spec), no community catalog extensions, presets or workflows in v1. Core SDD plus the `bug` extension. `assess` is not part of v1 (owner decision 12).
 - No automatic spec changes from production signals. A Bug can open a spec request, nothing more.
 
 ### 1.3 Mapping
@@ -53,7 +63,7 @@ Spec Kit facts used (from the pages above):
 | `/speckit-specify` (+ clarify) | **Stage `spec`**: one dispatcher request; answers to `[NEEDS CLARIFICATION]` come from the owner in Orion | Dispatched agent | `spec.md` on a docs branch | **Owner approves the spec in Orion before plan** |
 | `/speckit-plan` | **Stage `plan`** | Dispatched agent, same docs branch | `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `contracts/` | Owner approves before tasks |
 | `/speckit-tasks` | **Stage `tasks`** | Dispatched agent, same docs branch | `tasks.md` grouped into PR-sized slices | **Owner approves before any dispatch** |
-| (docs merge) | The docs branch is merged as one docs-only PR. Kinds `spec`/`plan`/`tasks` push to the docs branch and open a draft PR; the gate reviews it but never merges it; the owner merges it after the tasks approval (§3.4) | Owner merges | specs on `main` | = the three approvals |
+| (docs merge) | The docs branch is merged as one docs-only PR. Kinds `spec`/`plan`/`tasks` push to the docs branch and open a draft PR; the gate reviews it; after the tasks approval it is merged by the dispatcher gate or the owner (§3.4, owner decision 5) | Dispatcher gate or owner | specs on `main` | = the three approvals |
 | `/speckit-implement` | **Stage `slice`**: one dispatcher request per slice, built from `main` after its dependencies merged | Dispatched build agent | PR with code, tests, ticked `tasks.md` lines | Review gate |
 | `/speckit-converge` | **The review gate**: findings, fixes, re-review until clean, merge check | Dispatcher gate (Opus) | gate state per round | Owner merges (paths rule unchanged) |
 | `bug` extension | **Small-fix path** (§3.5) | Dispatched agent | `.specify/bugs/<slug>/` report + fix PR | Gate; owner merges |
@@ -83,13 +93,13 @@ Repos: `orion-web`, `arcnext`, `talos-cluster`, and any repo onboarded later. Ea
 1. **Spec Kit skills vendored**, not fetched at run time: `.claude/skills/speckit-*` plus the `.specify/` templates and scripts, installed with
 
    ```
-   uv tool install specify-cli            # pinned: uv tool install "specify-cli==<pin>"
-   specify integration install claude --integration-options="--events false --no-model-invocation"
+   uv tool install specify-cli --from git+https://github.com/github/spec-kit.git@<tag>   # pinned; tag in .specify/factory.json
+   specify init --here --force --non-interactive --integration claude --integration-options="--events false --no-model-invocation"
    ```
 
    - `--events false`: Spec Kit writes no hooks into `.claude/settings.json`. Hooks run commands on every tool call; nothing but the owner may add them (constitution article X; the CLAUDE.md rule for paths only the owner merges). The check in SK-W1 diffs `.claude/settings.json` before and after.
    - `--no-model-invocation`: the model cannot start a Spec Kit skill by itself, so skill descriptions stay out of its listing budget and an agent cannot wander from a bug fix into a spec. Orion's brief names the skill to run. (The Claude page warns that mandatory extension hooks need model invocation; we install none.)
-   - The pin and the options are recorded in `.specify/factory.json` (repo, Spec Kit version, options, constitution sha). Upgrades are `specify integration upgrade claude` in a PR of their own; `--force` overwrites local edits, so the PR diff is reviewed, never auto-merged.
+   - The pin and the options are recorded in `.specify/factory.json` (repo name, Spec Kit version/tag/commit, integration options, extensions, constitution sha); `spec-sync` combines the repo name with the configured owner to form `FactoryRepo.slug`. Upgrades are `specify integration upgrade claude` plus `specify extension add bug` again (the bug skills are not in the integration manifest), in a PR of their own; `--force` overwrites local edits, so the PR diff is reviewed, never auto-merged.
 2. **A constitution** carrying the owner's standing rules for that repo (§2.1 for orion-web). Short on purpose (≤ 200 lines): every stage loads it into the agent's context.
 3. **Extensions:** `specify extension add bug`. Nothing else.
 4. **A conformance checklist** the gate reads: `.specify/factory/review-checklist.md`, a one-screen list generated from the constitution (one line per article: what to look for in a diff). Hand-written, owner-reviewed.
@@ -100,7 +110,7 @@ Defaults of the Spec Kit constitution template that do **not** carry over: Artic
 
 ### 2.1 The orion-web constitution: draft articles
 
-Draft only; the file (`.specify/memory/constitution.md`, path per SK-W1) is created by slice SK-W2 after the owner approves the wording. Each article has the rule, why, and how it is checked (Plan = the plan stage's gate check; Gate = the review gate). Sources: the owner's standing rules and `CLAUDE.md`.
+Draft only; the file `.specify/memory/constitution.md` (path confirmed in SK-W1, §0; until then it holds Spec Kit's unfilled template, so no stage runs before SK-W2) is replaced by slice SK-W2 after the owner approves the wording. Each article has the rule, why, and how it is checked (Plan = the plan stage's gate check; Gate = the review gate). Sources: the owner's standing rules and `CLAUDE.md`.
 
 **Article I: Settings are runtime data, never hard-coded.**
 - Any behaviour a human might want to change (thresholds, limits, intervals, on/off switches, model choices, role rules, retention, caps, templates) is a setting in the settings registry, editable by an admin in the Orion menu, with its default seeded by the installer as data (`apps/web/prisma/seed/*.json`), and read at the moment of use. The seed inserts missing keys and never overwrites an edited value.
@@ -144,6 +154,8 @@ Draft only; the file (`.specify/memory/constitution.md`, path per SK-W1) is crea
 
 **Article XI: The spec and the code agree.**
 - A PR that changes behaviour the spec or plan describes updates them in the same PR, and ticks the slice's lines in `tasks.md`. Spec text and code that disagree is a gate finding, whichever is wrong.
+
+**Exception (owner decision 14).** Articles II and VI may be set aside only for a step the owner names as break-glass: narrow, verified afterwards, written down in the PR or request, and never standing. An agent may not declare one itself.
 
 **Governance.** Amendments are a PR touching only the constitution, with a rationale; the owner merges. Agents may propose, never edit as a side effect of another task (Article X). `CLAUDE.md` imports the constitution (`@<constitution path>`) instead of restating it; repeated text is replaced by the import, not deleted, so agents that do not load the constitution still get the rules and the two cannot drift (§6.3).
 
@@ -223,7 +235,7 @@ Each `SpecRequest` becomes a dispatcher request of kind `spec` whose brief is on
 | Plan approved (before tasks) | on | admin | blob shas of `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `contracts/**` | Setting `factory.approval.plan`. Never when the plan adds a table, a container, a secret, a dependency or any owner-only path |
 | Tasks approved (before dispatch) | on | admin | blob sha of `tasks.md` | Setting `factory.approval.tasks`. Never when any slice's declared paths include an owner-only path |
 | Small fix, no spec | on (path enabled) | system, by threshold | the assess report | Defined in §3.5; the gate and the owner merge still apply |
-| Docs PR merge | owner | owner | the three approved blob-sha sets | Not skippable here; docs PRs merged by the dispatcher gate alone is open question 5 |
+| Docs PR merge | owner, or the dispatcher gate (owner decision 5) | dispatcher gate (docs-only) or owner | the three approved blob-sha sets | After the three approvals a docs-only spec PR may be merged by the dispatcher gate; any PR with a non-docs path is the owner's |
 | Slice PR merge | owner or the existing rules | owner | | Unchanged: the gate's `owner_merges` flag and the owner-only paths decide |
 
 "Never" rows are enforced in code, in the planner that decides whether a stage may advance, not by settings (like the never-allowed list in `discord-integration.md` §3.3). Turning a gate off in settings turns off a human click, not the checks: the `[NEEDS CLARIFICATION]` rule, the sha binding and the gate stay.
@@ -232,7 +244,7 @@ An approval is an Orion admin action: `POST /api/specs/<id>/stages/<stage>/appro
 
 ### 3.5 Small fixes: the bug extension and its threshold
 
-A full spec for a one-line fix is overhead that kills throughput. Orion reads the assess estimate from `.specify/bugs/<slug>/` on the request's branch through the git reader of SK-W6a. The `bug` extension is the factory's small path: `/speckit-bug-assess` writes `.specify/bugs/<slug>/` with cause and an estimate, `/speckit-bug-fix` fixes, `/speckit-bug-test` verifies (`verified`, `partial`, `failed`). Only `verified` counts; `partial` or `failed` keeps the PR from being offered for merge and leaves the Bug open.
+A full spec for a one-line fix is overhead that kills throughput. Orion reads the assess report `.specify/bugs/<slug>/assessment.md` on the request's branch through the git reader of SK-W6a; it lists the files likely to change but has no added-lines estimate, so the factory's brief asks for one (§0, decided in SK-W10). The `bug` extension is the factory's small path: `/speckit-bug-assess` writes `.specify/bugs/<slug>/assessment.md` with verdict, severity, cause and the files likely to change, `/speckit-bug-fix` fixes, `/speckit-bug-test` verifies (`verified`, `partial`, `failed`). Only `verified` counts; `partial` or `failed` keeps the PR from being offered for merge and leaves the Bug open.
 
 The path is allowed when **all** hold (all admin settings, defaults in §4.2):
 
@@ -248,7 +260,7 @@ Enforcement is twice: the assess step estimates and Orion decides to dispatch `b
 
 ### 3.6 Why not reuse Orion's `Task`, `Feature` and `Epic`
 
-They already have `dependsOn`, `wave` and plan approval, so the temptation is real. But `Task` rows are claimed and run by Orion's own worker (agent runner, 15 s poll). A row for dispatcher work would either be run twice or need a flag every consumer of `Task` must learn. The factory uses its own `SpecSlice` and reuses only the pure `computeWaves`. If the owner wants the Specs data inside the existing task board later, it is a read-only projection (open question 11).
+They already have `dependsOn`, `wave` and plan approval, so the temptation is real. But `Task` rows are claimed and run by Orion's own worker (agent runner, 15 s poll). A row for dispatcher work would either be run twice or need a flag every consumer of `Task` must learn. The factory uses its own `SpecSlice` and reuses only the pure `computeWaves`. Specs stay a separate view and are not projected onto the task board (owner decision 11).
 
 ### 3.7 From `tasks.md` to dispatcher requests
 
@@ -334,7 +346,7 @@ All keys are seeded by the installer; defaults are data, not code. Ranges are va
 | `factory.usage.perSpecUsd` / `.perSliceUsd` | 20 / 5 (estimates from the dispatcher's `cost_usd`) | Stage or slice over the cap: Orion marks `blocked` and tells the owner; it cannot stop a running task (the API has no cancel) |
 | `factory.gate.maxRounds` | 5 | 1–10, hint to the dispatcher |
 | `factory.builder.selfConvergeRounds` | 0 | 0–2 |
-| `factory.intake.minRole` | `admin` | `admin` or `user` |
+| `factory.intake.minRole` | `admin` | `admin` only (owner decision 9) |
 | `factory.intake.maxPerDay` | 5 | New `SpecRequest` rows per day, all sources |
 | `factory.sync.minutes` | 2 | 1–30. The job is registered on a 1-minute tick and skips until this many minutes have passed since its last run |
 
@@ -346,7 +358,7 @@ An admin picks a repo → Orion sends a dispatcher request of kind `onboard` (ti
 
 ## 5. Examples of the whole path
 
-- **Feature from chat.** Admin: "add per-agent budget alerts." The tool shows the exact text; on confirm → `SpecRequest` → stage `spec` request → draft PR on `spec/<shortid>` with `spec.md` and two `[NEEDS CLARIFICATION]` → the Specs view lists the two questions → the owner answers in Orion → a follow-up request on the same branch → `spec.md` clean → the owner approves (sha bound) → stage `plan` → approve → stage `tasks` (four slices, S2 and S3 `[P]`) → approve → the owner merges the docs PR → S1 dispatched; S2 and S3 together after S1 merges; S4 after both. Each slice PR: gate rounds, owner merge. `done`.
+- **Feature from chat.** Admin: "add per-agent budget alerts." The tool shows the exact text; on confirm → `SpecRequest` → stage `spec` request → draft PR on `spec/<shortid>` with `spec.md` and two `[NEEDS CLARIFICATION]` → the Specs view lists the two questions → the owner answers in Orion → a follow-up request on the same branch → `spec.md` clean → the owner approves (sha bound) → stage `plan` → approve → stage `tasks` (four slices, S2 and S3 `[P]`) → approve → the docs PR is merged (dispatcher gate or owner) → S1 dispatched; S2 and S3 together after S1 merges; S4 after both. Each slice PR: gate rounds, owner merge. `done`.
 - **Bug, small.** Self-diagnosis files a high Bug; the job requests `bug-assess` (estimate +25 lines, 1 file); the fix PR carries `.specify/bugs/<slug>/` and a regression test; gate passes; owner merges; the Bug is resolved on merge as today.
 - **Bug, not small.** The assess estimate is +400 lines in a migration: the threshold fails; a `SpecRequest` with source `bug` is created; spec approval is mandatory.
 
@@ -374,7 +386,7 @@ An `adopt` request (kind `spec`, with `source: owner`) asks the agent to produce
 2. Orion read model and sync (SK-W3 to SK-W6): the Specs data exists; nothing dispatches.
 3. Dispatcher gains the new kinds (SK-T1 to SK-T5), still off.
 4. Switch, after SK-W11, SK-W12a, SK-W12b and SK-T5 have merged: the owner enables orion-web's `FactoryRepo` row on the onboarding screen (`spec-sync` creates the row from orion-web's `.specify/factory.json`, SK-W1), then sets `factory.enabled` true; new feature requests use the spec path. Bugs use the small path.
-5. Other repos onboard one at a time (SK-R1, SK-R2) after the dispatcher accepts several repos (SK-T7).
+5. Other repos onboard one at a time, `talos-cluster` (SK-R2) before `arcnext` (SK-R1) (owner decision 7), after the dispatcher accepts several repos (SK-T7).
 
 `CLAUDE.md` in each repo gets one paragraph at step 4: new work starts at the Specs flow, and it imports the constitution instead of restating it; repeated text is replaced by the import, not deleted (Governance, §2.1).
 
@@ -411,14 +423,14 @@ The owner reached 99 % of the usage limit on 2026-11-30. Spec Kit adds up to thr
 6. **One analysis pass, not repeated:** the consistency analysis runs once at the tasks stage, not per stage. `factory.builder.selfConvergeRounds` is 0.
 7. **Bounded gate:** `factory.gate.maxRounds` (5); beyond it the request is `stuck` for the owner rather than looping.
 8. **Accounting:** every stage and slice's usage is recorded to `AgentTokenUsage` (§3.7) and shown per spec, so the owner sees what a feature cost, including its planning.
-9. **Measure first:** SK-W6 records the spend and SK-W11 shows it for the first two specs before any other repo is onboarded; the pause percentage and caps are tuned from it (open question 6).
+9. **Measure first:** SK-W6 records the spend and SK-W11 shows it for the first two specs before any other repo is onboarded; the pause percentage and caps are tuned from it (owner decision 6).
 
 ### 7.5 Other risks
 
 | Risk | Control |
 |---|---|
 | Spec Kit changes quickly (new command names, layouts) | Pinned version; upgrade in its own owner-merged PR; parser fixtures taken from real output of the pinned version; SK-W3's parser tests fail loudly on a format change |
-| Vendored generated files swamp review | Separate commit; diff-reviewed for `.claude/settings.json` and scripts; excluded from the line count (open question 4) |
+| Vendored generated files swamp review | Separate commit; diff-reviewed for `.claude/settings.json` and scripts; excluded from the line count (owner decision 4) |
 | `specify` scripts run shell on the agent's behalf | Pinned and vendored, reviewed once at onboarding; no network fetch at run time; Article X for changes |
 | Dispatcher single-repo limit | Phase 1 is orion-web only; multi-repo is SK-T7 |
 | Spec stages produce plausible but wrong plans | Owner approval, the docs rubric, the checklist, contract fixtures written first (Article IX) |
@@ -428,7 +440,7 @@ The owner reached 99 % of the usage limit on 2026-11-30. Spec Kit adds up to thr
 
 ## 8. Slice plan, orion-web
 
-Each slice is under about 300 added lines including tests, listed in dependency order. "Owner" marks paths only the owner merges. Slices labelled generated (vendored output) are counted separately (open question 4). A UI slice (SK-W11) does not start until the owner approves a mock (Article V).
+Each slice is under about 300 added lines including tests, listed in dependency order. "Owner" marks paths only the owner merges. Slices labelled generated (vendored output) are counted separately (owner decision 4). A UI slice (SK-W11) does not start until the owner approves a mock (Article V).
 
 | # | Slice | Delivers | Depends on | Tests | Owner action |
 |---|---|---|---|---|---|
@@ -476,7 +488,7 @@ SK-W1 → SK-W2 → SK-W3; SK-W4 and SK-W5 at any time; SK-W6a → SK-W6 → SK-
 |---|---|---|---|
 | SK-T1 | Agent image: `uv` and the pinned `specify-cli`; startup check that `specify --version` equals the repo's `.specify/factory.json` pin (refuse spec-kind requests on a version mismatch); no network fetch at run time | The tool is there | Image build is the owner's path |
 | SK-T2 | Request API: new optional fields `kind` (`fix` default, `spec`, `plan`, `tasks`, `slice`, `bug`, `onboard`), `spec_ref { path, sha, slice }`, `hints { model, effort, max_rounds, max_added_lines, max_files, phase }`, `parallel_group`; validation; for kind `slice` the dispatcher refuses a `spec_ref.sha` that is not an ancestor of the repo's `main`; the docs-branch case holds for the docs stages (`spec`, `plan`, `tasks`) only; old requests unchanged. Reads add `kind`, `spec_ref`, `stage` | Backward-compatible contract; fixture shared with SK-W8 |
-| SK-T3 | Stage prompts: map `kind` → skill (`/speckit-specify`, `-plan`, `-tasks`, `-implement` for one slice, `-bug-assess`, `-bug-fix`, `-bug-test` (kind `bug` runs `/speckit-bug-assess` only, pushes `.specify/bugs/<slug>/` to its branch and ends; Orion then sends a follow-up (SK-T4 `continues`) with `hints.phase: fix` that runs `/speckit-bug-fix` and `/speckit-bug-test` on the same branch, or opens a `SpecRequest`), `/speckit-constitution` for onboarding), with the fixed "requirements are not permission" preamble and the Files: scope; branch naming owned by the dispatcher (`spec/<shortid>` for docs stages, `sk-<shortid>-<slice>` for slices); Spec Kit's own branch creation disabled or overridden if SK-W1 shows it creates branches; the agent session is started with the slash command as the literal first prompt (e.g. `/speckit-implement S2`) and the brief follows as context; kinds `spec`/`plan`/`tasks` push to the docs branch and open a draft PR; the gate reviews it but never merges it; the owner merges it after the tasks approval (§3.4) | Agents run the right skill |
+| SK-T3 | Stage prompts: map `kind` → skill (`/speckit-specify`, `-plan`, `-tasks`, `-implement` for one slice, `-bug-assess`, `-bug-fix`, `-bug-test` (kind `bug` runs `/speckit-bug-assess` only, pushes `.specify/bugs/<slug>/` to its branch and ends; Orion then sends a follow-up (SK-T4 `continues`) with `hints.phase: fix` that runs `/speckit-bug-fix` and `/speckit-bug-test` on the same branch, or opens a `SpecRequest`), `/speckit-constitution` for onboarding), with the fixed "requirements are not permission" preamble and the Files: scope; branch naming owned by the dispatcher (`spec/<shortid>` for docs stages, `sk-<shortid>-<slice>` for slices); Spec Kit creates no branches without its `git` extension, which is not installed (§0); the agent session is started with the slash command as the literal first prompt (e.g. `/speckit-implement S2`) and the brief follows as context; kinds `spec`/`plan`/`tasks` push to the docs branch and open a draft PR; the gate reviews it; after the tasks approval a docs-only PR may be merged by the dispatcher gate, otherwise the owner merges it (§3.4, owner decision 5) | Agents run the right skill |
 | SK-T4 | Continue on the same branch: a follow-up request with a `continues` task id for clarify answers and "request changes", appended as requester text; one open request per ref still holds | Clarification loop |
 | SK-T5 | Gate rubric: scope, spec, constitution and tasks finding categories, docs-PR rubric (§3.8); gate input includes `spec_ref`, constitution, checklist; round cap from hints; findings carry the article name; a `rerouted` gate outcome when the diff is over the hinted threshold; bug-test verdicts `partial`/`failed` are never offered for merge | Conformance check |
 | SK-T6 | `onboard` kind: vendor skills, base constitution from Orion's template (sent by Orion as a size-capped text field it writes itself, never user text), checklist, `factory.json`; opens the PR | Onboarding without hand work |
@@ -503,3 +515,24 @@ Not changed: the review gate's merge rules, the owner-merge rule for owner-only 
 14. **Constitution wording.** Are Articles I–XI of §2.1 the right set and strength? In particular Article II (installer parity) and Article VI (GitOps): any exception you want written in, such as a break-glass procedure?
 15. **Spec Kit pinning.** Pin one version and upgrade by owner-merged PR (proposed), or track the latest automatically?
 16. **Read credential storage.** The per-repo read-only deploy key for `spec-sync` (§4.1 item 6, SK-W6a): in Vault, or in an encrypted table like the existing environment git credentials? Proposed: whichever the existing scoped-credentials code already uses, so no new storage path is added.
+
+### Owner decisions (2026-12-01)
+
+The owner answered "go with your picks" to questions 1–15. Question 16 was not answered; its proposal stands until the owner says otherwise.
+
+1. Approve button per stage in Orion, bound to blob shas, plus one docs PR the owner merges.
+2. Small-fix path: 60 added lines, 3 files, no owner-only path, migration, setting, UI or dependency; sources: bugs and admin requests marked small.
+3. One dispatcher request per slice.
+4. Vendored and generated Spec Kit files are exempt from the ~300-line limit, in their own commit.
+5. After the three approvals, a docs-only spec PR may be merged by the dispatcher gate.
+6. Usage defaults: pause at 80 % of the daily cap, 20 per spec, 5 per slice (USD estimates); planning stages on the dispatcher's default model at medium effort. The daily cap value itself was not given: it stays an admin setting.
+7. Onboarding order: `orion-web`, then `talos-cluster`, then `arcnext`.
+8. Prepare a Specs UI mock for owner approval before any UI slice.
+9. Only admins may request features.
+10. Grandfather in-flight work; convert the Discord and DCO designs when their next slice is scheduled.
+11. Specs stay a separate view (no projection onto the task board).
+12. Core spec-driven flow plus the `bug` extension; clarify and analyze are folded into the stages.
+13. Only dispatched work needs a spec; owner hand-written specs are accepted.
+14. Articles I–XI as drafted, plus a written exception: owner-named break-glass steps, narrow, verified, never standing (see the Exception paragraph after Article XI in §2.1).
+15. Pin one Spec Kit version; upgrades by an owner-merged PR.
+16. Not answered: read credential storage stays as proposed (whatever the existing scoped-credentials code uses).
