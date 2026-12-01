@@ -52,9 +52,25 @@ class Fake(BaseHTTPRequestHandler):
                 return self.send(500, {})
             if self.headers.get('Authorization') != 'Bearer gh-token':
                 return self.send(401, {})
-            running = (m.group(1), m.group(2)) in st['running']
-            return self.send(200, {'workflow_runs': [{'status': 'in_progress' if running else 'completed'}]})
+            if (m.group(1), m.group(2)) in st['running']:
+                return self.send(200, {'workflow_runs': [{'status': 'in_progress'}]})
+            ran = (m.group(1), m.group(2)) in st['ran']
+            return self.send(200, {'workflow_runs': [{'status': 'completed'}] if ran else []})
+        if self.path == '/repos/org/orion-web/commits/main':
+            return self.send(200, {'sha': st['tip']})
         self.send(404, {})
+
+    def do_POST(self):
+        st = self.state
+        body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}')
+        m = re.match(r'/repos/org/orion-web/actions/workflows/([\w.-]+)/dispatches$', self.path)
+        if not m or self.headers.get('Authorization') != 'Bearer gh-token':
+            return self.send(404, {})
+        if st.get('no_dispatch'):
+            return self.send(403, {})
+        st['dispatched'].append((m.group(1), body))
+        self.send_response(204)
+        self.end_headers()
 
 
 class Resolve(unittest.TestCase):
@@ -72,7 +88,8 @@ class Resolve(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.repo = os.path.join(tmp.name, 'repo')
-        self.st = Fake.state = {'tags': {}, 'running': set(), 'asked': [], 'broken': 0, 'api_down': False}
+        self.st = Fake.state = {'tags': {}, 'running': set(), 'asked': [], 'broken': 0, 'api_down': False,
+                                  'ran': set(), 'dispatched': [], 'tip': None}
         self.git('init', '-q', '-b', 'main', self.repo, cwd=tmp.name)
         self.first = self.commit('apps/web/a', 'apps/gateway/a', 'deploy/host-agent/Dockerfile')
         for image in ('web', 'gateway', 'vector'):
@@ -163,15 +180,60 @@ class Resolve(unittest.TestCase):
         # The older image's code may have failed CI, or been rolled back.
         old = self.commit('apps/web/b')
         self.publish('web', old)
-        self.commit('apps/web/c')
+        head = self.commit('apps/web/c')
+        self.st['tip'] = head
         r, _ = self.run_script()
-        self.assertEqual(r.returncode, 1)
-        self.assertIn('no build of it is running', r.stderr)
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn('dispatched build-web.yml', r.stderr)
+        self.assertEqual(self.st['dispatched'], [('build-web.yml', {'ref': 'main', 'inputs': {'multiarch': 'false'}})])
 
     def test_another_components_build_does_not_count(self):
         c = self.commit('apps/web/b')
+        self.st['tip'] = c
         self.st['running'].add(('build-gateway.yml', c))
+        r, _ = self.run_script()
+        self.assertEqual((r.returncode, [d[0] for d in self.st['dispatched']]), (3, ['build-web.yml']))
+
+    def test_a_fast_forwarded_merge_of_main_into_a_branch_uses_the_older_image(self):
+        # "Merge main into the branch", then main fast-forwarded to it: the merge is on main's first-parent
+        # line but no push of it changed the gateway, so no gateway build ran for it or the commits around it.
+        self.git('checkout', '-q', '-b', 'perf')
+        self.commit('docs/branch')
+        self.git('checkout', '-q', 'main')
+        self.commit('apps/web/b')
+        self.git('checkout', '-q', 'perf')
+        self.git('merge', '-q', '--no-ff', '-m', 'Merge branch main into perf', 'main')
+        self.commit('docs/more')
+        self.git('checkout', '-q', 'main')
+        self.git('merge', '-q', '--ff-only', 'perf')
+        self.publish('web', self.git('rev-parse', 'HEAD'))
+        self.st['tip'] = self.git('rev-parse', 'HEAD')
+        self.check(web=self.st['tip'])
+        self.assertEqual(self.st['dispatched'], [])
+
+    def test_a_refused_dispatch_fails(self):
+        self.st['tip'] = self.commit('apps/web/b')
+        self.st['no_dispatch'] = True
+        r, _ = self.run_script()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('HTTP 403', r.stderr)
+
+    def test_a_dispatched_build_is_not_repeated(self):
+        head = self.commit('apps/web/b')
+        self.st['tip'] = head
+        self.st['ran'].add(('build-web.yml', head))
+        r, _ = self.run_script()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('already ran', r.stderr)
+        self.assertEqual(self.st['dispatched'], [])
+
+    def test_a_run_for_main_s_head_is_not_repeated(self):
+        self.st['tip'] = self.commit('apps/web/b')
+        head = self.commit('apps/web/c')
+        self.st['ran'].add(('build-web.yml', self.st['tip']))
         self.assertEqual(self.run_script()[0].returncode, 1)
+        self.assertEqual(self.st['dispatched'], [])
+        self.assertNotEqual(head, self.st['tip'])
 
     def test_github_unreachable_fails(self):
         self.commit('apps/web/b')
@@ -202,7 +264,8 @@ class Resolve(unittest.TestCase):
         self.publish('web', inner)  # never pushed to main by itself
         self.git('checkout', '-q', 'main')
         self.git('merge', '-q', '--no-ff', '-m', 'm', 'feature')
-        self.assertEqual(self.run_script()[0].returncode, 1)
+        self.st['tip'] = self.git('rev-parse', 'HEAD')
+        self.assertEqual(self.run_script()[0].returncode, 3)
         merge = self.git('rev-parse', 'HEAD')
         self.publish('web', merge)
         self.check(web=merge)

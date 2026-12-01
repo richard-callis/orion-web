@@ -48,7 +48,8 @@ concurrency:
   cancel-in-progress: false
 
 # Read-only token. The deploy git-fetches with the host's own credentials and pulls
-# images with its docker config; the token is used only to read workflow runs.
+# images with its docker config; the token is used only to read workflow runs (the
+# deploy job alone also gets actions: write, below).
 # contents: read is the conventional explicit minimum baseline.
 permissions:
   contents: read
@@ -119,6 +120,10 @@ jobs:
     needs: wait-for-ci
     if: needs.wait-for-ci.outputs.proceed == 'true'
     runs-on: [self-hosted, linux, x64]
+    # actions: write only to dispatch a missing image's build (deploy/resolve_images.py).
+    permissions:
+      contents: read
+      actions: write
     env:
       DEPLOY_DIR: /opt/orion/deploy
       DEPLOY_SHA: ${{ needs.wait-for-ci.outputs.sha }}
@@ -156,8 +161,10 @@ jobs:
       - name: Pin the images of this commit
         # Whatever triggered this run: queued deploys cancel each other, so the one
         # that runs may not be the one a build asked for. deploy/resolve_images.py
-        # asks GitHub whether a build is still running, with this job's read-only
-        # token (from the environment, never on a command line).
+        # asks GitHub whether a build is still running, and dispatches the build of an
+        # image that was never made (then exits 3: the build's own deploy follows via
+        # workflow_run above), with this job's token (from the environment, never on
+        # a command line).
         id: pins
         env:
           GH_TOKEN: ${{ github.token }}
@@ -278,3 +285,21 @@ jobs:
           HEALTH_OUTCOME: ${{ steps.health.outcome }}
           WATCH_OUTCOME: ${{ steps.watch.outcome }}
         run: $DEPLOY_DIR/auto-rollback.sh
+
+      - name: Report the failure
+        # A deploy that fails must not wait for someone to look. The job summary and an error
+        # annotation need nothing; the host's own Discord notifier (deploy/dco/notify-discord.sh,
+        # installed by bootstrap.sh once its webhook file exists) is used if present and working.
+        # (A failure of wait-for-ci, i.e. CI itself, is reported by CI, not here.)
+        if: failure()
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          OUTCOMES: "images=${{ steps.pins.outcome }} bootstrap=${{ steps.bootstrap.outcome }} health=${{ steps.health.outcome }} watch=${{ steps.watch.outcome }}"
+        run: |
+          step=$(printf '%s\n' $OUTCOMES | sed -n 's/=failure$//p' | paste -sd, -)
+          msg="Deploy of ${DEPLOY_SHA:0:12} failed at: ${step:-the sync, backup or another step}. $RUN_URL"
+          echo "::error::$msg"
+          printf '### Deploy failed\n%s\n' "$msg" >> "$GITHUB_STEP_SUMMARY"
+          if command -v orion-notify-discord >/dev/null; then
+            orion-notify-discord "ORION deploy failed" "$msg" || echo "::warning::the Discord notifier did not post"
+          fi
