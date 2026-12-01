@@ -56,7 +56,7 @@ describe('engineProps', () => {
     expect(engineProps({ mode: 'settled' }, true)).toEqual({ cooldownTicks: 100, d3AlphaDecay: 0.0228 })
   })
   it('partial: a short run on load, then 100 ticks', () => {
-    expect(engineProps({ mode: 'partial', pinned: [] }, false)).toEqual({ cooldownTicks: PARTIAL_TICKS, d3AlphaDecay: 0.0228 })
+    expect(engineProps({ mode: 'partial', pinned: [] }, false)).toEqual({ cooldownTicks: PARTIAL_TICKS, d3AlphaDecay: 1 - Math.pow(0.1, 1 / PARTIAL_TICKS) })
     expect(engineProps({ mode: 'partial', pinned: [] }, true)).toEqual({ cooldownTicks: 100, d3AlphaDecay: 0.0228 })
   })
 })
