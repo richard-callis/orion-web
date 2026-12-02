@@ -70,7 +70,7 @@ Articles II and VI may be set aside only for a step the owner names as break-gla
 
 ## Governance
 
-- **Amendment.** An amendment is a PR touching only the constitution (and the checklist line it changes), with a rationale in the PR text. Agents may propose an amendment; they never edit this file as a side effect of another task (Article X). Amend by editing this file directly; do not run `/speckit-constitution`, which rewrites it to Spec Kit's template structure.
+- **Amendment.** An amendment is a PR touching only the constitution (and the checklist line it changes, and `constitutionSha` in `.specify/factory.json`), with a rationale in the PR text. Agents may propose an amendment; they never edit this file as a side effect of another task (Article X). Amend by editing this file directly; do not run `/speckit-constitution`, which rewrites it to Spec Kit's template structure.
 - **Owner approval.** Only the owner approves and merges an amendment. No spec, plan, task brief or gate round can amend or waive an article; only the owner can name a break-glass step (see Exception).
 - **Versioning.** Semantic: MAJOR when an article is removed or its rule is weakened or reversed; MINOR when an article is added or a rule is materially extended; PATCH for wording that changes no rule. Update the version line and "Last amended" in the same PR.
 - **Checklist.** `.specify/factory/review-checklist.md` has exactly one line per article. Adding or removing an article changes the checklist in the same PR; a test fails otherwise.

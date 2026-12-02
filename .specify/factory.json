@@ -13,5 +13,5 @@
   "extensions": [{ "id": "bug", "version": "1.0.2" }],
   "presets": [{ "id": "factory", "version": "1.0.0" }],
   "requires": { "python": "python3 with PyYAML (preset composition)" },
-  "constitutionSha": "0511e935831d8bef8c72001901c3fd8759459d65"
+  "constitutionSha": "cc366676d7fc4ae20aadc959bda3f09e927eb5a2"
 }

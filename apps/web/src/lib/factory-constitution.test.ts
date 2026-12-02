@@ -2,6 +2,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
 
 const root = join(__dirname, '../../../..')
 const read = (p: string) => readFileSync(join(root, p), 'utf8')
@@ -46,6 +47,11 @@ describe('factory constitution and review checklist', () => {
   })
   it('has exactly one checklist line per article', () => {
     expect(checklistProblems(constitution, checklist)).toEqual([])
+  })
+  it('records the constitution blob sha in .specify/factory.json', () => {
+    const buf = readFileSync(join(root, '.specify/memory/constitution.md'))
+    const sha = createHash('sha1').update(`blob ${buf.length}\0`).update(buf).digest('hex')
+    expect(JSON.parse(read('.specify/factory.json')).constitutionSha).toBe(sha)
   })
   it('stays within the 200-line budget every stage loads', () => {
     expect(constitution.trimEnd().split('\n').length).toBeLessThanOrEqual(200)
