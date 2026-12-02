@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const h = vi.hoisted(() => ({
-  request: null as any, flag: true, debounce: 60, ticks: 100, stored: null as any, storedCount: 0,
+  request: null as any, flag: true, debounce: 60, ticks: 100, topK: 5, stored: null as any, storedCount: 0,
   updatedAt: new Date(1000), jobs: [] as any[], saved: [] as any[], deleted: 0, fail: false,
 }))
 vi.mock('@/lib/db', () => ({
@@ -13,7 +13,7 @@ vi.mock('@/lib/db', () => ({
   },
 }))
 vi.mock('@/lib/settings-registry', () => ({
-  getSetting: vi.fn(async (k: string) => ({ 'notes.graph.savedLayout': h.flag, 'notes.graph.layoutDebounceSeconds': h.debounce, 'notes.graph.layoutTicks': h.ticks })[k]),
+  getSetting: vi.fn(async (k: string) => ({ 'notes.graph.savedLayout': h.flag, 'notes.graph.layoutDebounceSeconds': h.debounce, 'notes.graph.layoutTicks': h.ticks, 'notes.graph.semanticTopK': h.topK })[k]),
 }))
 vi.mock('@/lib/job-runner', () => ({
   periodKey: () => 'p',
@@ -28,7 +28,7 @@ vi.mock('@/lib/graph-layout', async orig => ({
 import { graphLayoutTick, resetGraphLayoutState } from './graph-layout'
 import { graphHash } from '@/lib/graph-layout'
 
-beforeEach(() => { Object.assign(h, { request: null, flag: true, debounce: 60, ticks: 100, stored: null, storedCount: 0, updatedAt: new Date(1000), jobs: [], saved: [], deleted: 0, fail: false }); resetGraphLayoutState() })
+beforeEach(() => { Object.assign(h, { request: null, flag: true, debounce: 60, ticks: 100, topK: 5, stored: null, storedCount: 0, updatedAt: new Date(1000), jobs: [], saved: [], deleted: 0, fail: false }); resetGraphLayoutState() })
 
 describe('graphLayoutTick', () => {
   it('does nothing with the flag off and no request', async () => {
@@ -46,24 +46,34 @@ describe('graphLayoutTick', () => {
     expect(h.jobs).toEqual([])
     await graphLayoutTick(120_000)
     expect(h.jobs).toHaveLength(1)
-    expect(h.saved).toEqual([[2, graphHash(100, [{ id: 'a' }, { id: 'b' }], [{ source: 'a', target: 'b' }])]])
+    expect(h.saved).toEqual([[2, graphHash(100, [{ id: 'a' }, { id: 'b' }], [{ source: 'a', target: 'b' }], 5)]])
     await graphLayoutTick(200_000)      // unchanged since: nothing more
     expect(h.jobs).toHaveLength(1)
   })
   it('skips the job when the stored layout already matches the current graph', async () => {
-    h.stored = { layoutHash: graphHash(100, [{ id: 'a' }, { id: 'b' }], [{ source: 'a', target: 'b' }]) }
+    h.stored = { layoutHash: graphHash(100, [{ id: 'a' }, { id: 'b' }], [{ source: 'a', target: 'b' }], 5) }
     h.storedCount = 2
     await graphLayoutTick(0)
     await graphLayoutTick(61_000)
     expect(h.jobs).toEqual([])
   })
   it('a hash mismatch queues a recompute; a changed tick setting counts as a mismatch', async () => {
-    h.stored = { layoutHash: graphHash(100, [{ id: 'a' }, { id: 'b' }], [{ source: 'a', target: 'b' }]) }
+    h.stored = { layoutHash: graphHash(100, [{ id: 'a' }, { id: 'b' }], [{ source: 'a', target: 'b' }], 5) }
     h.storedCount = 2
     h.ticks = 200
     await graphLayoutTick(0)
     await graphLayoutTick(61_000)
     expect(h.jobs).toHaveLength(1)
+  })
+  it('a changed semantic top-k counts as a mismatch, and the layout is built with the same k the API serves', async () => {
+    h.stored = { layoutHash: graphHash(100, [{ id: 'a' }, { id: 'b' }], [{ source: 'a', target: 'b' }], 5) }
+    h.storedCount = 2
+    h.topK = 3
+    await graphLayoutTick(0)
+    await graphLayoutTick(61_000)
+    expect(h.jobs).toHaveLength(1)
+    expect(vi.mocked((await import('@/lib/graph-layout')).loadGraph).mock.calls.at(-1)).toEqual([{}, true, 0.5, 3])
+    expect(h.saved[0][1]).toBe(graphHash(100, [{ id: 'a' }, { id: 'b' }], [{ source: 'a', target: 'b' }], 3))
   })
   it('a request from graph-data runs after the debounce even with the flag off; "now" skips it', async () => {
     h.flag = false

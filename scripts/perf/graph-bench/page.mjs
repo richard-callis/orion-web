@@ -1,13 +1,15 @@
-// Standalone harness page (bundled by run.mjs). ?renderer=current|batch|labels|quick|warm|quickwarm|nopick (sigma.mjs handles ?renderer=sigma)
+// Standalone harness page (bundled by run.mjs). ?renderer=current|batch|labels|quick|warm|quickwarm|topk|topkwarm|nopick (sigma.mjs handles ?renderer=sigma)
 // "current" mirrors GraphView.tsx's force-graph config and paint callbacks, minus React state and the hover/click/highlight path
 //   (onNodeHover/onNodeClick, highlighted linkColor/linkWidth/paintNode); that cost is not measured. Node drag is off so panning never reheats the layout.
 // "batch" = control: links hidden from force-graph and redrawn as two canvas paths at the same width.
 // "labels" = current with labels only above zoom 1.5 (nothing else changed).
 // "nopick" = current with pointer hit-testing off (diagnostic only).
 import ForceGraph from 'force-graph'
+import { limitSemantic } from './topk.mjs'
 
 const variant = new URLSearchParams(location.search).get('renderer') || 'current'
 const quick = variant.startsWith('quick') // top-k semantic edges + label threshold
+const topk = variant.startsWith('topk') // the production limit (topk.mjs): top 5 semantic edges per note, union rule, no other change
 const warm = variant.endsWith('warm') // precomputed layout, no client simulation
 const labelMin = quick || variant === 'labels' ? 1.5 : 0.6
 const K = 3
@@ -29,7 +31,9 @@ if (quick) {
   }
   links = links.filter((l) => l.type !== 'semantic' || keep.has(l))
 }
-const nodes = raw.nodes.map((n) => (warm ? { ...n, x: raw.layout[n.id][0], y: raw.layout[n.id][1] } : { ...n }))
+if (topk) links = limitSemantic(links)
+const layout = topk ? raw.layoutTopk : raw.layout
+const nodes = raw.nodes.map((n) => (warm ? { ...n, x: layout[n.id][0], y: layout[n.id][1] } : { ...n }))
 m.linkCount = links.length
 
 const paintNode = (node, ctx, scale) => {

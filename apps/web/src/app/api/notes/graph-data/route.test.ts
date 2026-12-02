@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const h = vi.hoisted(() => ({ caller: null as any, flag: false, rows: [] as any[], requests: [] as any[], findManyFails: false }))
+const h = vi.hoisted(() => ({ topK: 5, caller: null as any, flag: false, rows: [] as any[], requests: [] as any[], findManyFails: false }))
 vi.mock('@/lib/auth', () => ({ requireServiceAuth: vi.fn(async () => h.caller) }))
-vi.mock('@/lib/settings-registry', () => ({ getSetting: vi.fn(async (k: string) => (k === 'notes.graph.savedLayout' ? h.flag : 100)) }))
+vi.mock('@/lib/settings-registry', () => ({ getSetting: vi.fn(async (k: string) => (k === 'notes.graph.savedLayout' ? h.flag : k === 'notes.graph.semanticTopK' ? h.topK : 100)) }))
 vi.mock('@/lib/db', () => ({
   prisma: {
     noteGraphLayout: { findMany: vi.fn(async () => { if (h.findManyFails) throw new Error('db down'); return h.rows }) },
@@ -12,7 +12,7 @@ vi.mock('@/lib/db', () => ({
 }))
 vi.mock('@/lib/graph-layout', async orig => ({
   ...(await orig<typeof import('@/lib/graph-layout')>()),
-  loadGraph: vi.fn(async () => ({
+  loadGraph: vi.fn(async (..._a: unknown[]) => ({
     nodes: [{ id: 'a', title: 'A', type: 'note', folder: 'F', pinned: false }, { id: 'b', title: 'B', type: 'wiki', folder: 'F', pinned: true }],
     links: [{ source: 'a', target: 'b', type: 'wikilink' }],
     counts: { wikilinks: 1, semantic: 0 },
@@ -20,12 +20,12 @@ vi.mock('@/lib/graph-layout', async orig => ({
 }))
 
 import { GET } from './route'
-import { graphHash } from '@/lib/graph-layout'
+import { graphHash, loadGraph } from '@/lib/graph-layout'
 
 const get = async (qs = '') => (await GET(new NextRequest(`http://x/api/notes/graph-data${qs}`))).json()
-const hash = graphHash(100, [{ id: 'a' }, { id: 'b' }], [{ source: 'a', target: 'b' }])
+const hash = graphHash(100, [{ id: 'a' }, { id: 'b' }], [{ source: 'a', target: 'b' }], 5)
 
-beforeEach(() => { h.caller = { id: 'u', role: 'admin' }; h.flag = false; h.rows = [{ noteId: 'a', x: 1.5, y: -2, layoutHash: hash }, { noteId: 'b', x: 3, y: 4, layoutHash: hash }]; h.requests = []; h.findManyFails = false })
+beforeEach(() => { h.topK = 5; h.caller = { id: 'u', role: 'admin' }; h.flag = false; h.rows = [{ noteId: 'a', x: 1.5, y: -2, layoutHash: hash }, { noteId: 'b', x: 3, y: 4, layoutHash: hash }]; h.requests = []; h.findManyFails = false })
 
 describe('GET /api/notes/graph-data', () => {
   it('flag off: same nodes and links as before, no positions', async () => {
@@ -85,5 +85,28 @@ describe('GET /api/notes/graph-data', () => {
     expect(body.nodes.every((n: any) => !('x' in n))).toBe(true)
     expect(body.links).toHaveLength(1)
     err.mockRestore()
+  })
+  it('passes the topK setting to loadGraph; ?topK=N overrides it, a bad value falls back to the setting', async () => {
+    h.topK = 7
+    await get()
+    expect(vi.mocked(loadGraph).mock.calls.at(-1)?.[3]).toBe(7)
+    await get('?topK=0')
+    expect(vi.mocked(loadGraph).mock.calls.at(-1)?.[3]).toBe(0)
+    await get('?topK=999')
+    expect(vi.mocked(loadGraph).mock.calls.at(-1)?.[3]).toBe(7)
+  })
+  it('a topK other than the setting is not the whole graph: live graph, nothing queued; the setting value itself still is', async () => {
+    h.flag = true
+    h.rows = []
+    const other = await get('?topK=3')
+    expect(other.savedLayout).toBe(false)
+    expect(h.requests).toEqual([])
+    expect((await get('?topK=5')).savedLayout).toBe(true)
+  })
+  it('a layout built with a different k is stale: served, and a recompute is queued', async () => {
+    h.flag = true
+    h.topK = 3
+    await get()
+    expect(h.requests).toHaveLength(1)
   })
 })

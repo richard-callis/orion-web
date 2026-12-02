@@ -1,4 +1,4 @@
-// Usage: node scripts/perf/graph-bench/run.mjs [runs=5] [variants=current,batch,labels,quick,warm,quickwarm,nopick,sigma] > scripts/perf/graph-bench/last-run.json
+// Usage: node scripts/perf/graph-bench/run.mjs [runs=5] [variants=current,batch,labels,quick,warm,quickwarm,topk,topkwarm,nopick,sigma] > scripts/perf/graph-bench/last-run.json
 // Then: node scripts/perf/graph-bench/table.mjs scripts/perf/graph-bench/last-run.json   (markdown table for the doc)
 // Dev-only: needs Chromium for Playwright (npx playwright install chromium) and the repo's node_modules (esbuild, force-graph, d3-force-3d).
 // The sigma variant installs sigma/graphology into a temp dir (not the repo) when requested. Extra Chromium flags: BENCH_CHROMIUM_ARGS="--enable-gpu ...".
@@ -12,6 +12,7 @@ import { createRequire } from 'node:module'
 import { build } from 'esbuild'
 import { forceSimulation, forceLink, forceManyBody, forceCenter } from 'd3-force-3d'
 import { makeFixture } from './fixture.mjs'
+import { limitSemantic } from './topk.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE ?? 'playwright')
@@ -22,12 +23,16 @@ const TICKS = 100 // same as cooldownTicks(100) on the client, so warm variants 
 
 // Server-side layout precompute (variant "warm" = what a cached-on-note-change layout would serve).
 const fx = makeFixture()
-const nodes = fx.nodes.map((n) => ({ ...n }))
+const layoutOf = (links) => {
+  const ns = fx.nodes.map((n) => ({ ...n }))
+  const sim = forceSimulation(ns, 2).force('link', forceLink(links.map((l) => ({ ...l }))).id((n) => n.id)).force('charge', forceManyBody()).force('center', forceCenter()).stop()
+  for (let i = 0; i < TICKS; i++) sim.tick()
+  return Object.fromEntries(ns.map((n) => [n.id, [n.x, n.y]]))
+}
 const t = performance.now()
-const sim = forceSimulation(nodes, 2).force('link', forceLink(fx.links.map((l) => ({ ...l }))).id((n) => n.id)).force('charge', forceManyBody()).force('center', forceCenter()).stop()
-for (let i = 0; i < TICKS; i++) sim.tick()
+fx.layout = layoutOf(fx.links)
 const layoutMs = performance.now() - t
-fx.layout = Object.fromEntries(nodes.map((n) => [n.id, [n.x, n.y]]))
+fx.layoutTopk = layoutOf(limitSemantic(fx.links)) // "topkwarm": the saved layout built on the limited edge set
 
 const dir = mkdtempSync(join(tmpdir(), 'graph-bench-'))
 const rows = {}

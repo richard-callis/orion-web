@@ -10,7 +10,7 @@ import type { ScheduledTask } from 'node-cron'
 import { prisma } from '@/lib/db'
 import { getSetting } from '@/lib/settings-registry'
 import { periodKey, startJobOnce } from '@/lib/job-runner'
-import { computeLayout, graphHash, LAYOUT_REQUEST_KEY, loadGraph, saveLayout } from '@/lib/graph-layout'
+import { computeLayout, DEFAULT_SEMANTIC_THRESHOLD, graphHash, LAYOUT_REQUEST_KEY, loadGraph, saveLayout } from '@/lib/graph-layout'
 
 /** A change keeps being pushed back by the debounce, so a layout is also forced once the first unprocessed change is this many debounces old. */
 const MAX_WAIT_DEBOUNCES = 10
@@ -22,14 +22,15 @@ async function fingerprint(): Promise<string> {
     prisma.note.aggregate({ _count: true, _max: { updatedAt: true } }),
     prisma.semanticConnection.aggregate({ _count: true, _max: { updatedAt: true } }),
   ])
-  return [await getSetting<number>('notes.graph.layoutTicks'), n._count, n._max.updatedAt?.getTime(), s._count, s._max.updatedAt?.getTime()].join('|')
+  return [await getSetting<number>('notes.graph.layoutTicks'), await getSetting<number>('notes.graph.semanticTopK'), n._count, n._max.updatedAt?.getTime(), s._count, s._max.updatedAt?.getTime()].join('|')
 }
 
 /** Recompute now unless the stored layout already matches. Returns the job id, or null when nothing was queued. */
 export async function runGraphLayout(): Promise<string | null> {
   const ticks = await getSetting<number>('notes.graph.layoutTicks')
-  const { nodes, links } = await loadGraph({})
-  const hash = graphHash(ticks, nodes, links)
+  const topK = await getSetting<number>('notes.graph.semanticTopK')
+  const { nodes, links } = await loadGraph({}, true, DEFAULT_SEMANTIC_THRESHOLD, topK)
+  const hash = graphHash(ticks, nodes, links, topK)
   if ((await prisma.noteGraphLayout.findFirst({ select: { layoutHash: true } }))?.layoutHash === hash && (await prisma.noteGraphLayout.count()) === nodes.length) return null
   return startJobOnce('graph-layout', 'Notes graph layout', `graph-layout:${hash}:${periodKey(60_000)}`, {}, async log => {
     await saveLayout(await computeLayout(nodes, links, ticks), hash)

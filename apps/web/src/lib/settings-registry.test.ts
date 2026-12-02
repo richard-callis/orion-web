@@ -202,4 +202,9 @@ describe('notes.graph settings', () => {
     expect([r.validSetting(bool, true), r.validSetting(bool, 'true'), r.validSetting(ticks, 19), r.validSetting(ticks, 20), r.validSetting(ticks, 1000), r.validSetting(ticks, 1001)]).toEqual([true, false, false, true, true, false])
     expect(r.isRegistryKey('notes.graph.layoutTicks')).toBe(true)
   })
+  it('semanticTopK: integer 0 (no limit) to 50, default 5', () => {
+    const d = r.getDef('notes.graph.semanticTopK')!
+    expect([d.default, d.group, d.changedBy]).toEqual([5, 'Notes graph', 'admin'])
+    expect([-1, 0, 5, 50, 51, 2.5, '5', null].map(v => r.validSetting(d, v))).toEqual([false, true, true, true, false, false, false, false])
+  })
 })

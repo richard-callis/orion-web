@@ -9,6 +9,8 @@ import { prisma } from '@/lib/db'
 import { computeOutgoingEdges } from '@/lib/wiki-links'
 
 export const DEFAULT_SEMANTIC_THRESHOLD = 0.5
+/** Upper bound of notes.graph.semanticTopK (the registry's max); the topK query override is held to the same range. */
+export const MAX_SEMANTIC_TOP_K = 50
 /** SystemSetting row the web sets to ask the worker for a recompute ("now" skips the debounce). */
 export const LAYOUT_REQUEST_KEY = 'notes.graph.layoutRequested'
 
@@ -16,8 +18,33 @@ export interface GraphNode { id: string; title: string; type: string; folder: st
 export interface GraphLink { source: string; target: string; type: 'wikilink' | 'semantic'; score?: number }
 type NoteWhere = Record<string, unknown>
 
-/** The graph exactly as graph-data serves it (also what the worker lays out). */
-export async function loadGraph(noteWhere: NoteWhere, includeSemantic = true, threshold = DEFAULT_SEMANTIC_THRESHOLD) {
+/** `?topK=N` as a limit: a whole number 0..MAX_SEMANTIC_TOP_K, otherwise null (use the setting). */
+export function parseTopK(param: string | null): number | null {
+  if (param === null || !/^\d{1,3}$/.test(param)) return null
+  const k = Number(param)
+  return k <= MAX_SEMANTIC_TOP_K ? k : null
+}
+
+/**
+ * Keeps an edge if it is among the `k` highest-scoring edges of either of its notes (so no note that has semantic links loses all of
+ * them). Ties break on score, then source id, then target id; the result is in that order whatever order the input came in.
+ * k <= 0 keeps everything. Wikilinks are not passed in here.
+ */
+export function limitSemanticLinks(links: GraphLink[], k: number): GraphLink[] {
+  const ranked = [...links].sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || (a.source < b.source ? -1 : a.source > b.source ? 1 : 0) || (a.target < b.target ? -1 : a.target > b.target ? 1 : 0))
+  if (!(k > 0)) return ranked
+  const seen = new Map<string, number>()
+  const room = (id: string) => (seen.get(id) ?? 0) < k
+  return ranked.filter(l => {
+    const keep = room(l.source) || room(l.target)
+    seen.set(l.source, (seen.get(l.source) ?? 0) + 1)
+    if (l.target !== l.source) seen.set(l.target, (seen.get(l.target) ?? 0) + 1)
+    return keep
+  })
+}
+
+/** The graph exactly as graph-data serves it (also what the worker lays out). `topK` limits semantic edges per note (0 = no limit). */
+export async function loadGraph(noteWhere: NoteWhere, includeSemantic = true, threshold = DEFAULT_SEMANTIC_THRESHOLD, topK = 0) {
   const notes = await prisma.note.findMany({
     where: Object.keys(noteWhere).length ? noteWhere : undefined,
     orderBy: { updatedAt: 'desc' },
@@ -27,6 +54,7 @@ export async function loadGraph(noteWhere: NoteWhere, includeSemantic = true, th
   const wikilinks: GraphLink[] = computeOutgoingEdges(notes.map((n: any) => ({ id: n.id, title: n.title, content: n.content ?? '' })))
     .map(e => ({ source: e.source, target: e.target, type: 'wikilink' as const }))
   let semantic: GraphLink[] = []
+  let semanticDropped = 0
   if (includeSemantic) {
     // SOC2: scope edges to notes already in the (possibly caller-scoped) set — an edge to a note the caller cannot see would leak its id.
     const noteIds = notes.map((n: any) => n.id)
@@ -36,18 +64,20 @@ export async function loadGraph(noteWhere: NoteWhere, includeSemantic = true, th
       orderBy: { score: 'desc' },
       take: 5000,
     })
-    semantic = connections.map((c: any) => ({ source: c.sourceNoteId, target: c.targetNoteId, type: 'semantic' as const, score: c.score }))
+    const all = connections.map((c: any) => ({ source: c.sourceNoteId, target: c.targetNoteId, type: 'semantic' as const, score: c.score }))
+    semantic = limitSemanticLinks(all, topK)
+    semanticDropped = all.length - semantic.length
   }
-  return { nodes, links: [...wikilinks, ...semantic], counts: { wikilinks: wikilinks.length, semantic: semantic.length } }
+  return { nodes, links: [...wikilinks, ...semantic], counts: { wikilinks: wikilinks.length, semantic: semantic.length, semanticDropped } }
 }
 
 /** ?graph=saved|live overrides the setting for one visit. */
 export const resolveGraphMode = (param: string | null, flag: boolean): boolean => param === 'saved' ? true : param === 'live' ? false : flag
 
-/** Version of a node+edge set and the tick count it is laid out with: any change to either means a recompute. */
-export function graphHash(ticks: number, nodes: Pick<GraphNode, 'id'>[], links: Pick<GraphLink, 'source' | 'target'>[]): string {
+/** Version of a node+edge set, the tick count it is laid out with and the semantic top-k that selected the edges: any change means a recompute. */
+export function graphHash(ticks: number, nodes: Pick<GraphNode, 'id'>[], links: Pick<GraphLink, 'source' | 'target'>[], topK: number): string {
   return createHash('sha256')
-    .update(`${ticks}\n${nodes.map(n => n.id).sort().join(',')}\n${links.map(l => `${l.source}>${l.target}`).sort().join(',')}`)
+    .update(`${ticks}\nk${topK}\n${nodes.map(n => n.id).sort().join(',')}\n${links.map(l => `${l.source}>${l.target}`).sort().join(',')}`)
     .digest('hex').slice(0, 32)
 }
 
