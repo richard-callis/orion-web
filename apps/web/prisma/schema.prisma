@@ -2403,7 +2403,7 @@ model FlowBatchSeen {
 // strings (as in the Discord models) so a new value needs no ALTER TYPE.
 // User ids are plain strings, not foreign keys: an approval record outlives the account.
 
-// One feature or fix request. `status` is derived (design §3.1), never typed in; paused, abandoned and superseded come from owner actions, not from spec-sync.
+// One feature or fix request. `status` is derived (design §3.1), never typed in. Not every value comes from spec-sync: `requested` is set at intake, `paused` by the owner's Pause action, `abandoned` by Reject spec (§3.2) or when the docs PR closes unmerged (§3.7); spec-sync must not overwrite owner-set states.
 model Spec {
   id                String      @id @default(cuid())
   ref               String      @unique // "sk-<shortid>", derived from the id
