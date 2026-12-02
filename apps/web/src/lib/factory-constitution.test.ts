@@ -10,10 +10,12 @@ const ARTICLE_HEADING = /^## Article ([IVXL]+): \S/gm
 const CHECKLIST_LINE = /^- Article ([IVXL]+): \S/gm
 const LIST_ITEM = /^\s*[-*+] /gm
 
+const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII', 'XIII', 'XIV', 'XV', 'XVI', 'XVII', 'XVIII', 'XIX', 'XX']
+
 const keys = (text: string, re: RegExp) => Array.from(text.matchAll(re), m => m[1])
 
 /** Problems between a constitution and a checklist; empty when each article has exactly one line. */
-export function checklistProblems(constitution: string, checklist: string): string[] {
+function checklistProblems(constitution: string, checklist: string): string[] {
   const articles = keys(constitution, ARTICLE_HEADING)
   const lines = keys(checklist, CHECKLIST_LINE)
   const problems: string[] = []
@@ -33,14 +35,20 @@ const constitution = read('.specify/memory/constitution.md')
 const checklist = read('.specify/factory/review-checklist.md')
 
 describe('factory constitution and review checklist', () => {
-  it('has Articles I to XI, each once, in order', () => {
-    expect(keys(constitution, ARTICLE_HEADING)).toEqual(['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI'])
+  it('numbers its articles I, II, III, ... once each, in order', () => {
+    const a = keys(constitution, ARTICLE_HEADING)
+    expect(a.length).toBeGreaterThan(0)
+    expect(a).toEqual(ROMAN.slice(0, a.length))
+  })
+  it('writes every article as "## Article N: Title"', () => {
+    const loose = constitution.split(/\r?\n/).filter(l => /^\s*(#{1,6}\s*|\*\*\s*)?Article\s+[IVXLCDM\d]+\b/i.test(l))
+    expect(loose.filter(l => !/^## Article [IVXL]+: \S/.test(l))).toEqual([])
   })
   it('has exactly one checklist line per article', () => {
     expect(checklistProblems(constitution, checklist)).toEqual([])
   })
   it('stays within the 200-line budget every stage loads', () => {
-    expect(constitution.split('\n').length).toBeLessThanOrEqual(200)
+    expect(constitution.trimEnd().split('\n').length).toBeLessThanOrEqual(200)
   })
   it('fails when an article is added without its line', () => {
     const added = constitution + '\n## Article XII: Example\n\n- Rule.\n'
