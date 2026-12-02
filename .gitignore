@@ -36,3 +36,7 @@ apps/web/worker.js
 
 # Vitest JSON reporter output
 apps/web/.vitest/
+
+# Python bytecode
+__pycache__/
+*.pyc
