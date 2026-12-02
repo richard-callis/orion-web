@@ -7,7 +7,7 @@
  * Query params:
  *   includeSemantic=true|false — include semantic edges (default: true)
  *   threshold=0.XX — minimum similarity score for semantic edges (default: 0.5)
- *   topK=N — keep each note's N strongest semantic edges, 0 = no limit (default: setting notes.graph.semanticTopK)
+ *   topK=N — keep each note's N strongest semantic edges; whole number 0..50, 0 = no limit; other values fall back to setting notes.graph.semanticTopK
  *   graph=saved|live — use / ignore the stored layout for this request (default: setting notes.graph.savedLayout)
  */
 import { NextRequest, NextResponse } from 'next/server'
@@ -25,7 +25,7 @@ export async function GET(req: NextRequest) {
   const threshold = parseFloat(searchParams.get('threshold') ?? '0.5') || 0.5
 
   const settingTopK = await getSetting<number>('notes.graph.semanticTopK')
-  const topK = parseTopK(searchParams.get('topK')) ?? settingTopK
+  const topK = parseTopK(searchParams.get('topK')) ?? (isService ? 0 : settingTopK)
 
   // SOC2: scope notes for non-admin session callers to "mine OR shared (null)".
   // Admin and service/gateway callers see all notes.

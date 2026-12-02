@@ -1,7 +1,7 @@
 /**
  * Saved layout for Notes → Graph (flag notes.graph.savedLayout). The worker runs the same force engine the browser runs
  * (force-graph's: d3-force-3d, link + charge + center, default alphaDecay/velocityDecay, 2 dimensions) headless and
- * stores x,y per note; graph-data serves them. Nothing here runs on a request except the hash, one indexed read and, when the layout is stale, one upsert of the recompute request.
+ * stores x,y per note; graph-data serves them. On a request: loadGraph (two queries, the wikilink parse, the top-k sort), the hash, one indexed read and, when the layout is stale, one upsert of the recompute request.
  */
 import { createHash } from 'node:crypto'
 import { forceSimulation, forceLink, forceManyBody, forceCenter } from 'd3-force-3d'
@@ -26,19 +26,25 @@ export function parseTopK(param: string | null): number | null {
 }
 
 /**
- * Keeps an edge if it is among the `k` highest-scoring edges of either of its notes (so no note that has semantic links loses all of
- * them). Ties break on score, then source id, then target id; the result is in that order whatever order the input came in.
+ * Keeps an edge if it is among the `k` strongest neighbours' edges of either of its notes (so no note loses all of its links among the
+ * edges passed in; loadGraph passes the 5000 strongest). Neighbours are counted distinct: a reverse duplicate (b>a next to a>b) stays with its pair and takes no extra slot. Ties break on score, then source id, then target id; the result is in that order whatever order the input came in.
  * k <= 0 keeps everything. Wikilinks are not passed in here.
  */
 export function limitSemanticLinks(links: GraphLink[], k: number): GraphLink[] {
   const ranked = [...links].sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || (a.source < b.source ? -1 : a.source > b.source ? 1 : 0) || (a.target < b.target ? -1 : a.target > b.target ? 1 : 0))
   if (!(k > 0)) return ranked
-  const seen = new Map<string, number>()
-  const room = (id: string) => (seen.get(id) ?? 0) < k
+  const nbrs = new Map<string, Set<string>>()
+  const room = (id: string, other: string) => { const s = nbrs.get(id); return !s || s.size < k || s.has(other) }
+  const add = (id: string, other: string) => {
+    if (id === other) return
+    let s = nbrs.get(id)
+    if (!s) nbrs.set(id, (s = new Set()))
+    s.add(other)
+  }
   return ranked.filter(l => {
-    const keep = room(l.source) || room(l.target)
-    seen.set(l.source, (seen.get(l.source) ?? 0) + 1)
-    if (l.target !== l.source) seen.set(l.target, (seen.get(l.target) ?? 0) + 1)
+    const keep = room(l.source, l.target) || room(l.target, l.source)
+    add(l.source, l.target)
+    add(l.target, l.source)
     return keep
   })
 }

@@ -1,14 +1,21 @@
-// The production edge limit (apps/web/src/lib/graph-layout.ts limitSemanticLinks, same rule): keep a semantic edge if it is in the
-// top K by score of either end; ties on score, then source id, then target id. Wikilinks pass through. Used by page.mjs and run.mjs.
+// The production edge limit (apps/web/src/lib/graph-layout.ts limitSemanticLinks, same rule): keep a semantic edge if it is among the
+// K strongest distinct neighbours of either end (a reverse duplicate stays with its pair); ties on score, then source id, then target id. Wikilinks pass through. Used by page.mjs and run.mjs.
 export const TOPK = 5
 export function limitSemantic(links, k = TOPK) {
   const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
   const sem = links.filter((l) => l.type === 'semantic').sort((a, b) => b.score - a.score || cmp(a.source, b.source) || cmp(a.target, b.target))
-  const seen = new Map(), keep = new Set()
+  const nbrs = new Map(), keep = new Set()
+  const room = (id, other) => { const s = nbrs.get(id); return !s || s.size < k || s.has(other) }
+  const add = (id, other) => {
+    if (id === other) return
+    let s = nbrs.get(id)
+    if (!s) nbrs.set(id, (s = new Set()))
+    s.add(other)
+  }
   for (const l of sem) {
-    if ((seen.get(l.source) ?? 0) < k || (seen.get(l.target) ?? 0) < k) keep.add(l)
-    seen.set(l.source, (seen.get(l.source) ?? 0) + 1)
-    if (l.target !== l.source) seen.set(l.target, (seen.get(l.target) ?? 0) + 1)
+    if (room(l.source, l.target) || room(l.target, l.source)) keep.add(l)
+    add(l.source, l.target)
+    add(l.target, l.source)
   }
   return links.filter((l) => l.type !== 'semantic' || keep.has(l))
 }

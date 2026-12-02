@@ -75,6 +75,17 @@ describe('graphLayoutTick', () => {
     expect(vi.mocked((await import('@/lib/graph-layout')).loadGraph).mock.calls.at(-1)).toEqual([{}, true, 0.5, 3])
     expect(h.saved[0][1]).toBe(graphHash(100, [{ id: 'a' }, { id: 'b' }], [{ source: 'a', target: 'b' }], 3))
   })
+  it('a changed top-k setting alone makes the job look again: unchanged k queues nothing, a new k queues a recompute', async () => {
+    h.stored = { layoutHash: graphHash(100, [{ id: 'a' }, { id: 'b' }], [{ source: 'a', target: 'b' }], 5) }
+    h.storedCount = 2
+    await graphLayoutTick(0)
+    await graphLayoutTick(61_000)
+    expect(h.jobs).toEqual([])
+    h.topK = 3
+    await graphLayoutTick(62_000)
+    await graphLayoutTick(130_000)
+    expect(h.jobs).toHaveLength(1)
+  })
   it('a request from graph-data runs after the debounce even with the flag off; "now" skips it', async () => {
     h.flag = false
     h.request = { value: 'pending' }

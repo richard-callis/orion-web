@@ -121,11 +121,15 @@ describe('limitSemanticLinks', () => {
     expect(limitSemanticLinks(tied, 1).map(key)).toEqual(['a>b', 'a>c', 'c>d'])
     expect(limitSemanticLinks([...tied].reverse(), 1).map(key)).toEqual(['a>b', 'a>c', 'c>d'])
   })
-  it('does not change its input and counts a self-link once', () => {
-    const input = [sem('a', 'a', 0.9), sem('a', 'b', 0.8)]
+  it('does not change its input and gives a self-link no slot', () => {
+    const input = [sem('c', 'd', 0.95), sem('c', 'e', 0.94), sem('a', 'a', 0.9), sem('a', 'b', 0.8), sem('a', 'c', 0.7)]
     const copy = JSON.parse(JSON.stringify(input))
-    expect(limitSemanticLinks(input, 1).map(key)).toEqual(['a>a', 'a>b'])
+    expect(limitSemanticLinks(input, 2).map(key)).toEqual(['c>d', 'c>e', 'a>a', 'a>b', 'a>c'])
     expect(input).toEqual(copy)
+  })
+  it('counts distinct neighbours: a reverse duplicate stays with its pair and takes no extra slot', () => {
+    const rows = [sem('a', 'b', 0.9), sem('b', 'a', 0.9), sem('a', 'c', 0.8), sem('c', 'x', 0.95), sem('c', 'y', 0.95)]
+    expect(limitSemanticLinks(rows, 2).map(key)).toEqual(['c>x', 'c>y', 'a>b', 'b>a', 'a>c'])
   })
 })
 

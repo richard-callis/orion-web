@@ -106,7 +106,16 @@ describe('GET /api/notes/graph-data', () => {
   it('a layout built with a different k is stale: served, and a recompute is queued', async () => {
     h.flag = true
     h.topK = 3
-    await get()
+    const body = await get()
     expect(h.requests).toHaveLength(1)
+    expect(body.savedLayout).toBe(true)
+    expect(body.nodes[0]).toMatchObject({ x: 1.5, y: -2 })
+  })
+  it('a service caller gets no limit unless ?topK is given', async () => {
+    h.caller = null
+    await get()
+    expect(vi.mocked(loadGraph).mock.calls.at(-1)?.[3]).toBe(0)
+    await get('?topK=4')
+    expect(vi.mocked(loadGraph).mock.calls.at(-1)?.[3]).toBe(4)
   })
 })
