@@ -13,9 +13,8 @@ export function limitSemantic(links, k = TOPK) {
     s.add(other)
   }
   for (const l of sem) {
-    if (room(l.source, l.target) || room(l.target, l.source)) keep.add(l)
-    add(l.source, l.target)
-    add(l.target, l.source)
+    const keep_ = room(l.source, l.target) || room(l.target, l.source)
+    if (keep_) { keep.add(l); add(l.source, l.target); add(l.target, l.source) }
   }
   return links.filter((l) => l.type !== 'semantic' || keep.has(l))
 }

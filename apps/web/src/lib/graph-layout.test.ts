@@ -127,6 +127,9 @@ describe('limitSemanticLinks', () => {
     expect(limitSemanticLinks(input, 2).map(key)).toEqual(['c>d', 'c>e', 'a>a', 'a>b', 'a>c'])
     expect(input).toEqual(copy)
   })
+  it('drops a reverse duplicate together with its dropped pair', () => {
+    expect(limitSemanticLinks([sem('a', 'x', 0.9), sem('b', 'y', 0.9), sem('a', 'b', 0.5), sem('b', 'a', 0.5)], 1).map(key)).toEqual(['a>x', 'b>y'])
+  })
   it('counts distinct neighbours: a reverse duplicate stays with its pair and takes no extra slot', () => {
     const rows = [sem('a', 'b', 0.9), sem('b', 'a', 0.9), sem('a', 'c', 0.8), sem('c', 'x', 0.95), sem('c', 'y', 0.95)]
     expect(limitSemanticLinks(rows, 2).map(key)).toEqual(['c>x', 'c>y', 'a>b', 'b>a', 'a>c'])

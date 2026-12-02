@@ -43,8 +43,7 @@ export function limitSemanticLinks(links: GraphLink[], k: number): GraphLink[] {
   }
   return ranked.filter(l => {
     const keep = room(l.source, l.target) || room(l.target, l.source)
-    add(l.source, l.target)
-    add(l.target, l.source)
+    if (keep) { add(l.source, l.target); add(l.target, l.source) }
     return keep
   })
 }
