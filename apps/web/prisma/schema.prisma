@@ -2397,3 +2397,102 @@ model FlowBatchSeen {
   batchId    String   @id
   receivedAt DateTime
 }
+
+// ── Spec-driven factory (docs/design/spec-driven-factory.md §3.1) ────────────
+// Read model and approvals only; the specs themselves live in git. Enum-like columns are
+// strings (as in the Discord models) so a new value needs no ALTER TYPE.
+// User ids are plain strings, not foreign keys: an approval record outlives the account.
+
+// One feature or fix request. `status` is derived (design §3.1), never typed in. Not every value comes from spec-sync: `requested` is set at intake, `paused` by the owner's Pause action, `abandoned` by Reject spec (§3.2) or when the docs PR closes unmerged (§3.7); spec-sync must not overwrite owner-set states.
+model Spec {
+  id                String      @id @default(cuid())
+  ref               String      @unique // "sk-<shortid>", derived from the id
+  repo              String // FactoryRepo.slug
+  featureDir        String? // "003-example", recorded after the first sync
+  title             String
+  status            String      @default("requested") // requested | draft | clarified | planned | tasked | in progress | done | paused | blocked | superseded | abandoned
+  source            String      @default("unknown") // chat | bug | discord | owner | unknown
+  requestedByUserId String?
+  sourceRef         String? // bug id / chat id
+  docsBranch        String? // "spec/<shortid>"
+  docsPrUrl         String?
+  specSha           String?
+  lastSyncedSha     String?
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+  stages            SpecStage[]
+  slices            SpecSlice[]
+
+  @@index([repo, status])
+  @@index([status])
+}
+
+// One approval point of a spec. Approvals are bound to git blob shas (`approvedShas`).
+model SpecStage {
+  id                 String    @id @default(cuid())
+  specId             String
+  spec               Spec      @relation(fields: [specId], references: [id], onDelete: Cascade)
+  stage              String // spec | plan | tasks
+  state              String    @default("requested") // requested | running | ready | invalid | approved | rejected | stale
+  dispatcherRef      String?
+  taskId             String?
+  prUrl              String?
+  gateState          String?
+  gateRound          Int       @default(0)
+  usage              Json? // last seen usage per dispatcher task
+  approvedByUserId   String?
+  approvedAt         DateTime?
+  approvedShas       Json? // { path: blobSha }
+  uiApprovedByUserId String?
+  uiApprovedAt       DateTime?
+  pendingAction      String    @default("none") // none | request_changes | answer | resend
+  pendingComment     String?   @db.Text // the owner's text for pendingAction
+  nextRetryAt        DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  @@unique([specId, stage])
+  @@index([state])
+  @@index([pendingAction])
+}
+
+// One dispatchable slice of an approved tasks.md.
+model SpecSlice {
+  id            String   @id @default(cuid())
+  specId        String
+  spec          Spec     @relation(fields: [specId], references: [id], onDelete: Cascade)
+  key           String // "S2"
+  title         String
+  dependsOn     String[] @default([]) // slice keys
+  parallel      Boolean  @default(false)
+  paths         String[] @default([]) // declared files
+  estimateAdded Int      @default(0)
+  state         String   @default("waiting") // waiting | ready | requested | running | in_review | merged | blocked | skipped
+  dispatcherRef String?
+  taskId        String?
+  branch        String?
+  prUrl         String?
+  gateState     String?
+  gateRound     Int      @default(0)
+  usage         Json? // last seen usage per dispatcher task
+  tasksDone     Int      @default(0)
+  tasksTotal    Int      @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([specId, key])
+  @@index([state])
+}
+
+// A repo onboarded to the factory.
+model FactoryRepo {
+  id              String    @id @default(cuid())
+  slug            String    @unique // owner/name
+  enabled         Boolean   @default(false)
+  specKitVersion  String?
+  constitutionSha String?
+  onboardedAt     DateTime?
+  prUrl           String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+}
