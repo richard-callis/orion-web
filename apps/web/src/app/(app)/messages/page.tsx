@@ -143,7 +143,7 @@ function MessagesContent() {
   }), [convos])
 
   return (
-    <div className="absolute inset-0 flex">
+    <div className="absolute inset-0 flex overflow-hidden">
       {/* Sidebar - Message List */}
       <div className={`${mobileShowList || !activeId?.startsWith('r_') ? 'flex' : 'hidden'} md:flex flex-col w-full md:w-56 lg:w-64 shrink-0 border-r border-border-subtle bg-bg-sidebar`}>
         {/* View selector */}

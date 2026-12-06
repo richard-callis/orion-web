@@ -617,7 +617,7 @@ export function MessageList({
 
   // ── Main render ───────────────────────────────────────────────
   return (
-    <aside className="w-full md:w-56 lg:w-64 h-full shrink-0 flex flex-col border-r border-border-subtle bg-bg-sidebar overflow-hidden">
+    <aside className="w-full md:w-56 lg:w-64 flex-1 min-h-0 flex flex-col border-r border-border-subtle bg-bg-sidebar overflow-hidden">
       <div className="flex-1 overflow-y-auto">
         {view === 'ai' ? renderAISections() : renderRoomSections()}
       </div>

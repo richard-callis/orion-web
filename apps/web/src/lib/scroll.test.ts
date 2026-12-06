@@ -39,7 +39,8 @@ describe('chat components do not use scrollIntoView', () => {
   ]
   it.each(files)('%s scrolls its own container', file => {
     const src = readFileSync(path.resolve(__dirname, '..', file), 'utf8')
-    expect(src).not.toMatch(/scrollIntoView\s*\(/)
-    expect(src).toMatch(/scrollToBottom\(/)
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+    expect(code).not.toMatch(/\.scrollIntoView\s*\(/)
+    expect(code).toMatch(/scrollToBottom\(/)
   })
 })
