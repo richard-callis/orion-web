@@ -51,6 +51,9 @@ describe('task chat tab is the bounded scroller', () => {
   it('ChatTab root can shrink so its list scrolls', () => {
     expect(read('components/tasks/detail/ChatTab.tsx')).toMatch(/className="flex flex-col flex-1 min-h-0"/)
   })
+  it('ChatTab room selector does not shrink when the list fills the panel', () => {
+    expect(read('components/tasks/detail/ChatTab.tsx')).toMatch(/overflow-x-auto pb-1 shrink-0" role="tablist"/)
+  })
   it('TaskDetailPanel does not scroll its wrapper on the chat tab', () => {
     expect(read('components/tasks/detail/TaskDetailPanel.tsx')).toMatch(
       /flex-1 min-h-0 p-4 \$\{tab === 'chat' \? 'flex flex-col' : 'overflow-y-auto space-y-4'\}/,

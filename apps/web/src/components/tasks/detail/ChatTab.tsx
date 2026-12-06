@@ -81,7 +81,7 @@ export function ChatTab({ taskId, rooms, loading, activeRoom, onRoomChange, relo
     <div className="flex flex-col flex-1 min-h-0">
       {/* Room selector (only shown when multiple rooms exist) */}
       {rooms.length > 1 && (
-        <div className="flex gap-1.5 mb-3 overflow-x-auto pb-1" role="tablist" aria-label="Task chat rooms">
+        <div className="flex gap-1.5 mb-3 overflow-x-auto pb-1 shrink-0" role="tablist" aria-label="Task chat rooms">
           {rooms.map(room => (
             <button
               key={room.id}
