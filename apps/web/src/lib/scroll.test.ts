@@ -44,3 +44,16 @@ describe('chat components do not use scrollIntoView', () => {
     expect(code).toMatch(/scrollToBottom\(/)
   })
 })
+
+// In TaskDetailPanel the chat tab's list must be the bounded scroller, not the panel wrapper.
+describe('task chat tab is the bounded scroller', () => {
+  const read = (file: string) => readFileSync(path.resolve(__dirname, '..', file), 'utf8')
+  it('ChatTab root can shrink so its list scrolls', () => {
+    expect(read('components/tasks/detail/ChatTab.tsx')).toMatch(/className="flex flex-col flex-1 min-h-0"/)
+  })
+  it('TaskDetailPanel does not scroll its wrapper on the chat tab', () => {
+    expect(read('components/tasks/detail/TaskDetailPanel.tsx')).toMatch(
+      /flex-1 min-h-0 p-4 \$\{tab === 'chat' \? 'flex flex-col' : 'overflow-y-auto space-y-4'\}/,
+    )
+  })
+})

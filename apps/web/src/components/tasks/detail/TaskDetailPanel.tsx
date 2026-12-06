@@ -98,7 +98,7 @@ export function TaskDetailPanel({ task, tasks, epics, agents, users, columns, on
           </button>
         )}
       </div>
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+      <div className={`flex-1 min-h-0 p-4 ${tab === 'chat' ? 'flex flex-col' : 'overflow-y-auto space-y-4'}`}>
         {tab === 'details' && (
           <DetailsTab task={task} tasks={tasks} agents={agents} users={users} columns={columns} onUpdate={onUpdate} />
         )}
