@@ -11,5 +11,7 @@
     "options": "--events false --no-model-invocation"
   },
   "extensions": [{ "id": "bug", "version": "1.0.2" }],
-  "constitutionSha": null
+  "presets": [{ "id": "factory", "version": "1.0.0" }],
+  "requires": { "python": "python3 with PyYAML (preset composition)" },
+  "constitutionSha": "cc366676d7fc4ae20aadc959bda3f09e927eb5a2"
 }
