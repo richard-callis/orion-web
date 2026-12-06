@@ -7,6 +7,7 @@ import { Dialog } from '@/components/ui/Dialog'
 import { Button, IconButton } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
+import { scrollToBottom } from '@/lib/scroll'
 import { useChatStream } from '@/components/chat/useChatStream'
 import { AgentFormFields } from './AgentFormFields'
 import { TokenUsageSection } from './TokenUsageSection'
@@ -129,7 +130,7 @@ export function PlanAgentDialog({ conversationId, initialPrompt, creating, onClo
   const { messages, streaming, send, stop } = useChatStream()
   const [input, setInput] = useState('')
   const [draft, setDraft] = useState<AgentDraft>({ name: '', role: '', type: 'claude' })
-  const bottomRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const sentInitial = useRef(false)
 
   const sendPrompt = (prompt: string) => { void send({ prompt, conversationId: async () => conversationId }) }
@@ -142,7 +143,7 @@ export function PlanAgentDialog({ conversationId, initialPrompt, creating, onClo
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per dialog
   }, [])
 
-  useEffect(() => { bottomRef.current?.scrollIntoView({ block: 'end' }) }, [messages])
+  useEffect(() => { scrollToBottom(listRef.current) }, [messages])
 
   const submit = () => {
     const prompt = input.trim()
@@ -188,7 +189,7 @@ export function PlanAgentDialog({ conversationId, initialPrompt, creating, onClo
         </>
       )}
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-4" role="log" aria-live="polite">
+      <div ref={listRef} className="flex-1 overflow-y-auto p-4 space-y-4" role="log" aria-live="polite">
         {!messages.length ? (
           <div className="flex flex-col items-center justify-center h-full text-center text-text-muted">
             <div className="w-12 h-12 rounded-full bg-accent/20 flex items-center justify-center mb-4"><Bot size={22} className="text-accent" /></div>
@@ -209,7 +210,6 @@ export function PlanAgentDialog({ conversationId, initialPrompt, creating, onClo
             </div>
           ))
         )}
-        <div ref={bottomRef} />
       </div>
 
       <div className="border-t border-border-subtle p-3 shrink-0">

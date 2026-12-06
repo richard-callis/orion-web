@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { KeyedMutator } from 'swr'
 import { MessageSquare, Send, Loader2 } from 'lucide-react'
 import { apiFetch, errorMessage } from '@/lib/api'
+import { scrollToBottom } from '@/lib/scroll'
 import { useToast } from '../../ui/Toast'
 import { IconButton } from '../../ui/Button'
 import { Input } from '../../ui/Input'
@@ -41,13 +42,13 @@ interface Props {
 
 export function ChatTab({ taskId, rooms, loading, activeRoom, onRoomChange, reload }: Props) {
   const toast = useToast()
-  const bottomRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
 
   // Scroll to bottom when messages change
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+    scrollToBottom(listRef.current, 'smooth')
   }, [rooms, activeRoom])
 
   const send = async () => {
@@ -100,7 +101,7 @@ export function ChatTab({ taskId, rooms, loading, activeRoom, onRoomChange, relo
       )}
 
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto space-y-3 pr-1">
+      <div ref={listRef} className="flex-1 overflow-y-auto space-y-3 pr-1">
         {!messages.length ? (
           <div className="flex flex-col items-center justify-center py-12 text-center text-text-muted">
             <div className="w-12 h-12 rounded-full bg-accent/20 flex items-center justify-center mb-3">
@@ -130,7 +131,6 @@ export function ChatTab({ taskId, rooms, loading, activeRoom, onRoomChange, relo
             </div>
           ))
         )}
-        <div ref={bottomRef} />
       </div>
 
       {/* Input */}

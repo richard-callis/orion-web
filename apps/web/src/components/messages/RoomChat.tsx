@@ -2,6 +2,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { Loader2, BookmarkCheck } from 'lucide-react'
 import { apiFetch, errorMessage } from '@/lib/api'
+import { scrollToBottom } from '@/lib/scroll'
 import { useToast } from '@/components/ui/Toast'
 import { ChatMessageItem } from './room/ChatMessageItem'
 import { useRoomStream } from './room/useRoomStream'
@@ -31,7 +32,7 @@ export function RoomChat({ roomId, onMobileBack, onLeave }: Props) {
   const [planToast, setPlanToast] = useState<{ msgId: string; prevPlan: string | null } | null>(null)
   const [hoveredMsgId, setHoveredMsgId] = useState<string | null>(null)
 
-  const messagesEndRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const nearBottomRef = useRef(true)
   const planTimersRef = useRef<ReturnType<typeof setTimeout>[]>([])
 
@@ -45,7 +46,7 @@ export function RoomChat({ roomId, onMobileBack, onLeave }: Props) {
   // Debounce scroll to avoid performance issues with rapid message arrivals
   useEffect(() => {
     const timer = setTimeout(() => {
-      if (nearBottomRef.current) messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+      if (nearBottomRef.current) scrollToBottom(listRef.current, 'smooth')
     }, 100)
     return () => clearTimeout(timer)
   }, [room?.messages?.length])
@@ -209,6 +210,7 @@ export function RoomChat({ roomId, onMobileBack, onLeave }: Props) {
 
       {/* Messages */}
       <div
+        ref={listRef}
         className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3"
         role="log"
         aria-live="polite"
@@ -243,7 +245,6 @@ export function RoomChat({ roomId, onMobileBack, onLeave }: Props) {
                 onSaveAsPlan={saveAsPlan}
               />
             ))}
-            <div ref={messagesEndRef} />
           </>
         )}
       </div>

@@ -5,6 +5,7 @@ import useSWR from 'swr'
 import { Loader2 } from 'lucide-react'
 import { MessageBubble } from './MessageBubble'
 import { apiFetch, errorMessage } from '@/lib/api'
+import { scrollToBottom } from '@/lib/scroll'
 import { useToast } from '@/components/ui/Toast'
 import { useChatStream } from './useChatStream'
 import { ChatHeader } from './ChatHeader'
@@ -55,7 +56,6 @@ export function ChatWindow({ conversationId, onConversationCreated, onMobileBack
     if (def) setModel(def.provider === 'anthropic' ? null : def.id)
   }, [availableModels, setModel])
 
-  const bottomRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const nearBottomRef = useRef(true)
   const scrollFrameRef = useRef<number | null>(null)
@@ -106,7 +106,7 @@ export function ChatWindow({ conversationId, onConversationCreated, onMobileBack
     if (!nearBottomRef.current || scrollFrameRef.current !== null) return
     scrollFrameRef.current = requestAnimationFrame(() => {
       scrollFrameRef.current = null
-      bottomRef.current?.scrollIntoView({ behavior: streaming ? 'auto' : 'smooth', block: 'end' })
+      scrollToBottom(scrollRef.current, streaming ? 'auto' : 'smooth')
     })
   }, [messages, streaming])
 
@@ -277,7 +277,6 @@ export function ChatWindow({ conversationId, onConversationCreated, onMobileBack
         {!loading && !loadError && messages.map((msg, i) => (
           <MessageBubble key={i} message={msg} />
         ))}
-        <div ref={bottomRef} />
       </div>
 
       <ChatComposer
