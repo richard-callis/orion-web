@@ -1,14 +1,17 @@
 # Design: the agent dispatcher inside Orion, one process, with its security controls
 
-Status: proposal, revision 1 · 2026-12-13 · docs only. Repo names are the factory's repo names; hosts, users and addresses are placeholders; nothing here is a real host, address or identifier.
+Status: proposal, revision 2 · 2026-12-13 · docs only. Repo names are the factory's repo names; hosts, users and addresses are placeholders; nothing here is a real host, address, user or identifier. Revision 2 follows an adversarial security review of revision 1. Five of its seven "can't" claims failed under a full compromise of Orion, and they are rebuilt here.
 
 ## 0. Decision, and what it changes
 
 Owner, 2026-12-13: "Realistically the agent dispatcher function should be in Orion." Then: "I want it to be one process, and we also need to ensure that we can address these security challenges as well."
 
-The approved agent-platform design (2026-11-21) kept the dispatcher a separate service on purpose: calls went only Orion → dispatcher, and the owner's approvals (passkeys) were verified on the dispatcher's own page, because Orion's containers were then host-root equivalent. That separation was the security control. One process removes it. So this design answers one question: **when the process that dispatches agents, gates their PRs, merges, builds and deploys is Orion itself, what stops a compromised Orion?**
+The approved agent-platform design (2026-11-21) kept the dispatcher a separate service on purpose: calls went only Orion → dispatcher, and the owner's approvals (passkeys) were verified on the dispatcher's own page, because Orion's containers were then host-root equivalent. That separation was the security control. One process removes it.
 
-The answer, in one line: **Orion is not trusted to enforce its own approvals.** Every consequential action is enforced by a system outside Orion, with credentials Orion holds scoped so that a full compromise of Orion is bounded and recoverable (§3), and the bound is written down (§5).
+**The principle:** Orion is not trusted to enforce anything that matters. A compromised Orion ignores its own policies, forges its own logs and skips its own checks. So:
+1. every consequential action is enforced by a system outside Orion, configured by credentials Orion doesn't hold;
+2. Orion's credentials are scoped so a full compromise is bounded, and the bound is written down honestly (§5);
+3. where no outside system can enforce something, the design says so and keeps that thing owner-operated.
 
 ## 1. What moves into Orion
 
@@ -18,170 +21,221 @@ The dispatcher today is a Python service, about 8,000 lines with 9,400 lines of 
 - **runs the builder's protocol:** builds and image events;
 - **vets agent memory PRs;**
 - **creates and onboards repos;**
-- **takes ORION's fix requests;**
+- **takes Orion's own fix requests;**
 - **serves its MCP and read APIs.**
 
 It holds about fifteen credentials:
-- claude-agent's Gitea token (every agent's identity);
-- the merging bot's Gitea token;
-- the repo-creating token;
-- the store of the Claude OAuth token agents receive;
+- the agent identity's Gitea token (every agent works as it);
+- the merging bot's token;
+- a repo-creating token;
+- access to the Claude OAuth token agents receive;
 - the Kasm API key;
 - the runner, builder and roller credentials (it verifies them);
-- the MCP, observer and ORION request tokens;
-- an ORION MCP token.
+- its API tokens.
 
-After the move all of this is code inside Orion's worker process, in TypeScript, with its state in Orion's Postgres (§6). The runner VMs, the builder VM and Kasm keep their protocols; only the endpoint moves.
+After the move these functions are TypeScript modules of Orion's worker, with state in Orion's Postgres (§6). Some credentials **don't** move into Orion: they move out to systems that act without Orion (§3).
 
 ## 2. Threat model
 
-What we defend against, in order of likelihood:
-1. **Prompt injection:** agent output, PR text, repo contents and LLM tool results steering Orion's own LLM features into a privileged action.
-2. **A bug or vulnerability in Orion's web app** (it has a large surface: UI, APIs, OIDC, integrations).
-3. **A compromised dependency** (npm) running inside the process.
+In order of likelihood:
+1. **Prompt injection:** agent output, PR text, repo contents and LLM tool results steering Orion's own LLM features.
+2. **A bug in Orion's large web surface:** UI, APIs, OIDC, integrations.
+3. **A compromised npm dependency** running in the process, possibly brought in by an auto-merged PR.
 4. **A compromised host or container runtime** under Orion.
 
-Today, the same compromise of a single Orion with the dispatcher folded in would give: merging into any repo either Gitea identity can reach; issuing agents the Claude token; starting arbitrary agent runs; building and promoting images; restarting factory apps; creating repos; reading every repo and transcript. That is the problem.
+The design assumes the worst case: **full control of Orion's process, its database and every credential it holds.**
 
-## 3. Controls: who enforces what
+## 3. Controls
 
-Each control names the system that enforces it. None depends on Orion behaving.
+### C1. Gitea enforces merges, and Orion can't reconfigure Gitea
 
-### C1. Merges: Gitea enforces them
+- **No Orion identity is an org Owner or a repo admin**, anywhere. Revision 1 gave the repo-creating token Owner of the factory org. In Gitea that makes it admin of every repo there, able to rewrite branch protection, add deploy keys and webhooks, or delete repos. It's withdrawn.
+- **Repo creation moves out of Orion** (it changes the shipped `create_repo`). Orion files a request. A small **provisioner** creates the repo, sets branch protection, adds the agent identity as a writer, then drops its own admin. The provisioner is a job outside Orion with its own token, built from an owner-merged repo and running where no Orion identity can reach. It keeps today's checks: never adopt an existing repo, protection before Write, and limits per day. The owner can also run it by hand.
+- **Orion's two Gitea identities:**
+  - **Agent identity:** pushes branches and opens PRs; no merge anywhere.
+  - **Merging bot:** merges only where whitelisted. Its token has the minimum scopes: repository write, no user or admin scopes, so it can't add SSH keys.
+  - Neither is a collaborator with admin rights.
+- **Protected file patterns** on every managed repo, set by the provisioner:
+  - the agent-trust paths (agent instructions, agent settings, hooks, CI);
+  - lockfiles;
+  - the files that define Orion's tool registry and its scope tests (in `orion-web`).
+- **Admin override off:** `block_admin_merge_override` is set (Gitea 1.23+), so no one can force-merge past protection.
+- **How Gitea treats protected files,** from Gitea's code (to be verified on the live version before P4, §8.2): a PR that changes a protected file can't be merged by anyone, whitelisted mergers and the owner included. Direct pushes that touch them are refused. The owner changes such files by pushing directly, if whitelisted to push, or by temporarily lifting the pattern.
+- **Gitea matches by path only.** It can't follow what a protected `CLAUDE.md` imports, or what a hook runs, as the dispatcher's own hold does. So the dispatcher's hold stays in Orion as the friendly path. The wall for anything beyond plain paths is **owner-merged repos** (next point and C2).
+- **Owner-merged repos.** The merge whitelist is the owner only, and the bot is never on it. These repos must be owner-merged:
+  - `orion-web` itself: it defines the process;
+  - the policy repo and the skills repo (C2);
+  - the agent memory repo;
+  - the audit checker's repo (C6);
+  - the provisioner's repo.
 
-- **Protected files.** The standing agent-trust paths (agent instructions, agent settings, hooks, CI; the dispatcher's `AGENT_TRUST_PATHS`) become **Gitea branch-protection protected file patterns** on every managed repo. Only the owner can change them. Orion's own hold stays as the friendly path: it tells the owner why a PR waits. Gitea is the wall. The exact semantics for PR merges by a whitelisted merger must be verified (§8.2).
-- **Who may merge.**
-  - In owner-merged repos, the merge whitelist is the owner only. Orion's identities can't merge there whatever Orion does.
-  - In auto-merge repos the merging bot is whitelisted. That's the owner's auto-merge decision, and its reach is bounded by protected files and §5.
-- **Two identities, both scoped.**
-  - claude-agent can push branches and open PRs, and can't merge anywhere.
-  - The merging bot can merge only where whitelisted, and can't push to protected branches.
-  - The repo-creating token is an Owner of the factory org only, never a site admin (already enforced).
-- **Branch protection itself** is changed only by the owner. Orion's identities aren't repo admins, except the creating bot on the repos it creates. A creation sets protection first, then hands over (as `create_repo` does today), and a periodic check, outside Orion (§3 C6), alerts when protection on a managed repo differs from the expected rule.
+  Auto-merge stays available for application repos.
 
-### C2. The owner's approvals are the owner's own actions, in the enforcing system
+### C2. What only the owner can do, the owner does in the enforcing system
 
-#316's passkey page made sense only in a process outside Orion. Here an approval Orion verifies is no control, because a compromised Orion skips the check. So:
-- **Merges the owner must make** (owner-merged repos, held PRs, protected files): the owner merges in Gitea, signed in through the identity provider with a passkey. Orion links there; it can't do it.
-- **Deploys the owner must approve** ("approve and roll out", the build/deploy design §6.1): the approval is an action the owner takes, so the credential that performs it isn't Orion's. Options in §8.3. The proposal is that Orion asks, and the owner approves in Harbor: the owner's identity moves `latest`, or copies the digest to the approved project, which is the existing approval flow.
-- **Changes to Orion's own policies** (auto-merge repos, budgets, the agent-trust list, promotion ceilings) are in git (the GitOps repo or Orion's config repo), merged by the owner. Orion reads them; it doesn't write them.
+- **Policies Orion can't enforce, it can ignore.** Budgets, promotion ceilings, the agent-trust list, charters and locked decisions, required skills and auto-merge membership are applied by Orion's code. A compromised Orion just doesn't apply them. §5 says so. Only policies an outside system enforces count as controls:
+  - the merge whitelist and protected files (Gitea, C1);
+  - signatures and provenance (admission, C3);
+  - the Claude usage cap (only as far as the provider or the runners enforce it);
+  - Harbor permissions (C3).
+- **Where policies live:** a **policy repo** and a **skills repo**, in an org where no Orion identity has any role, owner-merged. They hold auto-merge membership, promotion ceilings, charters and locked decisions, and the skills agents load. Orion reads them. C6 verifies that no Orion identity holds a role in that org.
+- **Approvals are owner actions:**
+  - **Merges:** the owner merges in Gitea, signed in through the identity provider with a passkey.
+  - **Deploys in approve mode:** the owner copies the digest into Harbor's approved project. That's the existing approval flow, and the retag robot has no rights there (C3).
+  - **Policy changes:** the owner merges them into the policy repo.
 
-Orion's UI still shows every pending decision and links to the place where the owner makes it.
+  Orion links to each; it can't perform any of them. The earlier design's passkey page is dropped.
 
-### C3. Deploys: the builder signs, the cluster checks
+### C3. Builds and deploys: the builder verifies, a separate signer signs, the cluster checks
 
-- The builder VM signs every image it pushes (cosign, keyless or with a key held only by the builder VM). Orion never holds the signing key.
-- An admission policy (Sigstore policy-controller or Kyverno) in factory namespaces admits only images signed by the builder. It's enforced by the API server, whatever Argo CD or Orion asks for.
-- Orion's promotion and rollback (the build/deploy design §5.3, §5.4) therefore only ever move between artifacts the builder built from a merged default branch. A compromised Orion can't deploy code that wasn't built and signed.
-- Orion's Argo CD reach stays restart-only on factory Applications. Its Harbor reach stays tag moves without push.
+- **The builder doesn't trust Orion's lease.** Orion only says "build repo R" (and may suggest a sha). The builder then checks for itself, with its own read-only Gitea credential and its own configuration:
+  - **the repo** is in the builder's own allowlist, and the image names come from the builder's own repo → image map, not from the lease;
+  - **the commit** equals, or is an ancestor of, the head of a branch name pinned in the builder's config (`main`), not "the default branch", which a repo admin could change;
+  - **the branch** is protected as expected;
+  - **the head commit** is a PR merge by a user allowed for that repo (owner or merging bot, per the policy repo).
+- **The build sandbox never sees signing material.** Builds run repo code (Dockerfiles), and an auto-merged repo can contain anything. A separate **signer**, a different VM or a process with no route from the build sandbox, sees only the pushed digest and the verified (repo, sha, branch). It signs a provenance attestation (keyless through the signer's own identity, or a key only the signer holds).
+- **Admission:** the cluster's admission policy admits, in factory namespaces, only images whose signed attestation names the repo that matches the image name. Orion's promotion and rollback can therefore only choose among artifacts built from a verified, merged commit. A **denylist** of known-bad digests, plus a minimum-build rule per app, both in the policy repo, stop a rollback to a signed but bad build.
+- **Harbor:** the retag robot has **no rights in the approved project**. Apps in approve mode pull only from the approved project, by digest. C6 checks both.
+- **Argo CD:** Orion's reach is restart-only on factory Applications. Factory Applications sit in an AppProject with a resource whitelist (no cluster-scoped kinds) and namespaces with a restricted PodSecurity profile.
 
-### C4. Credentials: scoped, outside-held where possible, and short-lived
+### C4. Credentials: what Orion holds, what it never holds
 
-| Credential | Held by | Scope after the move |
+| Credential | Held by | Scope |
 |---|---|---|
-| claude-agent Gitea token | Orion (handed to agents per attempt) | push branches and open PRs on managed repos; no merge, no admin |
-| merging bot Gitea token | Orion | merge where whitelisted (auto-merge repos); nothing else |
-| repo-creating token | Orion | Owner of the factory org only, never site admin |
-| Claude OAuth token store | Vault, read by Orion at hand-out | handed only through an attempt-bound, single-use exchange from the agent's VM address; daily usage cap |
-| Kasm API key | Orion | the agent pool's user and images only |
+| agent identity's Gitea token | Orion (handed to agents per attempt) | push branches, open PRs; no merge, no admin |
+| merging bot's token | Orion | merge where whitelisted; minimum scopes |
+| **Claude OAuth token** | **runner and Kasm VMs, from Vault with their own per-VM roles** | Orion authorises an attempt; the VM fetches the token itself. Orion's Vault policy can't read that path |
+| Kasm API key | Orion | the agent pool's user and images (its real granularity to be checked) |
 | runner, builder, roller credentials | their VMs; Orion keeps hashes | verify only |
-| Argo CD restart token | Orion's gateway | restart Deployments of factory Applications |
-| Harbor retag robot | Orion's gateway | tag moves on factory images, no push |
-| Vault | Orion | read and write only Orion's and the factory apps' paths |
-| image signing key | **builder VM only** | (C3) |
-| break-glass kubeconfig, admin talosconfig, Vault root, Gitea and Argo CD admin | **never in Orion** | (the infra-manager design's I1) |
+| Argo CD restart token | Orion's gateway | restart factory Deployments |
+| Harbor retag robot | Orion's gateway | tag moves on factory images; no push; nothing in the approved project |
+| Vault | Orion | Orion's own paths and the factory apps' paths (read and write) |
+| repo provisioner token | **provisioner only** | create repos, set protection (C1) |
+| signing key or identity | **signer only** | (C3) |
+| builder's read-only Gitea credential | **builder only** | (C3) |
+| break-glass kubeconfig, admin talosconfig, Vault root, Gitea and Argo CD admin | **never Orion** | (the infra-manager design's I1) |
 
-Every token Orion holds is rotatable without Orion's help (§3 C7), and all of them come from Vault, not env files.
+Every credential is **revocable and rotatable through its own system's admin path**: Gitea, Vault, Argo CD, Harbor and Kasm admin, all held by the owner. C7 lists them.
 
-### C5. The process itself
+### C5. The process
 
-- **Containment:**
-  - non-root, read-only root filesystem, no Docker socket, no host mounts (I1's state, verified in §7);
-  - outbound traffic limited to what it needs: Gitea, Kasm, Vault, the object store, Argo CD, Harbor, the model API and the identity provider.
-- **Listeners:** the agent and runner port, the MCP port and the web UI are separate listeners with separate auth, as the dispatcher has today.
-- **No LLM path to a privileged action.**
-  - Merging, approving, handing out credentials, changing policy and creating repos are deterministic code paths with typed inputs. They're never tools an LLM inside Orion can call.
-  - The tool registry's scope tests assert this; a new tool in those categories fails CI.
-  - Agent-produced text is data everywhere, as the dispatcher already treats it.
-- **Dependencies:** pinned lockfile; image digests pinned; the dispatcher's port adds no runtime dependency beyond what Orion already uses, where possible.
+- **Containment:** non-root, read-only root filesystem, no Docker socket, no host mounts (I1's state, verified before P2).
+- **Egress:** limited to Gitea, Kasm, Vault, the object store, Argo CD, Harbor, the model API and the identity provider, by a mechanism that actually enforces it:
+  - a host firewall if Orion stays on its host;
+  - a CNI that enforces network policy if it moves to the cluster (the current one doesn't).
+  Tested in P2.
+- **Listeners:** the agent and runner port, the MCP port and the web UI are separate, each with its own auth.
+- **No LLM path to a privileged action.** Merging, approving, handing out credentials and changing policy are deterministic code paths, never tools an LLM inside Orion can call. Scope tests assert this, and the registry and tests are protected files (C1).
+- **Dependencies:** lockfiles are protected files, and dependency changes in `orion-web` are owner-merged with the rest of it. Image digests are pinned.
 
-### C6. Audit and detection outside Orion
+### C6. Detection outside Orion
 
-- Every privileged action is appended to a log Orion can write to but not alter: an object-store bucket with object lock, or the SIEM. Privileged actions are merges, credential hand-outs, repo creation, promotions, rollbacks, restarts and policy reads that changed behaviour.
-- A small checker outside Orion runs on a schedule. It compares Gitea's merges, branch protection and Harbor's tag moves against that log and the owner's policies, and alerts the owner on a mismatch: a merge with no log entry, a protection rule that changed, a `latest` move to an unsigned artifact.
+- **What it can see:** Orion writes its own action log, so it can also write a plausible entry for a bad action. Detection therefore rests only on **outside state**: Gitea, Harbor and Argo CD.
+- **What it checks:** a **checker**, outside Orion, runs on a schedule. It verifies that:
+  - every commit on a protected branch came from a PR merged by a user allowed for that repo;
+  - default branches and branch protection match the expected rules;
+  - no deploy keys, webhooks or collaborators were added by an Orion identity;
+  - no Orion identity has a role in the policy org;
+  - every `latest` points at a signed artifact;
+  - nothing in the approved project came from the retag robot.
+- **Its credential:** reading protection needs admin rights, so the checker holds a read-mostly admin credential. It lives in a namespace and repo outside Orion's reach, owner-merged, not built from an auto-merge repo.
+- **Alerts** go to the owner through a channel Orion can't touch, not Orion's chat integrations. A missed heartbeat also alerts.
+- **What it can't see:** credential hand-outs, agent runs and repo or transcript reads leave no outside trace. §5 says so.
 
 ### C7. Recovery without Orion
 
-A one-page runbook the owner can run with Orion down or hostile:
-- remove the merging bot from merge whitelists, or revoke its token;
-- revoke claude-agent's token;
-- revoke the Argo CD restart token and the Harbor robots;
-- rotate the Claude OAuth token;
-- stop the runner and builder VMs' leases (their own kill switch).
+A runbook the owner can run with Orion down or hostile:
+1. **Cut its reach:**
+   - remove the merging bot from merge whitelists, and revoke both Gitea tokens;
+   - revoke the Argo CD restart token and the Harbor robots;
+   - rotate the Kasm key;
+   - stop the runner and builder leases.
+2. **Clean up:**
+   - remove deploy keys, webhooks and collaborators added by Orion identities;
+   - audit and, where needed, revert commits merged since the suspected compromise (C6's report lists them).
+3. **Rotate everything Orion could read:** every Vault path in its policy, the factory apps' secrets included.
+4. **Rebuild:**
+   - Orion from a known-good signed image;
+   - its database from a backup taken before the compromise, held in object-locked storage Orion can't delete.
 
-Each step uses the enforcing system's own admin path, not Orion.
+   After a restore, check it for planted state: admin users, API tokens, scheduled jobs.
 
-## 4. What the controls change in Orion's design
+## 4. What this changes elsewhere
 
-- **Orion's GitOps loop** (`lib/gitops.ts`) never merges in the GitOps repo; the owner does. This matches the infra-manager design's §5.8, whose dispatcher diff check is now in-process and so isn't a control: Gitea protection is.
-- **ORION's self-repair requests** become ordinary internal dispatches, with the same limits and held for the owner.
-- **The #316 passkey approval page** is dropped (C2 replaces it).
-- **The build/deploy design's approve mode** uses C2's owner action instead of an Orion button.
+- **The shipped `create_repo`** becomes a request to the provisioner (C1). Until P7, repo creation stays where it is, with the org-Owner risk recorded.
+- **Orion's GitOps loop** never merges in the GitOps repo. The GitOps repo is owner-merged.
+- **Orion's self-repair requests** become ordinary internal dispatches, still owner-merged (`orion-web`).
+- **The factory build/deploy design:**
+  - its approve mode is the owner's copy into the approved project;
+  - its promotion modes read ceilings from the policy repo;
+  - and per §5, no repo may be both auto-merge and automatic promotion: an auto-merged repo's builds always need the owner's approval to reach production.
 
-## 5. Residual risk after the controls
+## 5. Residual risk: a fully compromised Orion
 
-What a full compromise of Orion can still do, and what it can't.
+**Can still**
 
-| Can still | Bounded by |
+| Action | Bounded by |
 |---|---|
-| Merge, in auto-merge repos, changes that touch no protected file | that's the auto-merge decision; C1 protected files, C6 detection |
-| Promote to `latest` a build the builder signed, in apps set to automatic | C3 (only signed builds), owner's promotion ceilings in git (C2), C6 |
-| Start agent runs and spend usage | the usage cap, the runners' own limits, C6 |
-| Hand the Claude token to an agent VM | attempt-bound exchange (C4); rotation (C7) |
-| Read managed repos, transcripts, its Vault paths | its scopes (C4) |
-| Restart factory apps | Argo CD RBAC (factory only) |
+| **Run arbitrary code in an auto-merge application repo's default branch**: push to a PR branch as the agent identity, then merge as the bot, with no review | that's what auto-merge means once Orion is compromised. Bounded by protected files (C1), owner-merged status for every repo that defines Orion, policy, skills or memory, and C3: such code reaches production only through the owner's approval |
+| Ignore every policy only Orion enforces (budgets, ceilings, charters, the agent-trust hold beyond Gitea's paths, required skills) | C1–C3's outside enforcement for the ones that matter |
+| Start agent runs and spend usage | the provider's and runners' own limits; C7 |
+| Use the agent identity's token, the merging bot's token and the Kasm key, and exfiltrate them | their scopes (C4); rotation (C7) |
+| Read and write its own and the factory apps' Vault paths, and restart factory apps (swapping their secrets) | Vault policy; Argo CD factory-only restart; the AppProject whitelist and PodSecurity |
+| Read managed repos and agent transcripts | its scopes |
+| Tamper with its own database and backups | object-locked backups (C7) |
+| Hide hand-outs, agent runs and reads | not detectable outside; accepted |
 
-| Can't | Because |
+**Can't**
+
+| Action | Because |
 |---|---|
-| Change agent instructions, hooks or CI | Gitea protected files (C1) |
-| Merge in owner-merged repos, or merge held PRs | Gitea merge whitelist (C1) |
-| Deploy an image the builder didn't build and sign | admission policy (C3) |
-| Approve on the owner's behalf | approvals are the owner's actions in other systems (C2) |
-| Change its own policies | they're in git, merged by the owner (C2) |
-| Reach the cluster beyond restarts, Vault root, the host, admin credentials | C4, I1 |
-| Hide what it did | C6 |
+| Change agent instructions, hooks, CI, lockfiles or its own tool scopes | Gitea protected files, no admin override (C1) |
+| Merge in owner-merged repos: `orion-web`, policy, skills, memory, the GitOps repo | Gitea merge whitelist (C1) |
+| Reconfigure Gitea: protection, collaborators, deploy keys, webhooks | no Orion identity is admin or org Owner (C1); C6 |
+| Build and sign an unmerged commit, another repo's code, or use the signing key | builder verification and a separate signer (C3) |
+| Deploy an unsigned image, or roll back to a denylisted one | admission policy, denylist (C3) |
+| Approve on the owner's behalf | approvals are owner actions in Gitea and Harbor (C2) |
+| Change the policies outside systems enforce | policy repo in an org with no Orion role (C2) |
+| Read the Claude OAuth token | the VMs fetch it; Orion's Vault policy can't (C4) |
+| Reach the cluster beyond factory restarts, Vault root, the host, admin credentials | C4, I1 |
+| Hide changes to Gitea, Harbor or Argo CD state | C6 |
 
 ## 6. The port
 
-**One process:** the dispatcher's functions are ported to TypeScript as modules of Orion's worker. Its state goes into Orion's Postgres (Prisma), and its listeners become routes of Orion's processes.
+**One process:** the dispatcher's functions become TypeScript modules of Orion's worker, its state goes into Orion's Postgres, and its listeners become routes of Orion's processes. The provisioner, the builder's verifier, the signer and the checker are **deliberately not** in Orion (C1, C3, C6).
 
-**Strangler order.** Each step moves one capability behind a switch. The Python dispatcher keeps the rest until it's empty. **A capability moves only after the controls it needs are live.**
+**Strangler order.** One capability moves at a time behind a switch, and **controls come first**:
 
-| # | Capability | Controls first |
+| # | Capability moved into Orion | Must be live first |
 |---|---|---|
-| P0 | Event ingester and read API in Orion (already needed by the build/deploy design, E1) | – |
-| P1 | State model in Postgres; the dispatcher writes to both for a while | – |
-| P2 | Task queue and the lease protocol for runners and Kasm (endpoints served by Orion) | C4 (credentials in Vault), C5 |
-| P3 | Review gate up to approval (reviews, fixes, holds) | C5 (no LLM path) |
-| P4 | Merges in auto-merge repos | **C1, C6, C7** |
-| P5 | Memory vets and merges | C1 (memory repo protection) |
-| P6 | Builds, promotion, restarts | **C3**, C6 |
-| P7 | Repo creation and ORION requests | C1 |
-| P8 | Retire the Python dispatcher | – |
+| P0 | event ingester, read API | – |
+| P1 | state in Postgres (dual write) | – |
+| — | **gate before any credential moves:** I1 verified; C6 checker and alerts; C7 runbook rehearsed; Claude token fetched by the VMs (C4) | – |
+| P2 | task queue, lease protocol, the agent identity's token | the gate above; C5 egress |
+| P3 | review gate up to approval | C5 (no LLM path, protected registry) |
+| P4 | merges in auto-merge repos | C1 complete: provisioner-set protection, no admin identities, protected files verified on the live Gitea, `block_admin_merge_override` |
+| P5 | memory vets and merges | memory repo owner-merged (so P5 vets, and the owner merges) |
+| P6 | builds, promotion, restarts | C3 complete: builder verification, separate signer, admission with provenance, denylist |
+| P7 | repo creation requests, Orion's fix requests | the provisioner (C1) |
+| P8 | retire the Python dispatcher | – |
 
-**Parity:** the 9,400 lines of dispatcher tests are the specification. Each slice ports the tests for its capability first, and runs them against the TypeScript code.
+**During the dual run (P1–P7), both processes hold credentials.** Each capability's credential moves with it, and the old process's copy is revoked in the same step, so the overlap is per capability and short.
+
+**Parity:** the dispatcher's 9,400 lines of tests are the specification. Each slice ports its tests first.
 
 ## 7. Prerequisites
 
-1. **I1 complete and verified.** The live Orion containers already mount no Docker socket and no `/root` paths. Still to verify: no admin credentials in env or the database, Vault access scoped, the old credentials rotated.
-2. **The identity provider issues passkey-backed sessions** for the owner in Gitea and Harbor (C2).
-3. **Gitea's protected file patterns behave as C1 needs** for PR merges (§8.2).
+1. **I1 complete and verified.** Orion's containers already mount no Docker socket and no `/root` paths. Still to verify: no admin credentials in env or the database, Vault scoped, old credentials rotated.
+2. **Passkey-backed owner sign-in** to Gitea and Harbor through the identity provider (C2).
+3. **Gitea at a version with `block_admin_merge_override`,** with protected-file behaviour tested (§8.2).
 
 ## 8. Open questions for the owner
 
-1. **Where the one process runs.** Keep Orion on its current host, with I1 completed? Or move Orion into the cluster as a GitOps-deployed workload with a restricted PodSecurity profile (proposed)? That removes the host path entirely, and puts it next to the agents, the builder and Argo CD.
-2. **Gitea protected files as the enforcement for the agent-trust rule (C1).** If Gitea's semantics for whitelisted mergers don't fit, the alternative is no merge rights for the bot on any PR touching those paths, by moving such PRs to a repo-level required review from the owner.
-3. **The owner's deploy approval (C2):** approve in Harbor (proposed: copy to the approved project, the existing flow), or a signed approval Orion can't forge (a passkey-signed record that the builder or the admission policy verifies)?
-4. **Admission policy engine (C3):** Sigstore policy-controller (proposed: smaller, signature-only), or Kyverno (broader policy)?
-5. **The residual risk in §5:** accepted as stated, in particular auto-merge repos merging unprotected changes with no human?
-6. **The port:** TypeScript in Orion's worker (proposed), confirming "one process" means one runtime as well as one product?
+1. **Where the one process runs:** on its current host with I1 completed and a host firewall? Or in the cluster as a GitOps workload with a restricted profile (proposed)? The cluster option needs a CNI that enforces network policy for C5's egress control.
+2. **Gitea protected files (C1):** after testing on the live version, are you comfortable that changing a protected file means pushing it yourself, or temporarily lifting the pattern?
+3. **Owner-merged repos:** is the list right (`orion-web`, policy, skills, memory, the GitOps repo, checker, provisioner)? Today `orion-web` takes auto-merged agent PRs; that ends.
+4. **Auto-merge and production (§4):** do auto-merged repos' builds always need your approval to deploy (proposed)?
+5. **Signer:** keyless (the signer's own identity) or a key held only by the signer (proposed: a key, simpler offline)? Should the signer be its own VM (proposed) or a separate process on the builder?
+6. **Admission engine:** Sigstore policy-controller (proposed) or Kyverno?
+7. **Residual risk (§5):** accepted as stated?
+8. **The port:** TypeScript in Orion's worker (proposed), so one process means one runtime too?
