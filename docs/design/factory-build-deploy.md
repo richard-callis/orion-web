@@ -1,6 +1,6 @@
 # Design: every factory image buildable and deployable (Harbor, convention builds, Orion-made manifests, native restarts)
 
-Status: proposal, revision 3 · 2026-12-13 · docs only. Repo names are the factory's repo names; hosts (`registry.example.com`, `git.example.com`) and addresses are placeholders; nothing here is a real host, address or identifier. Revision 2 followed an independent review of revision 1; revision 3 follows its re-review (who moves `latest`, what still reaches production unreviewed, the Argo CD exclude and the hand-applied root app, Argo CD's default role, the token Job, retention).
+Status: proposal, revision 4 · 2026-12-13 · docs only. Repo names are the factory's repo names; hosts (`registry.example.com`, `git.example.com`) and addresses are placeholders; nothing here is a real host, address or identifier. Revision 2 followed an independent review of revision 1; revisions 3 and 4 follow its re-reviews (who moves `latest`, what still reaches production unreviewed and how that is decided per build, promotion order, the Argo CD exclude and the hand-applied root app, Argo CD's default role, the token Job, retention).
 
 ## 0. Owner decisions (2026-12-13) and what this rests on
 
@@ -63,7 +63,7 @@ Non-goals: no CD system beside Argo CD; no change to who merges the GitOps repo 
 - Robots, each in Vault only:
   - `factory-push`: push and pull on `factory`, held by the builder VM only. This is the boundary the ghcr write token has today; agents never get it.
   - `factory-pull`: pull on `factory`, rendered as a per-namespace image pull secret (§4.2). New namespaces need no node change and no reboot.
-  - `factory-retag`: `artifact:read`, `tag:create`, `tag:delete` and `repository:pull` on `factory`, and **no `repository:push`**. It can move a tag between existing artifacts but cannot upload content. Held by the gateway only; it promotes `latest` (§5.3) and rolls back (§5.4), always by a digest recorded in `FactoryBuild`, never by resolving a tag.
+  - `factory-retag`: `artifact:read`, `tag:create`, `tag:delete`, `artifact-label:create`, `artifact-label:delete` and `repository:pull` on `factory`, and **no `repository:push`** (the label permissions are for `pinned`, §2.2). It can move a tag between existing artifacts but cannot upload content. Held by the gateway only; it promotes `latest` (§5.3) and rolls back (§5.4), always by a digest recorded in `FactoryBuild`, never by resolving a tag.
 - Configured idempotently by Harbor's existing config job.
 
 ### 2.2 Tags and retention
@@ -127,11 +127,13 @@ NetworkPolicy isn't a boundary on this cluster (its CNI ignores it), so isolatio
 
 Orion renders the app into the GitOps repo at `deployments/factory/<app>/`:
 
+Paths below are under the environment's **factory base path** (a setting, `deployments/factory` for the cluster's repo), derived together with the root app's source path and the exclude, since Orion's environment scaffold uses another layout.
+
 - **`deployments/factory/<app>/application.yaml`:** an Argo CD `Application` `factory-<app>`, in the `argocd` namespace (Argo CD only reads Applications there, and in the namespaces listed in its config), in AppProject **`factory`**.
-  - The AppProject is defined under `deployments/` so it's synced. It's limited to destinations `factory-*`, and to a resource whitelist: Deployment, Service, Ingress, ConfigMap, ExternalSecret, StatefulSet, PVC. No cluster-scoped kinds.
+  - The AppProject is defined under `deployments/` so it's synced. It's limited to the GitOps repo as its only source (`sourceRepos`), to destinations `factory-*`, and to a resource whitelist: Deployment, Service, Ingress, ConfigMap, ExternalSecret, StatefulSet, PVC. No cluster-scoped kinds.
   - The root Application syncing child Application objects has a precedent here: Harbor's Application.
   - Each app's Application either carries Argo CD's resources finalizer or doesn't, as a per-app setting (§9.11). With it, deleting the app's folder deletes its resources, PVCs included. Without it, they're orphaned.
-- **`deployments/factory/<app>/namespace.yaml`:** the Namespace with its PodSecurity labels. Namespace is cluster-scoped, so the root app syncs it, outside the app's directory.
+- **`deployments/factory/<app>/namespace.yaml`:** the Namespace with its PodSecurity labels. Namespace is cluster-scoped, so the root app syncs it, outside the app's directory, in an earlier sync wave than the app's Application (so the child's first sync finds it).
 - **The root app excludes the app directories:** `directory.exclude: 'factory/*/app/*'`. The glob is matched against file paths relative to the root app's source path (`deployments`). Verify it with a test render (`argocd app manifests`), because a wrong pattern makes both Applications fight over the same resources.
   - The root Application is applied by hand today, and Orion's environment bootstrap (`lib/bootstrap/argocd.ts`) rewrites it without an exclude. So slice A0 changes that bootstrap and the environment repo scaffold in `lib/gitops.ts` to carry the exclude (a fresh install gets it).
   - Applying the changed root Application to the live cluster is an owner step, once.
@@ -180,9 +182,18 @@ These steps were done by hand for mtg-deckbuilder (2026-12-12). This makes them 
 When `images_published` arrives for a factory app's repo, Orion:
 1. **Waits for Harbor's scan** of each published digest, with a timeout. A scan that times out or fails counts as a failed policy: fail closed.
 2. **Checks the policy:** §6.1 must pass, and the app must not be held or pinned.
-3. **Promotes:** moves `latest` to the recorded digests with the retag robot. Builds are promoted in publish order, and a build older than the current `latest` is never promoted ("superseded").
+3. **Promotes:** moves `latest` to the recorded digests with the retag robot (see "Order" below).
 4. **Restarts** only the Deployments that run built images (when auto-restart is on).
 5. **Verifies:** as in §5.2. A failed rollout raises an incident, and the build isn't retried. The owner can roll back (§5.4).
+
+**Order.** "Newer" means a higher dispatcher build sequence (its build record order), never commit time or scan time.
+- Builds are evaluated independently. A newer build never waits for an older one's scan, and an older build that's pending or failing never blocks a newer one.
+- A build is promoted only if it's newer than the build `latest` points at. Otherwise it's "superseded", and so are pending approvals older than a promoted build. Approving a superseded build is refused; going back is a rollback (§5.4).
+- After "release hold" (for instance after a rollback), Orion promotes the newest published build that passes the policy, if any. Otherwise it waits for the next build.
+
+**Multi-service repos.** The builder used to guarantee that `latest` never pairs images from two commits; Orion now moves several tags. Orion moves every service's `latest` for the build, in a fixed order. If any move fails, it moves the ones already moved back to their previous digests, and the build counts as failed. It restarts only after all have moved.
+
+**Tag moves.** H1 verifies whether Harbor's create-tag call moves an existing `latest` in one step. If moving needs delete-then-create, there's a moment with no `latest`, and the design then falls back to copying the artifact under `latest` (one call) instead.
 
 With auto-restart off, Orion still promotes on policy and the next restart picks the build up. "Promote only on approval" makes it option C (§2.3).
 
@@ -203,12 +214,13 @@ No PR is needed: the manifest still says `latest`. The action goes in Orion's au
 
 Orion promotes a build to `latest` (§5.3) only when:
 - Trivy has finished, and found no vulnerability at or above a severity setting (default High), unless the owner overrides it for that build;
-- and the app's **promotion mode** allows it:
-  - **owner-merged:** the repo's default branch only takes merges by the owner. Every change was reviewed by a human, so policy promotion is automatic.
-  - **approve:** the repo is auto-merged by the dispatcher. Orion offers "approve and roll out" per build (option C for that app).
-  - **automatic:** the owner explicitly accepts that changes merged by the dispatcher's gate alone go to production with no human.
+- and the build's **promotion mode** allows it. Orion decides that **per build, from git history**, not from configuration. Whether a repo is auto-merged lives in the dispatcher's config, can change, and Gitea's branch protection doesn't show it.
+  - **owner-merged:** every commit between the last promoted sha and this build's sha arrived through a PR merged by the owner's identity (Gitea's commit-to-PR lookup, `merged_by`), with no direct pushes. Then every change was reviewed by a human, and policy promotion is automatic.
+  - **approve:** anything else, for instance a PR merged by the dispatcher's merging identity, or a commit with no PR. Orion offers "approve and roll out" for that build (option C for it).
+  - **automatic:** the owner explicitly accepts, per app, that changes merged by the dispatcher's gate alone go to production with no human.
+  The app's setting is the owner's **ceiling** (`owner-merged-only`, the default, or `automatic`). Orion never assumes a mode the history doesn't show.
 
-**Said plainly:** in a repo the dispatcher auto-merges, an agent's application change is merged on the review gate alone (an Opus review, not a human). With automatic promotion it is then built, promoted and restarted with no human anywhere. Holding build files (Dockerfile, compose, lockfiles) doesn't change that, because application source is the change. So the proposal is: automatic promotion for owner-merged repos, "approve" for auto-merged ones, and "automatic" only when chosen per app (§9.3).
+**Said plainly:** in a repo the dispatcher auto-merges, an agent's application change is merged on the review gate alone (an Opus review, not a human). With automatic promotion it is then built, promoted and restarted with no human anywhere. Holding build files (Dockerfile, compose, lockfiles) doesn't change that, because application source is the change. So the proposal is: automatic promotion only for builds whose every change you merged, "approve" for any build containing a gate-merged change, and "automatic" only when chosen per app (§9.3).
 
 (Revision 2's condition "the build came from the merged default branch" is dropped: builds only ever take the default branch's head, so it was always true.)
 
@@ -234,8 +246,9 @@ A fresh Orion install gets the model, templates, settings and slices' code. An a
 
 The Argo CD account's token comes from a Job in the GitOps repo, so there's no hand-run `argocd account generate-token`:
 - **The account:** `accounts.orion-restart: apiKey` is set in Argo CD's config through GitOps.
-- **The minter:** the Job logs in as a dedicated minter account whose RBAC is only `accounts, update, orion-restart`, not as admin.
-- **Validate, don't just check presence:** each run validates the stored token through the API (a `can-i` for the restart action). It mints a new one, with an expiry, when the token is missing, invalid or near expiry: rotating Argo CD's server secret, re-adding the account or expiry all invalidate tokens. It deletes superseded token ids.
+- **The minter:** the Job logs in as a dedicated minter account whose RBAC is only `accounts, update, orion-restart`, not as admin. The minter's password is **a one-time owner step**: `argocd account update-password` for that account, with the password then put in Vault. Templating Argo CD's own secret with External Secrets isn't an option, because Argo CD keeps its server key and every account's token list in that same Secret, and External Secrets owning it would wipe them.
+- **Validate, don't just check presence:** a CronJob, run more often than the expiry margin, validates the stored token (`GET /api/v1/session/userinfo` with it). It mints a new one, with an expiry, when the token is missing, invalid or near expiry: rotating Argo CD's server secret, re-adding the account or expiry all invalidate tokens.
+- **Rotation order:** it writes the new token to Vault, waits until the gateway uses it (External Secrets refresh plus reload) or a grace period longer than the refresh interval, and only then deletes the old token id.
 - **Writing it:** to Vault through a role that can write only that path (External Secrets only reads), or an External Secrets PushSecret.
 - **The gateway** reloads when the secret changes.
 
@@ -248,12 +261,12 @@ Harbor's robots come from its config job.
 | H1 | talos-cluster | Harbor: `factory` project, robots, retention; verify retention against immutability | – |
 | B2 | talos-cluster | Dispatcher: convention images for every managed repo; Harbor patterns; `/builder/repos`; `create_repo` adds the deploy key | H1 |
 | B1 | talos-cluster | Builder VM: Harbor push of sha tags only (no `latest`); reuse an existing sha tag's digest; nightly list from the dispatcher; Dockerfile-only bake file | B2 |
-| A0 | talos-cluster + orion-web | AppProject `factory` under `deployments/`; the root app's exclude (`factory/*/app/*`, verified by a test render); Orion's bootstrap and scaffold carry it; namespace conventions | – · then an owner step: apply the root Application once |
-| O1a | talos-cluster | Argo CD `orion-restart` and minter accounts and RBAC (`factory/*`); token Job; Vault write role; External Secrets to the gateway | A0, owner decision §9.10 |
+| A0 | talos-cluster + orion-web | AppProject `factory` under `deployments/` (`sourceRepos`, destinations, whitelist); factory base path setting; the root app's exclude (`factory/*/app/*`, verified by a test render); Orion's bootstrap and scaffold carry it; namespace conventions | – · then an owner step: apply the root Application once |
+| O1a | talos-cluster | Argo CD `orion-restart` and minter accounts and RBAC (`factory/*`); token CronJob with rotation; Vault write role; External Secrets to the gateway | A0, owner decision §9.10, owner step: the minter's password |
 | E1 | orion-web | Dispatcher event ingester; `FactoryBuild` | – |
 | O1b | orion-web | Gateway restart command (approval flow), `rollout_restart` tool and button; old tool refused for factory namespaces | O1a |
 | O2 | orion-web | `FactoryApp`, templates, rendering (per-app Application, pull-secret ExternalSecret), forced review, drift view | A0 |
-| O3 | orion-web | Watcher collects pod image digests; promotion (scan wait, §6.1 modes, publish order), restart, verification | O1b, E1, O2 |
+| O3 | orion-web | Watcher collects pod image digests; promotion (scan wait, per-build mode from merge history, build order, all-or-nothing multi-service), restart, verification | O1b, E1, O2 |
 | O3b | orion-web | Rollback (published builds only, auto-hold), hold, pin and unpin | O3 |
 | O4 | orion-web | Secrets and OIDC client creation for an app (§4.3) | O2 |
 | M1 | all | Move mtg-deckbuilder: Harbor image, a `FactoryApp`, rendered manifests compared with the hand-written ones | O2, O3, O4 |
@@ -263,8 +276,8 @@ H1, B2 and B1 make every repo buildable. A0, O1a and O1b give restarts. E1, O2 a
 
 ## 8. Migration
 
-- **mtg-deckbuilder first.** It's built by hand today and pinned by sha. M1 builds it in Harbor, creates its `FactoryApp`, and renders its app under `deployments/factory/`. The PR shows the rendered manifests next to the existing hand-written ones, which are removed in the same PR.
-- **The others follow in M2** (§1.1). ghcr pull access stays until nothing references it.
+- **mtg-deckbuilder first.** It's built by hand today and pinned by sha. M1 builds it in Harbor, promotes that first build (a new app has no `latest` until then, and its first Deployment would fail to pull), creates its `FactoryApp`, and renders its app under `deployments/factory/`. The PR shows the rendered manifests next to the existing hand-written ones, which are removed in the same PR.
+- **The others follow in M2** (§1.1). ghcr pull access stays until nothing references it. Repos still building to ghcr meanwhile keep their current behaviour (the builder moves their ghcr `latest`); the sha-only rule applies to `factory/` pushes.
 
 ## 9. Open questions for the owner
 
