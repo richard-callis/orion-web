@@ -1,6 +1,6 @@
 # Design: every factory image buildable and deployable (Harbor, convention builds, Orion-made manifests, native restarts)
 
-Status: proposal, revision 4 · 2026-12-13 · docs only. Repo names are the factory's repo names; hosts (`registry.example.com`, `git.example.com`) and addresses are placeholders; nothing here is a real host, address or identifier. Revision 2 followed an independent review of revision 1; revisions 3 and 4 follow its re-reviews (who moves `latest`, what still reaches production unreviewed and how that is decided per build, promotion order, the Argo CD exclude and the hand-applied root app, Argo CD's default role, the token Job, retention).
+Status: proposal, revision 5 · 2026-12-13 · docs only. Repo names are the factory's repo names; hosts (`registry.example.com`, `git.example.com`) and addresses are placeholders; nothing here is a real host, address or identifier. Revision 2 followed an independent review of revision 1; revisions 3 and 4 follow its re-reviews (who moves `latest`, what still reaches production unreviewed and how that is decided per build, promotion order, the Argo CD exclude and the hand-applied root app, Argo CD's default role, the token Job, retention).
 
 ## 0. Owner decisions (2026-12-13) and what this rests on
 
@@ -8,6 +8,7 @@ Status: proposal, revision 4 · 2026-12-13 · docs only. Repo names are the fact
 - Registry: "move away from GitHub and use Harbor" (the cluster's own registry, `registry.example.com`).
 - Builds: by convention, from a compose file or a root `Dockerfile`; config can override.
 - Deploy: "Orion is becoming a software factory and should be creating the YAML files / PRs for this; I really want it to be `latest`, and the ability to trigger a rolling restart be native here."
+- Same day: the agent dispatcher becomes part of Orion, one process (`docs/design/dispatcher-in-orion.md`). In this doc "the dispatcher" means that function wherever it runs; the slices below name today's repos and move with it.
 - Same day, in the dispatcher (talos-cluster): any repo the dispatcher manages may be auto-merged, behind a standing rule that agent instructions, agent settings and CI are never auto-merged (`AGENT_TRUST_PATHS`); `create_repo` creates and onboards repos live.
 
 What exists today, as read for this revision:
@@ -186,14 +187,14 @@ When `images_published` arrives for a factory app's repo, Orion:
 4. **Restarts** only the Deployments that run built images (when auto-restart is on).
 5. **Verifies:** as in §5.2. A failed rollout raises an incident, and the build isn't retried. The owner can roll back (§5.4).
 
-**Order.** "Newer" means a higher dispatcher build sequence (its build record order), never commit time or scan time.
+**Order.** "Newer" means a later build record: its creation time with a row sequence as the tie-break, carried in the dispatcher's events and stored in `FactoryBuild` (build ids are random UUIDs and can't be ordered). Never commit time or scan time. A queued build moved to a newer head keeps its creation time, which is fine, because a repo has one queued build at a time.
 - Builds are evaluated independently. A newer build never waits for an older one's scan, and an older build that's pending or failing never blocks a newer one.
 - A build is promoted only if it's newer than the build `latest` points at. Otherwise it's "superseded", and so are pending approvals older than a promoted build. Approving a superseded build is refused; going back is a rollback (§5.4).
 - After "release hold" (for instance after a rollback), Orion promotes the newest published build that passes the policy, if any. Otherwise it waits for the next build.
 
 **Multi-service repos.** The builder used to guarantee that `latest` never pairs images from two commits; Orion now moves several tags. Orion moves every service's `latest` for the build, in a fixed order. If any move fails, it moves the ones already moved back to their previous digests, and the build counts as failed. It restarts only after all have moved.
 
-**Tag moves.** H1 verifies whether Harbor's create-tag call moves an existing `latest` in one step. If moving needs delete-then-create, there's a moment with no `latest`, and the design then falls back to copying the artifact under `latest` (one call) instead.
+**Tag moves.** H1 verifies whether Harbor's create-tag call moves an existing `latest` in one step. If it needs delete-then-create, that's accepted. A pull in the tiny gap fails and the kubelet retries it with backoff, so the pod recovers by itself. Copying the artifact instead would need push rights, which the retag robot deliberately lacks.
 
 With auto-restart off, Orion still promotes on policy and the next restart picks the build up. "Promote only on approval" makes it option C (§2.3).
 
@@ -215,7 +216,7 @@ No PR is needed: the manifest still says `latest`. The action goes in Orion's au
 Orion promotes a build to `latest` (§5.3) only when:
 - Trivy has finished, and found no vulnerability at or above a severity setting (default High), unless the owner overrides it for that build;
 - and the build's **promotion mode** allows it. Orion decides that **per build, from git history**, not from configuration. Whether a repo is auto-merged lives in the dispatcher's config, can change, and Gitea's branch protection doesn't show it.
-  - **owner-merged:** every commit between the last promoted sha and this build's sha arrived through a PR merged by the owner's identity (Gitea's commit-to-PR lookup, `merged_by`), with no direct pushes. Then every change was reviewed by a human, and policy promotion is automatic.
+  - **owner-merged:** walking the default branch's first-parent line from the last promoted sha to this build's sha, every commit is the recorded merge commit of a PR (Gitea's commit-to-PR lookup) whose `merged_by` is the owner's identity (an admin setting). A merge commit covers everything on its second-parent side, so every change was reviewed by a human, and policy promotion is automatic. Only on repos whose allowed merge styles are merge or squash: with rebase or fast-forward-only merges allowed, a PR's earlier commits aren't recorded merge commits, and those repos stay "approve". The last promoted sha not being an ancestor (a force-push), or the repo's first build, also means "approve". Slice O3 checks that the Gitea version has the commit-to-PR lookup.
   - **approve:** anything else, for instance a PR merged by the dispatcher's merging identity, or a commit with no PR. Orion offers "approve and roll out" for that build (option C for it).
   - **automatic:** the owner explicitly accepts, per app, that changes merged by the dispatcher's gate alone go to production with no human.
   The app's setting is the owner's **ceiling** (`owner-merged-only`, the default, or `automatic`). Orion never assumes a mode the history doesn't show.
