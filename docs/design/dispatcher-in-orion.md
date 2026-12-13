@@ -1,6 +1,6 @@
 # Design: the agent dispatcher inside Orion, one process, with its security controls
 
-Status: proposal, revision 4 · 2026-12-13 · docs only. Repo names are the factory's repo names; hosts, users and addresses are placeholders; nothing here is a real host, address, user or identifier. Revisions 2 and 3 follow adversarial security reviews. Revision 1's "can't" claims mostly failed under a full compromise of Orion; revision 3 closes the token path through the agent session, moves the production approval into admission, and tightens builds, the provisioner and the checker.
+Status: proposal, revision 4 · 2026-12-13 · docs only. Repo names are the factory's repo names; hosts, users and addresses are placeholders; nothing here is a real host, address, user or identifier. Revisions 2 and 3 follow adversarial security reviews. Revision 1's "can't" claims mostly failed under a full compromise of Orion; revision 3 closes the token path through the agent session, moves the production approval into admission, and tightens builds, the provisioner and the checker; revision 4 adds the token proxy's isolation conditions, default-deny admission and owner-side approval context.
 
 ## 0. Decision, and what it changes
 
@@ -90,7 +90,7 @@ The design assumes the worst case: **full control of Orion's process, its databa
   - signatures and provenance (admission, C3);
   - the Claude usage cap (only as far as the provider or the runners enforce it);
   - Harbor permissions (C3).
-- **Where policies live:** a **policy repo** and a **skills repo**, in an org where no Orion identity has any role (`policy-org`, a placeholder), owner-merged. The **GitOps repo** is owner-merged too; its org (`gitops-org`) is in the same no-Orion-role check (C6). They hold auto-merge membership, promotion ceilings, charters and locked decisions, and the skills agents load. Orion reads them. C6 verifies that no Orion identity holds a role in that org.
+- **Where policies live:** a **policy repo** and a **skills repo**, in an org where no Orion identity has any role (`policy-org`, a placeholder), owner-merged. The **GitOps repo** is owner-merged too; its org (`gitops-org`) is in the same no-Orion-role check (C6). They hold auto-merge membership, promotion ceilings, charters and locked decisions, and the skills agents load. Orion reads them. C6 verifies that no Orion identity holds a role in either org.
 - **Approvals are owner actions:**
   - **Merges:** the owner merges in Gitea, signed in through the identity provider with a passkey.
   - **Deploys in approve mode:** the owner copies the digest into Harbor's approved project. That's the existing approval flow, and the retag robot has no rights there (C3). The owner decides from information outside Orion: the image's signed attestation (commit, merged-by) in Harbor, and Gitea's diff from the last approved commit. A compromised Orion's summary can lie; those can't. A small Harbor-side link to that diff makes it one click.
@@ -138,7 +138,7 @@ The design assumes the worst case: **full control of Orion's process, its databa
 - the proxy and its Vault credential live on the VM host, outside every agent container and Kasm session image;
 - the agent user has no sudo, no docker group and no root inside its container;
 - the proxy listens on a socket or address only the agent's container reaches;
-- it serves only while that VM's lease is active, so repo code can't keep using it after the run.
+- it serves only while that VM's lease is active, and never past a maximum attempt length set on the VM itself. Orion grants leases, so a compromised Orion can extend use within that cap, bounded by usage; it still can't read the token.
 
 Any agent may call it as a model endpoint. That's its purpose, bounded by usage. **To test before the gate (§6):** Claude Code on a subscription OAuth token, through `ANTHROPIC_BASE_URL`, with a placeholder token on the client, the proxy rewriting the auth (and OAuth beta) headers, and no local credentials file.
 
@@ -154,7 +154,7 @@ Every credential is **revocable and rotatable through its own system's admin pat
 - **Listeners:** the agent and runner port, the MCP port and the web UI are separate, each with its own auth.
 - **What Orion sends a VM is bounded by the agent user's privileges.** The lease's probe commands, the Claude Code version and the profile repo come from an allowlist built into the VM image or config from an owner-merged repo, never from Orion or an auto-merge repo; Orion names an entry and can't supply one. The brief is instructions an agent acts on, so it can make the agent run anything the agent user can run. The bound is that user's privileges (no sudo, no docker, no token: C4).
 - **No LLM path to a privileged action.** Merging, approving, handing out credentials and changing policy are deterministic code paths, never tools an LLM inside Orion can call. Scope tests assert this, and the registry and tests are protected files (C1).
-- **Dependencies:** lockfiles are protected files, and dependency changes in `orion-web` are owner-merged with the rest of it. Image digests are pinned.
+- **Dependencies:** lockfiles are protected files in owner-merged repos, and dependency changes in `orion-web` are owner-merged with the rest of it. Image digests are pinned.
 
 ### C6. Detection outside Orion
 
