@@ -8,7 +8,7 @@ Status: proposal, revision 5 · 2026-12-13 · docs only. Repo names are the fact
 - Registry: "move away from GitHub and use Harbor" (the cluster's own registry, `registry.example.com`).
 - Builds: by convention, from a compose file or a root `Dockerfile`; config can override.
 - Deploy: "Orion is becoming a software factory and should be creating the YAML files / PRs for this; I really want it to be `latest`, and the ability to trigger a rolling restart be native here."
-- Same day: the agent dispatcher becomes part of Orion, one process (`docs/design/dispatcher-in-orion.md`). In this doc "the dispatcher" means that function wherever it runs; the slices below name today's repos and move with it.
+- Same day: the agent dispatcher becomes part of Orion, one process (its own design doc, in progress). In this doc "the dispatcher" means that function wherever it runs; the slices below name today's repos and move with it.
 - Same day, in the dispatcher (talos-cluster): any repo the dispatcher manages may be auto-merged, behind a standing rule that agent instructions, agent settings and CI are never auto-merged (`AGENT_TRUST_PATHS`); `create_repo` creates and onboards repos live.
 
 What exists today, as read for this revision:
