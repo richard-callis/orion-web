@@ -247,3 +247,82 @@ export function safeStringify(obj: unknown): string {
   ]
   return JSON.stringify(obj, createRedactionReplacer(fieldsToRedact))
 }
+
+/**
+ * ─── SCRUB BEFORE STORING (docs/design/factory-logging.md §6) ─────────────
+ * For text that is kept (factory events, later task text, logs, transcripts).
+ * Best effort. Input is untrusted and can be large, so every pattern is linear:
+ * once it gets past its short prefix it cannot fail and be retried one
+ * character further on. Write `x{20}x*`, not `x{20,}`, and do not repeat a group
+ * without a bound: on megabytes V8 throws "Maximum call stack size exceeded".
+ */
+const MARKER = '[REDACTED]'
+
+// Secrets recognisable by their own shape. An unterminated key block is removed to the end.
+const TOKEN_FORMATS = new RegExp([
+  /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|$)/,
+  /(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{20}[A-Za-z0-9]*|github_pat_\w{20}\w*|glpat-[\w-]{20}[\w-]*|xox[abeoprs]-[A-Za-z0-9-]{10}[A-Za-z0-9-]*)/,
+  /(?<![A-Za-z0-9])(?:hv[sbr]\.[\w-]{20}[\w-]*|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[\w-]{35}|npm_[A-Za-z0-9]{36}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16}[A-Za-z0-9]*)/,
+  /(?<![A-Za-z0-9])(?:orion_ak_[A-Za-z0-9]{20}[A-Za-z0-9]*|mcg_[a-f0-9]{32}[a-f0-9]*)/,
+  /(?<![A-Za-z0-9+/])eyJ[\w-]{14}[\w-]*(?:\.[\w-]+){0,4}/, // JWT / JWE
+  /(?<=\/api\/webhooks\/\d{5,25}\/)[\w-]{20}[\w-]*/, // Discord webhook token
+].map(r => r.source).join('|'), 'g')
+
+const SK_KEY = /(?<![A-Za-z0-9])sk-[\w-]{20}[\w-]*/g
+const URL_USERINFO = /(?<=:\/\/)[^\s/"'<>]+@/g
+const AUTH_HEADER = /(?<![A-Za-z])(authorization(?:\\?["'])?[ \t]{0,8}[:=][ \t]{0,8}(?:\\?["'])?(?:(?:bearer|basic|token|digest|apikey)[ \t]+)?)([^\s"',;\\]+)/gi
+const BARE_AUTH = /(?<!\w)((?:bearer|basic)[ \t]+)([\w.~+/=-]{16}[\w.~+/=-]*)/gi
+// name = value, where the name looks secret. The lookbehind lets a match start only at the head of a name.
+const ASSIGNMENT = new RegExp(
+  /(?<![\w.-])(?=[\w.-]{0,100}?(?:passw(?:or)?d|pwd|secret|token|credential|(?:api|access|private|encryption|signing|master)[_.-]?key|client[_-]key))/.source +
+  /([\w.-]+)((?:\\?["'])?[ \t]*(?::|=>?)[ \t]*)/.source +
+  // value: quoted (plain or JSON-escaped quotes, closing quote optional) or bare
+  /(?:(\\")([^"\\\n]*(?:\\[^"\n][^"\\\n]*){0,1000})|(")([^"\\\n]*(?:\\.[^"\\\n]*){0,1000})|(')([^'\\\n]*(?:\\.[^'\\\n]*){0,1000})|([^\s"',;:=][^\s"',;]*))/.source,
+  'gi',
+)
+// Values that are not secrets: our marker, literals and type names, $VARIABLE references.
+const HARMLESS = /^(?:\[REDACTED\][\])}>.:]*|(?:true|false|null|none|undefined|string|number|boolean)\W*|\$\{?[A-Z_]+\}?)$/i
+
+function harmless(name: string, value: string): boolean {
+  if (!value || HARMLESS.test(value)) return true
+  // Counts and limits (input_tokens: 512), file:line references and $PWD are not secrets.
+  if (/^\d[\d:]*\W*$/.test(value) && /tokens|count|limit|max|ttl|expir|length|size|\.(?:[cm]?[jt]sx?|py|go|rs|md|json|ya?ml|sh|sql)$/i.test(name)) return true
+  return /pwd$/i.test(name) && value.startsWith('/')
+}
+
+/** Orion's own secret values, for scrubSecrets. Short ones are left out: they would eat ordinary text. */
+export function ownSecrets(env: Record<string, string | undefined> = process.env): string[] {
+  const values = Object.entries(env).flatMap(([name, value = '']) => {
+    if (/(?:SECRET|TOKEN|PASSWORD|_KEY)$/.test(name)) return [value.trim()]
+    const password = /_URL$/.test(name) ? /:\/\/[^\s/:@]*:([^\s/]+)@/.exec(value)?.[1] : undefined
+    return password ? [password] : []
+  })
+  // Longest first, so a secret that contains another goes whole.
+  return values.filter(v => v.length >= 8 && !MARKER.includes(v)).sort((a, b) => b.length - a.length)
+}
+
+/** Remove secrets from text before it is stored. `count` is how many were found; never log the input. */
+export function scrubSecrets(input: string, secrets: string[] = ownSecrets()): { text: string; count: number } {
+  let count = 0
+  const hit = (replacement = MARKER) => { count++; return replacement }
+  let text = input
+  for (const secret of secrets) {
+    const parts = text.split(secret)
+    count += parts.length - 1
+    text = parts.join(MARKER)
+  }
+  text = text
+    .replace(TOKEN_FORMATS, () => hit())
+    // Lower-case words and hyphens only is a branch or slice name, not a key.
+    .replace(SK_KEY, m => (/[A-Z]/.test(m.slice(3)) || !m.slice(3).includes('-') || /^sk-(?:ant|proj|svcacct)-/.test(m) ? hit() : m))
+    // user:password, or a long token on its own; `git@host` stays.
+    .replace(URL_USERINFO, m => (m !== `${MARKER}@` && (m.includes(':') || m.length > 20) ? hit(`${MARKER}@`) : m))
+    .replace(AUTH_HEADER, (m, head: string, value: string) => (value === MARKER ? m : hit(head + MARKER)))
+    // "Basic understanding" is prose: a credential has a digit, a symbol or mixed case inside it.
+    .replace(BARE_AUTH, (m, head: string, value: string) => (/[0-9+/=_~]|[a-z][A-Z]/.test(value) ? hit(head + MARKER) : m))
+    .replace(ASSIGNMENT, (m, name: string, sep: string, q1?: string, v1?: string, q2?: string, v2?: string, q3?: string, v3?: string, bare?: string) => {
+      const value = v1 ?? v2 ?? v3 ?? bare ?? ''
+      return harmless(name, value) ? m : hit(name + sep + (q1 ?? q2 ?? q3 ?? '') + MARKER)
+    })
+  return { text, count }
+}
