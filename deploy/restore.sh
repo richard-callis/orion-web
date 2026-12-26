@@ -41,6 +41,8 @@ fi
 echo "ORION Restore — $TIMESTAMP"
 echo "================================"
 echo "WARNING: This will overwrite the current database."
+[[ ! -d "$BACKUP_DIR/factory-logs" ]] ||
+  echo "Stop orion and orion-worker first: factory log deletions made during the restore can be lost."
 read -r -p "Are you sure? Type 'yes' to continue: " confirm
 [[ "$confirm" != "yes" ]] && echo "Aborted." && exit 1
 
@@ -64,6 +66,7 @@ fi
 
 # Restore factory logs: one directory for all timestamps. Before the MinIO step,
 # so that a failure there cannot skip them.
+# Stop orion and orion-worker first: factory log deletions made during the restore can be lost.
 source "$DEPLOY_DIR/factory-logs-lib.sh"
 factory_logs_restore
 
