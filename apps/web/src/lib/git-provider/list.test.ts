@@ -70,6 +70,22 @@ describe('pagination', () => {
     expect(mock).toHaveBeenCalledTimes(1)
   })
 
+  it('stops at an empty page even if the total says more', async () => {
+    const approved = { id: 1, state: 'APPROVED', user: null, body: '', commit_id: 'c', submitted_at: 't' }
+    const { mock } = fake(u => reply(
+      Array(Math.max(0, 3 - Number(u.searchParams.get('page')))).fill(approved), { 'x-total-count': '3' }))
+    const res = await gitea.listReviews('o', 'r', 1)
+    expect(res.items).toHaveLength(3)
+    expect(res.nextPage).toBeUndefined()
+    expect(mock).toHaveBeenCalledTimes(3)
+  })
+
+  it('raises page and maxPages to at least 1', async () => {
+    const { urls } = fake(() => reply([commit('a')], NEXT))
+    expect((await github.listPRCommits('o', 'r', 1, { page: 0, maxPages: 0 })).nextPage).toBe(2)
+    expect(urls().map(u => u.searchParams.get('page'))).toEqual(['1'])
+  })
+
   it.each([{ page: NaN }, { maxPages: NaN }, { page: 1.5 }])('rejects %o', async opts => {
     const { mock } = fake(() => reply([]))
     await expect(github.listPRs('o', 'r', opts)).rejects.toThrow('page and maxPages must be integers')
@@ -148,6 +164,13 @@ describe('mapping', () => {
     ])
   })
 
+  it('maps the GitHub review states and drops drafts', async () => {
+    fake(() => reply(['CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED', 'PENDING'].map(
+      (state, id) => ({ id, state, user: null, body: '', commit_id: 'c', submitted_at: 't' }))))
+    const res = await github.listReviews('o', 'r', 1)
+    expect(res.items.map(r => r.state)).toEqual(['changes_requested', 'commented', 'dismissed'])
+  })
+
   it('keeps the branch name of a pull request whose branch was deleted', async () => {
     fake(() => reply([pr(1, '2026-01-01T00:00:00Z', { head: { ref: 'refs/pull/1/head', label: 'feat/x', sha: 'abc' } })]))
     expect((await gitea.listPRs('o', 'r')).items[0].headBranch).toBe('feat/x')
@@ -210,6 +233,11 @@ describe('errors', () => {
     const err = await failure()
     expect(err).toBeInstanceOf(GitProviderHttpError)
     expect(err).toMatchObject({ status: 403, message: `${label} → 403`, retryAt: undefined })
+  })
+
+  it('ignores the rate limit reset while requests remain', async () => {
+    fake(() => reply({}, { 'x-ratelimit-remaining': '10', 'x-ratelimit-reset': '2000' }, 403))
+    expect(await failure()).toMatchObject({ status: 403, retryAt: undefined })
   })
 
   it.each([

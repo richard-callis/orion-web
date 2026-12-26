@@ -18,7 +18,7 @@ export interface SinceOptions extends ListOptions { since?: Date }
 export interface ListResult<T> {
   /** Pages can overlap or skip a row that changes between reads: upsert by id, and start the next `since` from before this read began */
   items: T[]
-  /** Set when the page bound was reached with more to read: the list is incomplete */
+  /** Set when the page bound was reached and more may follow: pass it as `page` to go on. The next page can be empty (Gitea reviews) */
   nextPage?: number
 }
 
@@ -58,7 +58,7 @@ export interface GitCommit {
 
 export interface GitListMethods {
   /** All states, most recently updated first; `since` compares the update time. A new commit status does not count as an update.
-   *  Gitea answers 404 for an empty, archived or mirror repo as well as a missing one; check the repo before treating it as gone. */
+   *  Gitea answers 404 for a missing repo, and also for one that is empty, a mirror, archived (newer versions) or has pull requests off or unreadable; check the repo before treating it as gone. */
   listPRs(owner: string, repo: string, opts?: SinceOptions): Promise<ListResult<GitPRSummary>>
   /** Submitted reviews. Neither API can filter them by time */
   listReviews(owner: string, repo: string, prNumber: number, opts?: ListOptions): Promise<ListResult<GitReview>>
