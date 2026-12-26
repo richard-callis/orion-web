@@ -61,6 +61,8 @@ export interface RepoTarget {
   repo: string
   /** Short, stable label for naming the credential (env slug). */
   label: string
+  /** Start of a deploy key's title; 'orion-argocd' when absent. */
+  titlePrefix?: string
 }
 
 // ── URLs ─────────────────────────────────────────────────────────────────────
@@ -153,7 +155,7 @@ export function giteaBotUsername(label: string): string {
 /** Bundled Gitea over SSH: a read-only deploy key on the env repo (needs repo admin). */
 async function mintGiteaDeployKey(config: GitProviderConfig, target: RepoTarget): Promise<ScopedCredential> {
   const apiUrl = giteaApiBase(config)
-  const title = `orion-argocd-${target.label}-${randomBytes(3).toString('hex')}`.slice(0, 100)
+  const title = `${target.titlePrefix ?? 'orion-argocd'}-${target.label}-${randomBytes(3).toString('hex')}`.slice(0, 100)
   const { publicKey, privateKey } = generateSshDeployKey(title)
   let key: { id: number }
   try {
@@ -305,7 +307,7 @@ function githubHeaders(token: string) {
 }
 
 async function mintGitHub(config: GitProviderConfig, target: RepoTarget): Promise<ScopedCredential> {
-  const title = `orion-argocd-${target.label}`.slice(0, 100)
+  const title = `${target.titlePrefix ?? 'orion-argocd'}-${target.label}`.slice(0, 100)
   const { publicKey, privateKey } = generateSshDeployKey(title)
   let key: { id: number }
   try {

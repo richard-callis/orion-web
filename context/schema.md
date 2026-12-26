@@ -2220,7 +2220,7 @@
 | provider | String |  | "gitea" \| "github" |
 | secret | String | `@db.Text` | encrypted (enc:v1:) private key |
 | repoUrl | String |  |  |
-| knownHosts | String | `@db.Text` | pinned when the key was minted |
+| knownHosts | String | `@db.Text` | the bundled Gitea's pinned key; GitHub's come from the code |
 | providerRef | Json |  | what to remove at the provider |
 | createdAt | DateTime | `@default(now())` |  |
 

@@ -6,7 +6,7 @@
  * literal pathspecs, bounded output and timeouts. An SSH key reaches ssh only as a
  * 0600 file, removed after the fetch (if the process is killed mid-fetch, it stays until
  * a later SSH fetch sweeps it), with the host keys pinned.
- * The caller supplies the key; minting and storing it is a separate slice. SSH remotes only.
+ * The caller supplies the key; deploy-key.ts mints and stores it. SSH remotes only.
  */
 import { spawn } from 'child_process'
 import { lstat, mkdir, mkdtemp, readdir, rm, writeFile } from 'fs/promises'
@@ -24,7 +24,7 @@ export interface GitRemote {
   url: string
   /**
    * Absent only for a local path (tests): SSH is then not an allowed protocol.
-   * knownHosts is required: for GitHub the minting slice must supply its published host keys.
+   * knownHosts is required; deploy-key.ts supplies GitHub's published host keys.
    */
   ssh?: { privateKey: string; knownHosts: string }
 }

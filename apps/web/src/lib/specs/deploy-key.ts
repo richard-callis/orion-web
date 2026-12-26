@@ -11,7 +11,7 @@ import { prisma } from '@/lib/db'
 import { decryptStrict, encrypt } from '@/lib/encryption'
 import { getGitProviderConfig, type GitProviderConfig } from '@/lib/git-provider'
 import { providerKnownHosts } from '@/lib/git-provider/known-hosts'
-import { mintScopedCredential, revokeScopedCredential, type ProviderRef } from '@/lib/git-provider/scoped-credentials'
+import { mintScopedCredential, revokeScopedCredential, ScopingUnsupportedError, type ProviderRef } from '@/lib/git-provider/scoped-credentials'
 import { assertSlug, gitReader, GitReadError, type GitRemote } from './git-reader'
 
 /** github.com's published host keys (also at api.github.com/meta). A protocol value, not a setting. */
@@ -24,8 +24,11 @@ const GITHUB_KNOWN_HOSTS = [
 export class SpecKeyError extends Error { name = 'SpecKeyError' }
 
 interface Target { config: GitProviderConfig; slug: string; provider: 'github' | 'gitea'; url: string; host: string }
-type Row = { id: string; provider: string; secret: string; repoUrl: string; knownHosts: string; providerRef: unknown }
-interface ReadKey { remote: GitRemote; discard(): Promise<void> }
+type Row = { id: string; provider: string; secret: string; repoUrl: string; knownHosts: string; providerRef: unknown; createdAt: Date }
+interface ReadKey { remote: GitRemote; provider: Target['provider']; createdAt: Date; discard(): Promise<void> }
+
+/** A key this new that is refused points at the server: replacing it would not help. */
+const NEW_KEY_MS = 60 * 60_000
 
 async function targetFor(slug: string): Promise<Target> {
   const config = await getGitProviderConfig()
@@ -39,10 +42,14 @@ async function targetFor(slug: string): Promise<Target> {
   throw new SpecKeyError(`Spec repos are read over SSH with a deploy key, which ORION can't mint for the "${config.type}" git provider (use GitHub or the bundled Gitea)`)
 }
 
+/** A provider error can quote the response body. */
+const scrubbed = (config: GitProviderConfig, err: Error) => err.message.replaceAll(config.token || '***', '***')
+const keyName = (ref: ProviderRef) => 'keyId' in ref ? `deploy key ${ref.keyId}` : 'deploy key'
+
 /** Best effort. A key left behind is read-only and its private half is gone. */
 async function revoke({ config, slug }: Target, ref: ProviderRef): Promise<void> {
-  await revokeScopedCredential(config, ref).catch(() => {
-    console.warn(`[spec-key] could not remove an unused deploy key from ${slug}; remove it manually`)
+  await revokeScopedCredential(config, ref).catch((err: Error) => {
+    console.warn(`[spec-key] could not remove unused ${keyName(ref)} from ${slug}; remove it manually: ${scrubbed(config, err)}`)
   })
 }
 
@@ -52,7 +59,7 @@ async function discard(target: Target, row: Row): Promise<void> {
   if (!count) return
   // Never send the current provider's token to a previous provider.
   if (row.provider === target.provider) await revoke(target, row.providerRef as ProviderRef)
-  else console.warn(`[spec-key] git provider changed: remove the old ${row.provider} deploy key from ${target.slug} manually`)
+  else console.warn(`[spec-key] git provider changed: remove the old ${row.provider} ${keyName(row.providerRef as ProviderRef)} from ${target.slug} manually`)
 }
 
 /** The stored key, or null after discarding one that can't be used any more. */
@@ -65,8 +72,12 @@ async function stored(target: Target): Promise<ReadKey | null> {
     await discard(target, row)
     return null
   }
+  // GitHub's come from the code, so a rotation reaches keys that are already stored.
+  const knownHosts = target.provider === 'github' ? GITHUB_KNOWN_HOSTS : row.knownHosts
   return {
-    remote: { url: target.url, ssh: { privateKey, knownHosts: row.knownHosts } },
+    remote: { url: target.url, ssh: { privateKey, knownHosts } },
+    provider: target.provider,
+    createdAt: row.createdAt,
     discard: () => discard(target, row),
   }
 }
@@ -75,12 +86,19 @@ async function mint(target: Target): Promise<ReadKey> {
   const { config, slug, provider, url, host } = target
   // Host keys first: failing here registers nothing.
   const knownHosts = provider === 'github' ? GITHUB_KNOWN_HOSTS
-    : (await providerKnownHosts(config, { bundledGiteaSsh: true })).map(line => `${line.replace(/^\S+/, host)}\n`).join('')
+    : await providerKnownHosts(config, { bundledGiteaSsh: true }).then(
+      lines => lines.map(line => `${line.replace(/^\S+/, host)}\n`).join(''),
+      (err: Error) => {
+        throw new SpecKeyError(`Could not read the bundled Gitea's SSH host key at ${host}:22 for ${slug} (is the gitea container running?): ${err.message}`)
+      },
+    )
   const [owner, repo] = slug.split('/')
-  const minted = await mintScopedCredential(config, { owner, repo, label: 'spec-reader' }, { bundledGiteaSsh: true })
+  const repoTarget = { owner, repo, label: 'spec-reader', titlePrefix: 'orion' }
+  const minted = await mintScopedCredential(config, repoTarget, { bundledGiteaSsh: true })
     .catch((err: Error) => {
-      // The message can quote the provider's response body.
-      throw new SpecKeyError(`Could not add a deploy key to ${slug}: ${err.message.replaceAll(config.token || '***', '***')}`)
+      // The provider answers 404 for a missing repo, reported like a missing permission.
+      const hint = err instanceof ScopingUnsupportedError ? ', or the repo does not exist' : ''
+      throw new SpecKeyError(`Could not add a deploy key to ${slug}: ${scrubbed(config, err)}${hint}`)
     })
   try {
     await prisma.factoryRepoKey.create({
@@ -94,7 +112,9 @@ async function mint(target: Target): Promise<ReadKey> {
     await revoke(target, minted.ref)
     // P2002: another process stored one first; use theirs (read below).
     if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002')) {
-      throw new SpecKeyError(`Could not store the deploy key for ${slug}`)
+      // Only the name and code: Prisma's message can quote the row.
+      const code = err instanceof Prisma.PrismaClientKnownRequestError ? ` ${err.code}` : ''
+      throw new SpecKeyError(`Could not store the deploy key for ${slug} (${(err as Error).name}${code})`)
     }
   }
   const key = await stored(target)
@@ -116,22 +136,32 @@ function readKey(slug: string): Promise<ReadKey> {
   return running
 }
 
+const isDenied = (err: unknown) => err instanceof GitReadError && err.message.includes('Permission denied (publickey')
+
 /**
  * Fetch `slug` (owner/name, untrusted) into the bare cache `dir` and return its
  * reader. If the server no longer accepts the stored key (removed there), it is
- * replaced once.
+ * replaced once, but not while it is under an hour old.
  */
 export async function fetchSpecRepo(dir: string, slug: string): Promise<ReturnType<typeof gitReader>> {
   assertSlug(slug)
   const key = await readKey(slug)
   let reader = gitReader(dir, key.remote)
+  const refused = () => new SpecKeyError(`${slug} refused a newly added deploy key; check the server's SSH setup`)
   try {
     await reader.fetch()
   } catch (err) {
-    if (!(err instanceof GitReadError && err.message.includes('Permission denied (publickey'))) throw err
+    if (err instanceof GitReadError && /REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed/.test(err.message)) {
+      // Never re-pinned automatically: it may be someone in the middle.
+      throw new SpecKeyError(`The server's SSH host key no longer matches the one pinned for ${slug}. ` + (key.provider === 'gitea'
+        ? `If the change was expected, delete the FactoryRepoKey row for ${slug} (docs/GATEWAY_GIT_CREDENTIALS.md)`
+        : "GitHub's come with ORION: if GitHub changed them, update ORION"))
+    }
+    if (!isDenied(err)) throw err
+    if (Date.now() - key.createdAt.getTime() < NEW_KEY_MS) throw refused()
     await key.discard()
     reader = gitReader(dir, (await readKey(slug)).remote)
-    await reader.fetch()
+    await reader.fetch().catch(again => { throw isDenied(again) ? refused() : again })
   }
   return reader
 }

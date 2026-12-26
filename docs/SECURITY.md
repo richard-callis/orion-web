@@ -202,6 +202,8 @@ The functions `encryptWithKey()` and `decryptWithKey()` accept an explicit key p
 2. The endpoint re-encrypts all sensitive fields using the new key.
 3. `ORION_ENCRYPTION_KEY` is updated in the environment.
 
+`FactoryRepoKey.secret` isn't re-encrypted. On the next fetch ORION replaces the key it can no longer decrypt with a new one, which needs the git provider token to have admin on the repo.
+
 ### Encrypted Fields
 
 The following database fields are encrypted at rest:
@@ -216,6 +218,7 @@ The following database fields are encrypted at rest:
 | `SystemSetting` | Sensitive values (e.g. API keys, git tokens) | PR #610 |
 | `User` | `totpSecret` (Base32 TOTP secret) | PR #620 |
 | `User` | `totpRecoveryCodes` (JSON array of bcrypt hashes) | PR #620 |
+| `FactoryRepoKey` | `secret` | SK-W6b |
 
 ### Backward Compatibility
 

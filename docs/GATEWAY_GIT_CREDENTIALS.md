@@ -155,3 +155,30 @@ token is an HTTPS password, which ArgoCD would never match to the SSH URL.
   Update them.
 - If your provider token lacks the permissions in the table above, either grant
   them or set the fallback setting.
+
+## Spec reader key
+
+The spec-driven factory's git reader has its own read-only SSH deploy key on
+each repo it reads, apart from the environment credentials above. GitHub and the
+bundled Gitea only.
+
+- **Stored** encrypted in `FactoryRepoKey`, one row per repo (`owner/name`).
+- **Titled** `orion-spec-reader` on GitHub and `orion-spec-reader-<rand>` on the
+  bundled Gitea.
+- **Needs** admin on the repo for the provider token, to add and remove the key.
+- **Replaced** on the next fetch if it no longer decrypts, the git provider or
+  the SSH URL changes, or the server refuses it. A refused key under an hour old
+  is kept and the fetch fails: check the server's SSH setup. After a provider
+  change, remove the old key by hand (ORION logs it).
+
+GitHub's host keys come with ORION. The bundled Gitea's is pinned when the key
+is minted and is never re-pinned automatically. If it changed for a reason you
+expect (the `gitea-data` volume was recreated, say), delete the repo's row:
+
+```sql
+DELETE FROM "FactoryRepoKey" WHERE slug = 'owner/name';
+```
+
+Each process keeps the host keys it read for 10 minutes, so restart the worker,
+or wait that long, before the next fetch. The next fetch mints a new key; remove
+the old one from the repo if it is still listed.
