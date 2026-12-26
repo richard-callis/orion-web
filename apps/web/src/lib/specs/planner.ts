@@ -22,7 +22,7 @@ export function boundShas(files: readonly { path: string; sha: string }[], featu
 /**
  * A bound file changed, appeared, or went while another bound file remains. With none left, "deleted"
  * cannot be told from "not merged yet" (before the docs PR merges the files are on the docs branch),
- * so it is not stale; the planner's fileOk covers a missing file.
+ * so it is not stale; the planner's filesOk covers a missing file.
  */
 export const isStale = (approvedShas: unknown, current: Record<string, string>) =>
   Object.keys(current).length > 0 && !isDeepStrictEqual(approvedShas, current)
@@ -46,8 +46,8 @@ export interface PlanFacts {
   stages: readonly { stage: StageName; state: StageState; uiApprovedByUserId?: string | null }[]
   /** parseClarifications of spec.md. */
   clarifications: Parsed<{ markers: readonly unknown[] }>
-  /** This stage's file exists and parses. */
-  fileOk: boolean
+  /** Per stage: its file exists and parses. */
+  filesOk: Record<StageName, boolean>
   /** null = not known. */
   uiChange: boolean | null
   /** The plan adds a table, a container, a secret or a dependency; null = not known. */
@@ -58,7 +58,7 @@ export interface PlanFacts {
 
 export type Decision =
   | { action: 'advance' } // approved: the next step may start
-  | { action: 'skip' } // record as approved: shas bound, no approvedByUserId
+  | { action: 'skip' } // record as approved: approvedShas and approvedAt set (spec-sync's race guards need it), no approvedByUserId
   | { action: 'needs_approval'; reasons: string[] }
   | { action: 'wait'; reason: string } // nothing to approve yet
 
@@ -77,9 +77,10 @@ export function planStage(stage: StageName, facts: PlanFacts): Decision {
   if (!facts.clarifications.ok) return wait('spec.md is missing or cannot be read')
   if (facts.clarifications.markers.length) return wait('spec.md has open questions')
   if (stage !== 'spec' && uiUnapproved) return wait(facts.uiChange ? 'the UI change has no owner approval' : unknownUi)
-  if (!facts.fileOk) return wait(`the ${stage} file is missing or invalid`)
-  if (own?.state === 'approved') return uiUnapproved ? { action: 'needs_approval', reasons: [facts.uiChange ? 'UI change' : unknownUi] } : { action: 'advance' }
   if (!judged) return wait(unready)
+  const bad = STAGES.slice(0, STAGES.indexOf(stage) + 1).find(s => !facts.filesOk[s])
+  if (bad) return wait(`the ${bad} file is missing or invalid`)
+  if (own?.state === 'approved') return uiUnapproved ? { action: 'needs_approval', reasons: [facts.uiChange ? 'UI change' : unknownUi] } : { action: 'advance' }
 
   // bug and discord text always needs a person at the spec stage; an unknown source at every stage.
   const trusted = ['chat', 'owner'].includes(facts.source) || (stage !== 'spec' && ['bug', 'discord'].includes(facts.source))

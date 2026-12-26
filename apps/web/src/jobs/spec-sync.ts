@@ -119,7 +119,7 @@ async function syncFeature(reader: Reader, repo: string, dir: string, files: Awa
     else if (old.state !== state) {
       const landed = (old.state === 'requested' || old.state === 'running') && old.gateState === 'merged' && old.pendingAction === 'none'
       // Conditional on the state just read, so a request or approval made meanwhile survives.
-      if (landed || old.state === 'ready' || old.state === 'invalid') await prisma.specStage.updateMany({ where: { id: old.id, state: old.state, ...(landed && { pendingAction: 'none' }) }, data: { state } })
+      if (landed || old.state === 'ready' || old.state === 'invalid') await prisma.specStage.updateMany({ where: { id: old.id, state: old.state, ...(landed && { pendingAction: 'none' }) }, data: { state, ...(landed && stage === 'spec' && { uiApprovedByUserId: null, uiApprovedAt: null }) } })
     }
   }
 

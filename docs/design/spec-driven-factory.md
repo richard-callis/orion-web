@@ -242,8 +242,8 @@ Each `SpecRequest` becomes a dispatcher request of kind `spec` whose brief is on
 | Point | Default | Who | What is bound | May it be skipped? |
 |---|---|---|---|---|
 | Spec approved (before plan) | on | admin | blob sha of `spec.md`; no `[NEEDS CLARIFICATION]` left | Setting `factory.approval.spec`. Never for sources `bug`/`discord`/`unknown`, never for a UI change, never when the spec touches owner-only paths |
-| Plan approved (before tasks) | on | admin | blob shas of `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `contracts/**` | Setting `factory.approval.plan`. Never when the plan adds a table, a container, a secret, a dependency or any owner-only path |
-| Tasks approved (before dispatch) | on | admin | blob sha of `tasks.md` | Setting `factory.approval.tasks`. Never when any slice's declared paths include an owner-only path |
+| Plan approved (before tasks) | on | admin | blob shas of `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `contracts/**` | Setting `factory.approval.plan`. Never for source `unknown`, never when the plan adds a table, a container, a secret, a dependency or any owner-only path |
+| Tasks approved (before dispatch) | on | admin | blob sha of `tasks.md` | Setting `factory.approval.tasks`. Never for source `unknown`, never when any slice's declared paths include an owner-only path |
 | Small fix, no spec | on (path enabled) | system, by threshold | the assess report | Defined in §3.5; the gate and the owner merge still apply |
 | Docs PR merge | owner, or the dispatcher gate (owner decision 5) | dispatcher gate (docs-only) or owner | the three approved blob-sha sets | After the three approvals a docs-only spec PR may be merged by the dispatcher gate; any PR with a non-docs path is the owner's |
 | Slice PR merge | owner or the existing rules | owner | | Unchanged: the gate's `owner_merges` flag and the owner-only paths decide |

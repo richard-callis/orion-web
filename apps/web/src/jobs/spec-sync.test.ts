@@ -227,6 +227,29 @@ describe('spec-sync', () => {
     expect(spec.state).toBe('approved')
   })
 
+  it('drops the UI approval when a spec sent again lands', async () => {
+    await run()
+    const [spec] = h.db.specStage.rows
+    Object.assign(spec, { state: 'requested', gateState: 'merged', pendingAction: 'none', uiApprovedByUserId: 'user-1', uiApprovedAt: new Date(500) })
+    repos['acme/app']['specs/001-first/spec.md'] = '# Changed\n'
+    await run()
+    expect(spec).toMatchObject({ state: 'ready', uiApprovedByUserId: null, uiApprovedAt: null })
+  })
+
+  it('leaves an approval given during the fetch to the next sync', async () => {
+    await run()
+    const [spec] = h.db.specStage.rows
+    await runSpecSync(new Date(1000), async slug => {
+      const fetched = reader({ ...repos[slug] })
+      repos[slug]['specs/001-first/spec.md'] = '# Newer\n'
+      approve(spec)
+      spec.approvedAt = new Date()
+      await new Promise(r => setTimeout(r, 5))
+      return fetched
+    })
+    expect(spec.state).toBe('approved')
+  })
+
   it('leaves a stage re-approved between the read and the stale write alone', async () => {
     await run()
     approve(h.db.specStage.rows[0])
@@ -240,6 +263,21 @@ describe('spec-sync', () => {
     }
     await run()
     expect(stages()).toEqual([['spec', 'approved'], ['tasks', 'ready']])
+  })
+
+  it('leaves a stage sent back between the read and the stale write alone', async () => {
+    await run()
+    approve(h.db.specStage.rows[0])
+    repos['acme/app']['specs/001-first/spec.md'] = '# Changed\n'
+    const read = h.db.specStage.findUnique
+    h.db.specStage.findUnique = async (args: any) => {
+      const row = await read(args)
+      const before = row && { ...row }
+      if (row?.stage === 'spec') row.state = 'requested' // approvedAt stays
+      return before
+    }
+    await run()
+    expect(stages()).toEqual([['spec', 'requested'], ['tasks', 'ready']])
   })
 
   it('still finds a stale approval when only another spec has a sent slice', async () => {

@@ -7,9 +7,11 @@ const stages = (spec: StageState, plan?: StageState, tasks?: StageState, ui?: st
   ([['spec', spec], ['plan', plan], ['tasks', tasks]] as [StageName, StageState?][])
     .flatMap(([stage, state]) => (state ? [{ stage, state, uiApprovedByUserId: stage === 'spec' ? ui : null }] : []))
 
+const filesOk = (bad?: StageName) => ({ spec: true, plan: true, tasks: true, ...(bad && { [bad]: false }) })
+
 /** Everything allows a skip unless a test says otherwise. */
 const plan = (stage: StageName, facts: Partial<PlanFacts> = {}) => planStage(stage, {
-  source: 'chat', approvalOn: false, clarifications: parseClarifications('# Spec'), fileOk: true, uiChange: false, addsResource: false,
+  source: 'chat', approvalOn: false, clarifications: parseClarifications('# Spec'), filesOk: filesOk(), uiChange: false, addsResource: false,
   paths: ['apps/web/src/lib/foo.ts'],
   stages: stage === 'spec' ? stages('ready') : stage === 'plan' ? stages('approved', 'ready') : stages('approved', 'approved', 'ready'),
   ...facts,
@@ -69,7 +71,13 @@ describe('planStage', () => {
 
   it.each(['spec', 'plan', 'tasks'] as const)('%s: waits while its file is missing or invalid, whatever its state', stage => {
     const approved = { spec: stages('approved'), plan: stages('approved', 'approved'), tasks: stages('approved', 'approved', 'approved') }
-    for (const at of [undefined, STALE[stage], approved[stage]]) expect(plan(stage, { fileOk: false, ...(at && { stages: at }) })).toEqual(waits(`the ${stage} file is missing or invalid`))
+    for (const at of [undefined, STALE[stage], approved[stage]]) expect(plan(stage, { filesOk: filesOk(stage), ...(at && { stages: at }) })).toEqual(waits(`the ${stage} file is missing or invalid`))
+  })
+
+  it('names an unready stage before its missing file, and a missing earlier file', () => {
+    expect(plan('plan', { filesOk: filesOk('plan'), stages: stages('approved', 'running') })).toEqual(waits('the plan stage is running'))
+    expect(plan('tasks', { filesOk: filesOk('tasks'), stages: stages('approved', 'approved', 'requested') })).toEqual(waits('the tasks stage is requested'))
+    expect(plan('tasks', { filesOk: filesOk('plan'), stages: stages('approved', 'approved', 'approved') })).toEqual(waits('the plan file is missing or invalid'))
   })
 })
 
@@ -78,6 +86,7 @@ describe('owner-only paths', () => {
     'deploy/x.sh', '.github/workflows/ci.yml', 'apps/web/prisma/schema.prisma', 'apps/web/src/lib/auth.ts', 'apps/gateway/src/index.ts',
     'apps/executor/a.ts', 'apps/web/Dockerfile', 'apps/web/src/app/login/page.tsx', 'apps/web/entrypoint.sh', '.env.example', 'apps/web/package.json', 'apps/web/src/lib/agent-tools.ts', '.specify/memory/constitution.md', 'apps/web',
     'docker-compose.gitnexus.yaml', 'apps/web/web.dockerfile', '.claude/settings.json',
+    'docker/nginx.conf', 'scripts/x.mjs', '.gitea/workflows/ci.yml', 'CLAUDE.md', '.nvmrc', 'apps/web/src/proxy.ts', 'apps/web/src/middleware.ts',
     'apps/web/prisma.config.mjs', 'apps/web/src/lib/setup-guard.ts', 'apps/web/src/app/api/setup/admin/route.ts', 'apps/web/src/app/api/admin/users/route.ts', 'apps/web/src/app/api/mcp/route.ts', 'apps/web/build.sh', 'AGENTS.md', '.dockerignore', '.npmrc', 'apps/web/src/instrumentation.ts',
     // One per keyword not already matched alone above.
     ...['oidc', 'sso', 'signin', 'password', 'token', 'csrf', 'security', 'gateway', 'executor', 'encrypt', 'crypto', 'secret', 'credential', 'rbac', 'session', 'totp', 'mfa', 'vault', 'ssrf', 'audit', 'redact', 'sanitize', 'policy', 'permission', 'access', 'key', 'host', 'bootstrap',
