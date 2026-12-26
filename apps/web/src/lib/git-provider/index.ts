@@ -13,7 +13,10 @@ import { decryptJson, decryptJsonStrict } from '@/lib/encryption'
 import { GiteaGitProvider } from './gitea-provider'
 import { GitHubGitProvider } from './github-provider'
 import { GitLabGitProvider } from './gitlab-provider'
-export { GitProviderHttpError, isNotFound } from './errors'
+import type { GitListMethods } from './list'
+export { GitProviderHttpError, GitListUnsupportedError, isNotFound } from './errors'
+export { MAX_LIST_PAGES } from './list'
+export type * from './list'
 
 // ── Shared types ──────────────────────────────────────────────────────────────
 
@@ -70,7 +73,7 @@ export interface CreatePROptions {
 
 // ── Provider interface ────────────────────────────────────────────────────────
 
-export interface GitProvider {
+export interface GitProvider extends GitListMethods {
   readonly type: GitProviderType
 
   // Repos
