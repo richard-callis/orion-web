@@ -61,6 +61,9 @@ describe('scrubSecrets', () => {
     [`Authorization: ${body.slice(0, 32)} Accept: */*`, `Authorization: ${R} */*`],
     ...['     2\t', '2→', '> ', '2026-12-01 '].map(p => [cut.replace(/^/gm, p), `${p}${R}`]),
     [cut.replaceAll('\n', '\\\\n'), R],
+    ...['[INFO] ', 'web-1  | ', 'key.pem:2:', '\\u001b[32m'].flatMap(p => [cut, encrypted].map(k => [k.replaceAll(body, body.repeat(2)).replace(/^/gm, p), `${p}${R}`])),
+    ...['     2\t', '> ', '[INFO] '].map(p => [`${cut.replaceAll(body, body.repeat(2))}\n${body.slice(0, 30)}`.replace(/^/gm, p), `${p}${R}`]),
+    [`${cut}\n${body.slice(0, 30)}`.replaceAll('\n', '\\\\n'), R],
     ...['     2\t', '> '].map(p => [encrypted.replace(/^/gm, p), `${p}${R}`]),
     [encrypted.replaceAll('\n', '\\\\n'), R],
     [encrypted.replaceAll('\n', ' '), R],
@@ -84,6 +87,8 @@ describe('scrubSecrets', () => {
     'src/lib/token-budget.ts:123:export function x',
     'Tokens: 45.2k, total_tokens=1_200, tokens: ~5000, {"costTokens": 1.5}',
     'PASSWORD=$DB_PASS2 and Authorization: Bearer $TOKEN',
+    "'-----BEGIN PRIVATE KEY-----'\n4200c59d8f1e2a3b4c5d6e7f8091a2b3c4d5e6f7 fix",
+    "'-----BEGIN PRIVATE KEY-----'\n" + '9f'.repeat(32),
   ])('leaves %j alone', input => {
     expect(scrubSecrets(input, [])).toEqual({ text: input, count: 0 })
   })
