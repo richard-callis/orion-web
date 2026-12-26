@@ -102,6 +102,7 @@ export type AuditAction =
   | 'discord.channel.attest_private'
   | 'dco.setting.change'
   | 'notes.setting.change'
+  | 'factory.setting.change'
   | 'vault_unseal'
   | 'vault_reseal'
   | 'password_reset'

@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest'
 import { resolve } from 'node:path'
-import { readFileSync } from 'node:fs'
 
 // Runs the script bootstrap.sh executes against a real Postgres. Set TEST_DATABASE_URL (a scratch database) to enable.
 const url = process.env.TEST_DATABASE_URL
@@ -8,9 +7,9 @@ const scriptPath = resolve(__dirname, '../../prisma/seed/seed-settings.mjs')
 
 describe.skipIf(!url)('prisma/seed/seed-settings.mjs', () => {
   it('seeds every default once, never overwrites an edit or an existing row, and a second run inserts 0', async () => {
-    const { seed } = await import(/* @vite-ignore */ scriptPath)
+    const { seed, loadSettings } = await import(/* @vite-ignore */ scriptPath)
     const { default: pg } = await import('pg')
-    const { settings } = JSON.parse(readFileSync(resolve(__dirname, '../../prisma/seed/discord-settings.json'), 'utf8'))
+    const settings = loadSettings()
     const client = new pg.Client({ connectionString: url })
     await client.connect()
     try {
