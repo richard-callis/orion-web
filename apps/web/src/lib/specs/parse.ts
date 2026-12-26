@@ -22,17 +22,25 @@ export interface ParsedSlice {
 }
 
 const FEATURE_PATH = /^specs\/((\d{3,6})-[\p{L}\p{N}][\p{L}\p{N}-]{0,240})(?:\/|$)/u
-const MARKER = /\[NEEDS\s{1,20}CLARIFICATION(?::([^\]]{0,500}))?/gi
+const MARKER = /\[NEEDS\s{1,20}CLARIFICATION(?::((?:(?!\[NEEDS\s)[^\]]){0,500}))?/giu
 const SLICE_HEADING = /^ {0,3}#{1,6}\s*slice\s+s?\d/i
 const HEADER = /^## Slice (S[1-9]\d{0,2}):(.*)$/
 const KEY = /^S[1-9]\d{0,2}$/
-const TASK = /^- \[([ xX])\] (T\d{3,5}) (?:\[P\] )?(?:\[US\d{1,3}\] )?\S/
+const TASK = /^- \[([ xX])\] (T\d{3,5}) (?!(?:(?:\[P\]|\[US\d{1,3}\]) *)*$)\S/ // tags alone are no description
 const CHECKBOX = /^\s*[-*+]\s+\[[ xX]?\]/
 const FENCE = /^ {0,3}(`{3,}|~{3,})/
 
 const tooLarge = { ok: false as const, errors: [`file is over ${LIMITS.chars} characters`] }
 
-/** "specs/003-example/..." gives { dir: "003-example", number: 3 }; anything else gives null. */
+/** Control and format (bidi, zero-width) characters become spaces; runs of space collapse. */
+const plain = (s: string) => s.replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/g, ' ').trim()
+/** Capped by code points, so a surrogate pair is never split. */
+const clean = (s: string) => Array.from(plain(s)).slice(0, LIMITS.title).join('')
+
+/**
+ * "specs/003-example" or any path below it gives { dir: "003-example", number: 3 }; other paths,
+ * including timestamp-numbered directories and numbers over six digits, give null.
+ */
 export function parseFeatureDir(path: string): { dir: string; number: number } | null {
   const m = FEATURE_PATH.exec(path)
   return m ? { dir: m[1], number: Number(m[2]) } : null
@@ -46,37 +54,42 @@ export function parseClarifications(text: string): Parsed<{ markers: { line: num
   const markers = Array.from(text.matchAll(MARKER), m => {
     line += text.slice(at, m.index).split('\n').length - 1
     at = m.index
-    return { line, question: (m[1] ?? '').replace(/\s+/g, ' ').trim() }
+    return { line, question: plain(m[1] ?? '') }
   })
   return { ok: true, markers }
 }
 
-function parseHeader(line: string): ParsedSlice | string {
+function parseHeader(line: string): ParsedSlice | { error: string; key?: string } {
   const m = HEADER.exec(line)
-  if (!m) return 'malformed slice header'
+  if (!m) return { error: 'malformed slice header (expected "## Slice S1: <title> depends: ... est: +N lines")' }
   const [, key, rest] = m
+  const bad = (why: string) => ({ key, error: `${key}: ${why}` })
   const at = rest.lastIndexOf('depends:')
-  if (at < 0) return `${key}: missing depends:`
-  const title = rest.slice(0, at).trim().slice(0, LIMITS.title)
+  if (at < 0) return bad('missing depends:')
+  const title = clean(rest.slice(0, at))
   const tail = rest.slice(at + 'depends:'.length)
   const est = tail.lastIndexOf('est:')
   const added = est < 0 ? 0 : Number(/^\s*\+(\d{1,5})\s+lines?$/.exec(tail.slice(est + 4))?.[1] ?? 0)
-  if (!added) return `${key}: missing or invalid estimate (est: +N lines)`
+  if (!added) return bad('missing or invalid estimate (expected depends: ... [P] est: +N lines, in this order)')
   let deps = tail.slice(0, est).trim()
   const parallel = deps.endsWith('[P]')
   if (parallel) deps = deps.slice(0, -3).trim()
-  const dependsOn = deps === 'none' ? [] : deps.split(',').map(d => d.trim())
-  if (!title || !dependsOn.every(d => KEY.test(d))) return `${key}: malformed slice header`
+  const dependsOn = /^none$/i.test(deps) ? [] : deps.split(',').map(d => d.trim())
+  if (!title) return bad('empty title')
+  if (!dependsOn.every(d => KEY.test(d))) return bad('depends: must be "none" or slice keys such as S1, S2')
   return { key, title, parallel, dependsOn: [...new Set(dependsOn)], estimateAdded: added, files: [], generated: [], tasksDone: 0, tasksTotal: 0 }
 }
 
-/** Comma-separated repo-relative paths in canonical form; null if any entry is not one. */
-function parsePaths(list: string): string[] | null {
-  if (!list.trim() || list.trim() === 'none') return []
+/** Comma-separated repo-relative paths in canonical form, or why the list is not that. */
+function parsePaths(list: string): string[] | string {
+  if (!list.trim() || /^none$/i.test(list.trim())) return []
   const paths = list.split(',').map(p => p.trim().replace(/^`|`$/g, ''))
   const valid = (p: string) =>
-    p.length <= LIMITS.path && !/[\s\\*`\p{Cc}]/u.test(p) && p.split('/').every(s => s !== '' && s !== '.' && s !== '..')
-  return paths.length <= LIMITS.files && paths.every(valid) ? [...new Set(paths)] : null
+    p.length <= LIMITS.path && !/[\s\\*`\p{Cc}\p{Cf}]/u.test(p) && p.split('/').every(s => s !== '' && s !== '.' && s !== '..')
+  if (paths.length > LIMITS.files) return `more than ${LIMITS.files} paths`
+  const bad = paths.findIndex(p => !valid(p))
+  if (bad < 0) return [...new Set(paths)]
+  return `entry ${bad + 1} is not a plain repo-relative file path (no spaces, globs, ./, .. or trailing /)`
 }
 
 /**
@@ -91,34 +104,71 @@ export function parseTasks(text: string): Parsed<{ slices: ParsedSlice[] }> {
   let slice: ParsedSlice | null = null
   let fence = ''
   let comment = false
+  let openedAt = 0 // line of the open fence or comment
+  let headingSeen = false
+  let badHeader = false // the lines of a slice with a bad header are not judged
+  const badKeys = new Set<string>()
+  const headerLine = new Map<ParsedSlice, number>()
+  const labels = new Set<string>() // Files: and Generated: lines of the current slice
+  const badFiles = new Set<ParsedSlice>()
+  let listAbove = '' // label of a Files: or Generated: line, for the line right after it
+  const outside = { line: 0, at: 0, count: 0 }
 
   text.split('\n').forEach((raw, i) => {
     const line = raw.trimEnd()
     const fail = (message: string) => void errors.push(`line ${i + 1}: ${message}`)
+    const above = listAbove
+    listAbove = ''
     // Fenced code and comment blocks hold examples, not slices or tasks.
     if (comment) { comment = !line.includes('-->'); return }
     const mark = FENCE.exec(line)?.[1]
     if (fence) { if (mark?.startsWith(fence) && line.trim() === mark) fence = ''; return }
-    if (mark) { fence = mark; return }
-    if (line.trimStart().startsWith('<!--')) { comment = !line.includes('-->'); return }
+    if (mark) { fence = mark; openedAt = i + 1; return }
+    if (line.trimStart().startsWith('<!--')) { comment = !line.includes('-->'); openedAt = i + 1; return }
     if (SLICE_HEADING.test(line)) {
+      headingSeen = true
       const header = parseHeader(line)
-      if (typeof header === 'string') { slice = null; fail(header) }
-      else slices.push((slice = header))
+      badHeader = 'error' in header
+      if ('error' in header) {
+        slice = null
+        if (header.key) badKeys.add(header.key)
+        fail(header.error)
+      } else {
+        slices.push((slice = header))
+        headerLine.set(header, i + 1)
+        labels.clear()
+      }
       return
     }
-    if (/^#{1,2}\s/.test(line)) { slice = null; return }
+    if (/^#{1,2}\s/.test(line)) { slice = null; badHeader = false; return }
+    if (badHeader) return
+    if (above && slice && /^\s/.test(line) && !CHECKBOX.test(line)) {
+      if (above === 'Files') badFiles.add(slice)
+      return fail(`${above}: must be on one line`)
+    }
 
     const list = /^(Files|Generated):(.*)$/.exec(line)
     if (list && slice) {
-      const into = list[1] === 'Files' ? slice.files : slice.generated
-      const paths = parsePaths(list[2])
-      if (!paths || into.length) return fail(`invalid or repeated ${list[1]}: line`)
+      const [, label, value] = list
+      const current = slice
+      const reject = (message: string) => {
+        if (label === 'Files') badFiles.add(current)
+        fail(message)
+      }
+      listAbove = label
+      if (labels.has(label)) return reject(`repeated ${label}: line`)
+      labels.add(label)
+      const paths = parsePaths(value)
+      if (typeof paths === 'string') return reject(`invalid ${label}: line, ${paths}`)
+      const into = label === 'Files' ? current.files : current.generated
       into.push(...paths)
       return
     }
     if (!CHECKBOX.test(line)) return
-    if (!slice) return fail('task line outside a slice')
+    if (!slice) {
+      if (!outside.count++) Object.assign(outside, { line: i + 1, at: errors.length })
+      return
+    }
     const task = TASK.exec(line)
     if (!task) return fail('malformed task line')
     if (taskIds.has(task[2])) fail(`duplicate task id ${task[2]}`)
@@ -127,18 +177,20 @@ export function parseTasks(text: string): Parsed<{ slices: ParsedSlice[] }> {
     if (task[1] !== ' ') slice.tasksDone++
   })
 
-  if (fence || comment) errors.push('unclosed code fence or comment')
-  if (!slices.length) errors.push('no slices')
+  if (fence || comment) errors.push(`line ${openedAt}: unclosed ${fence ? 'code fence' : 'comment'}`)
+  if (outside.count) errors.splice(outside.at, 0, `line ${outside.line}: task line outside a slice (${outside.count} in total)`)
+  if (!headingSeen) errors.unshift('no slices (expected "## Slice S1: <title> depends: none est: +N lines")')
   if (slices.length > LIMITS.slices) return { ok: false, errors: [`more than ${LIMITS.slices} slices`] }
   const keys = new Set<string>()
+  const failSlice = (s: ParsedSlice, message: string) => void errors.push(`line ${headerLine.get(s)}: ${s.key}: ${message}`)
   for (const s of slices) {
-    if (keys.has(s.key)) errors.push(`${s.key}: duplicate slice key`)
+    if (keys.has(s.key)) failSlice(s, 'duplicate slice key')
     keys.add(s.key)
-    if (!s.files.length) errors.push(`${s.key}: missing Files:`)
-    if (!s.tasksTotal) errors.push(`${s.key}: no task lines`)
+    if (!s.files.length && !badFiles.has(s)) failSlice(s, 'no paths on a "Files:" line (one line, comma separated, at the start of the line)')
+    if (!s.tasksTotal) failSlice(s, 'no task lines')
   }
   for (const s of slices) {
-    for (const d of s.dependsOn) if (!keys.has(d)) errors.push(`${s.key}: unknown dependency ${d}`)
+    for (const d of s.dependsOn) if (!keys.has(d) && !badKeys.has(d)) failSlice(s, `unknown dependency ${d}`)
   }
   if (!errors.length) {
     const ordered = new Set<string>()
@@ -149,5 +201,9 @@ export function parseTasks(text: string): Parsed<{ slices: ParsedSlice[] }> {
     const stuck = slices.filter(s => !ordered.has(s.key)).map(s => s.key)
     if (stuck.length) errors.push(`dependency cycle blocks ${stuck.join(', ')}`)
   }
-  return errors.length ? { ok: false, errors: errors.slice(0, LIMITS.errors) } : { ok: true, slices }
+  if (errors.length > LIMITS.errors) {
+    const more = errors.splice(LIMITS.errors - 1).length
+    errors.push(`... and ${more} more errors`)
+  }
+  return errors.length ? { ok: false, errors } : { ok: true, slices }
 }
