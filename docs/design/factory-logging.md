@@ -30,21 +30,21 @@ Each `FactoryTask` records, per item, `captured`, `pending`, `too large`, `purge
 
 ## 2. New dispatcher endpoints (repo `talos-cluster`)
 
-All are read-only `GET`, Bearer auth, additive, JSON unless noted: `401` bad token, `404` unknown id, `429`/`503` with `Retry-After`. Cursors are opaque strings. Times are ISO 8601. An unknown id answers `404` with `{"error":"unknown_id"}`; any other `404` means the endpoint does not exist yet, so Orion shows `not available` and tries again daily. For N1, an old dispatcher omits `next`.
+All are read-only `GET`, Bearer auth, additive, JSON unless noted: `401` bad token, `404` unknown id, `429`/`503` with `Retry-After`. Cursors are opaque strings. As with events, a cursor names its stream; if the stream changed or the cursor is unknown, the answer has `reset: true`, and Orion starts again from the empty cursor (rows are keyed by id, so this is safe) and records it in capture health. Times are ISO 8601. An unknown id answers `404` with `{"error":"unknown_id"}`; any other `404` means the endpoint does not exist yet, so Orion shows `not available` and tries again daily. For N1, an old dispatcher omits `next`.
 
 | # | Endpoint | Token | Returns |
 |---|---|---|---|
-| N1 | `/api/v1/tasks?cursor=<c>&limit=1..100` (without `cursor`: unchanged) | observer | `{ next, more, tasks: [{ id, ref, repo, branch, profile, state, pr_url, created_at, updated_at, finished_at }] }`, ascending by an update sequence. An empty cursor starts at the oldest task, so one call serves backfill and following changes. A task appears again whenever its state, PR, gate round, findings, attempts or transcripts change |
+| N1 | `/api/v1/tasks?cursor=<c>&limit=1..100` (without `cursor`: unchanged) | observer | `{ next, more, reset?, tasks: [{ id, ref, repo, branch, profile, state, pr_url, created_at, updated_at, finished_at }] }`, ascending by an update sequence. An empty cursor starts at the oldest task, so one call serves backfill and following changes. A task appears again whenever its state, PR, gate round, findings, attempts or transcripts change |
 | N2 | `/api/v1/tasks/<id>/gate` | observer | `{ rounds: [{ round, at, head_sha, verdict, model, report?, findings: [{ id, severity, file?, line?, title, body, status: open\|fixed\|disputed }] }] }`. If only free text is stored, `findings` is empty and `report` holds it |
 | N3 | `/api/v1/tasks/<id>/attempts` | observer | `{ brief, attempts: [{ n, kind: build\|fix\|review, round?, runner, model, started_at, ended_at, outcome, usage, transcripts: [{ id, bytes, gz_bytes, sha256, complete }] }] }`; `usage` has the fields of today's task usage; `sha256` is of the stored gzip bytes |
 | N4 | `/api/v1/transcripts/<transcript_id>` | **archive** (new) | the stored gzip bytes, `ETag` = sha256, `Range` supported; `410` if the file is gone. The id is looked up in the dispatcher's index, never used as a path |
-| N5 | `/api/v1/builds?cursor=<c>&limit=1..200` and `/api/v1/builds/<id>/log` | observer | `{ next, more, builds: [{ id, seq, repo, sha, task_id?, state, images: [{ service, name, digest }], created_at, finished_at }] }`; the log is gzip text. Check first what the builder keeps; a log never stored cannot be served. Ascending by an update sequence; a changed build appears again; `seq`, set at creation, is the creation-order tie-break `FactoryBuild` needs |
+| N5 | `/api/v1/builds?cursor=<c>&limit=1..200` and `/api/v1/builds/<id>/log` | observer | `{ next, more, reset?, builds: [{ id, seq, repo, sha, task_id?, state, images: [{ service, name, digest }], created_at, finished_at }] }`; the log is gzip text. Check first what the builder keeps; a log never stored cannot be served. Ascending by an update sequence; a changed build appears again; `seq`, set at creation, is the creation-order tie-break `FactoryBuild` needs |
 
 The **archive token** is separate because transcripts hold far more than the observer reads today. It goes to `orion-worker` only, requires `https`, and is revocable alone. Set as `DISPATCHER_ARCHIVE_TOKEN` on `orion-worker`; with an `http` `DISPATCHER_EVENTS_URL` the archive stays off and capture health says why. These endpoints are temporary: the port in `dispatcher-in-orion.md` §6 will write the same tables directly. Its P8 (retiring the Python service) must wait until every transcript file is imported, or is listed as too large and moved to the archive of §12 question 1.
 
 ## 3. Storage, size and retention
 
-**Postgres** holds rows (the tables of §1). **The object store** (the existing S3-compatible one, a new bucket `orion-factory-logs`) holds transcripts and build logs as gzip, encrypted before upload. The bucket is versioned, with three keys: the worker's (put and get), the web container's (get only) and a purge key (delete, old versions included) used only by the purge, retention and re-scrub job. Re-scrub writes a new object, verifies it, then deletes every version of the old one. Each object is encrypted with its own random data key (AES-256-GCM on raw bytes, no base64). The data key is stored in the object's database row (transcript or build), wrapped with `ORION_ENCRYPTION_KEY`, and the rotation route re-wraps it. Losing `ORION_ENCRYPTION_KEY` loses the archive, so it is backed up apart from the bucket. `FactoryTranscript` holds object key, sizes, the source sha256, the stored sha256, redaction count and status. Not Loki: it is a search tool with its own retention, not the record.
+**Postgres** holds rows (the tables of §1). **The object store** (the existing S3-compatible one, a new bucket `orion-factory-logs`) holds transcripts and build logs as gzip, encrypted before upload. The bucket is versioned, with three keys: the worker's (put and get), the web container's (get only) and a purge key (delete, old versions included) used only by the purge, retention and re-scrub job. The put/get and purge keys are set on `orion-worker` only and the get-only key on the web container, each in its own variables, not in the shared `x-orion-env` block. The audit-export S3 credentials both containers share must be a user limited to the audit bucket, never the MinIO root. Re-scrub writes a new object, verifies it, then deletes every version of the old one. Each object is encrypted with its own random data key (AES-256-GCM on raw bytes, no base64). The data key is stored in the object's database row (`FactoryTranscript`, `FactoryBuildLog` or `FactorySessionPart`), wrapped with `ORION_ENCRYPTION_KEY`, and the rotation route re-wraps it. Losing `ORION_ENCRYPTION_KEY` loses the archive, so it is backed up apart from the bucket. `FactoryTranscript` holds object key, sizes, the source sha256, the stored sha256, redaction count and status. Not Loki: it is a search tool with its own retention, not the record.
 
 Only `orion-worker` talks to the dispatcher, so the web container still holds no dispatcher token. It reads from Postgres and the bucket. Jobs are idempotent: rows are keyed by dispatcher ids, a transcript is fetched once per sha256, and only when `complete` is true or its attempt has ended.
 
@@ -62,7 +62,7 @@ About 2.3 GB of database and 31 GB of objects. If transcripts, dispatcher and in
 
 **Retention: keep forever** (every retention setting defaults to 0 = never delete). No existing purge job may touch these tables.
 
-**Backups must change first.** Where `mc` is installed, `deploy/backup.sh` mirrors all of MinIO into a new timestamped directory on every run and never prunes those copies; a 30 GB bucket would add 30 GB a night. It must sync the log bucket into one directory without deletions (owner-only path, own PR), and `restore.sh` must restore that directory too. The one exception to "without deletions": the purge, retention and re-scrub job lists the keys it deleted in the bucket, and the next `backup.sh` run removes those copies. Database dumps grow with the tables; watch the backup directory (daily dumps for 30 days, plus up to 10 pre-deploy dumps).
+**Backups must change first.** Where `mc` is installed, `deploy/backup.sh` mirrors all of MinIO into a new timestamped directory on every run and never prunes those copies; a 30 GB bucket would add 30 GB a night. It must sync the log bucket into one directory without deletions (owner-only path, own PR), and `restore.sh` must restore that directory too. The one exception to "without deletions": the purge, retention and re-scrub job lists the keys it deleted in the bucket, and the next `backup.sh` run removes those copies. `restore.sh` skips keys on the deletion list. A reconcile step (L9c) then marks each row whose object is missing `pending` if the dispatcher still has it, otherwise `lost` or `purged`, and deletes objects that no row refers to, since their data key is gone. Database dumps grow with the tables; watch the backup directory (daily dumps for 30 days, plus up to 10 pre-deploy dumps).
 
 ## 4. Backfill, and what is already lost
 
@@ -80,19 +80,19 @@ Backfill is a resumable job with a rate setting, newest first for transcripts, s
 
 ## 5. Monitoring
 
-The worker keeps the current picture: open tasks (state, age, gate round, a log tail refreshed every `tailSeconds`, the last tail kept), runners, today's usage against the dispatcher's cap, and capture health (last successful read per source, event gaps, transcript backlog, store size). The cap comes from the requests overview (`max_usd_per_day`, needs `DISPATCHER_REQUESTS_*`). Without it, spend is shown without a cap, the spend alert is off, and the screen says so. Alerts go through Orion's existing notification channels, once per condition until it clears:
+The worker keeps the current picture: open tasks (state, age, gate round, a log tail refreshed every `tailSeconds`, the last tail kept), runners, usage in the last 24 hours against the dispatcher's cap, and capture health (last successful read per source, event gaps, transcript backlog, store size). The cap comes from the requests overview (`max_usd_per_day`, needs `DISPATCHER_REQUESTS_*`) and is compared with `usd_last_24h` from the same overview, not with the day total of `/api/v1/usage`. Without it, spend is shown without a cap, the spend alert is off, and the screen says so. Alerts go through Orion's existing notification channels, once per condition until it clears:
 
 - no successful event or task read for `silentMinutes` (an empty answer is a success), or a new event gap;
 - a task running too long, `stuck` or failed, or in its last allowed gate round (`factory.gate.maxRounds`) without approval;
 - queued tasks and no live runner;
-- daily spend over the set share of the cap;
+- spend in the last 24 hours (`usd_last_24h`) over the set share of the cap;
 - a build failed; a transcript not archived within `archiveHours`; the store over its warning size.
 
 L12 adds a `factory_alert` event type to `notify()` and to the channel form. Existing channels are not subscribed to it, so capture health shows "no channel receives factory alerts" until one is.
 
-A `factory-logs` entry on the Source Health panel shows not configured, healthy, stale or down. L12 excludes it from the security stale check and alerts on it itself. It is separate from the existing `dispatcher_reach` check, which probes the requests API. These are operational alerts only. Security detection stays with the outside checker of `dispatcher-in-orion.md` C6: **these logs are not evidence**, because a compromised Orion can alter them. The hashes catch corruption, not an attacker.
+A `factory-logs` entry on the Source Health panel shows not configured, healthy, stale or down. L12 excludes it from the security stale check and from self-diagnosis (`staleSources` in `jobs/self-diagnosis-sources.ts`, which would file a high-severity Bug and could send the dispatcher its own outage to fix), and alerts on it itself. It is separate from the existing `dispatcher_reach` check, which probes the requests API. These are operational alerts only. Security detection stays with the outside checker of `dispatcher-in-orion.md` C6: **these logs are not evidence**, because a compromised Orion can alter them. The hashes catch corruption, not an attacker.
 
-**Cost accounting.** Every dispatcher attempt's tokens must reach `AgentTokenUsage` exactly once. The task sync becomes the only writer for dispatcher work, with one baseline per task id, seeded from `Bug.fixUsage` and `SpecStage`/`SpecSlice.usage`; self-improvement stops writing, and SK-W6 changes so that `spec-sync` copies usage for display only. Rows carry the attempt's end time (`recordTokenUsage` gains an optional date) and go under a dedicated system agent without a token budget, not Alpha; interactive sessions go under a second one. `cost_usd` is a subscription estimate, and is labelled so.
+**Cost accounting.** Every dispatcher attempt's tokens must reach `AgentTokenUsage` exactly once. One shared helper becomes the only writer for dispatcher work, with one stored baseline per task id, seeded from `Bug.fixUsage` and `SpecStage`/`SpecSlice.usage`. The task sync calls it (per attempt with N3, otherwise from the task's usage total). Self-improvement and `spec-sync` (SK-W6) call the same helper, so usage is still recorded when the task sync is off or not configured, and never twice. Rows carry the attempt's end time (`recordTokenUsage` gains an optional date) and go under a dedicated system agent without a token budget, not Alpha; interactive sessions go under a second one. `cost_usd` is a subscription estimate, and is labelled so.
 
 ## 6. Secrets and untrusted agent text
 
@@ -111,15 +111,15 @@ Agents read files and environments, so any log may hold a secret, and everything
 
 ## 8. Screens (words only; a mock needs owner approval before any UI slice)
 
-A "Factory" menu section. **Every table row opens a detail view.**
+A "Factory" menu section. **Every table row opens a detail view.** Transcript, task, build and session details have a Purge content button for admins, with a confirmation that says it cannot be undone.
 
 Every screen has these states: loading; empty ("no tasks yet"); not configured (names the missing variables, never their values); error with retry, keeping the last data; stale ("last read 25 minutes ago"); partial (what is missing and why, from the completeness status).
 
-- **Now:** running and queued tasks, runners, today's spend, open alerts, capture health. A task row opens the task; a runner row opens the runner with its current and recent tasks; an alert opens what raised it; a health row opens that source with its last errors and gaps.
+- **Now:** running and queued tasks, runners, spend in the last 24 hours, open alerts, capture health. A task row opens the task; a runner row opens the runner with its current and recent tasks; an alert opens what raised it; a health row opens that source with its last errors and gaps.
 - **Tasks:** filters for repo, state, date, text. A row opens **task detail**: summary and brief, state timeline from events, attempts, gate rounds, spec and slice link, PR, builds, cost, and the completeness checklist. An event, attempt, round or finding row opens it in full.
 - **Transcript:** reached from an attempt or session; a paged list of turns (prompt, reply, tool call, result), long content folded, search within, download of the scrubbed file. A turn opens in full.
 - **Changes** (PRs, merges, direct pushes) and **Builds:** each row opens a detail view with its tasks, findings, digests or log, and a link to the git provider.
-- **Costs:** by day, repo, model and kind of work. A row opens the tasks and attempts that make it up. Read from `FactoryAttempt` and `FactoryUsageDay`, not `AgentTokenUsage`, which is purged after 400 days. A day with only a daily total says that per-task detail is not available.
+- **Costs:** by day, repo, model and kind of work. A row opens the tasks and attempts that make it up. Read from `FactoryAttempt`, `FactoryUsageDay` and, if sessions are captured, the usage stored on `FactorySession`, not `AgentTokenUsage`, which is purged after 400 days. A day with only a daily total says that per-task detail is not available.
 - **Sessions** (if captured): interactive sessions by date, machine label and repo; a row opens the transcript.
 
 ## 9. Settings (group "Factory logs", admin UI, effective without restart)
@@ -164,7 +164,7 @@ E1a is PR #72. "Owner" marks paths only the owner merges, each in its own PR.
 | L1 | orion-web | `backup.sh` syncs the log bucket into one directory, leaves it out of the timestamped mirror and removes only listed deletions; `restore.sh` restores it (owner) | – |
 | L2 | orion-web | Scrubber; applied to event ingest; rewrite of stored events (owner: security) | E1a |
 | L3a | orion-web | Migration: `FactoryTask`, `FactoryUsageDay`, `FactoryAttempt` (owner) | – |
-| L3b | orion-web | Migration: `FactoryGateRound`, `FactoryFinding`, `FactoryTranscript`, `FactoryChange`, `FactoryRunner`, `FactoryAlert` (owner) | L3a |
+| L3b | orion-web | Migration: `FactoryGateRound`, `FactoryFinding`, `FactoryTranscript`, `FactoryChange`, `FactoryRunner`, `FactoryAlert`, `FactoryBuildLog` (build id, object key, sizes, hashes, wrapped data key, status) (owner) | L3a |
 | L4 | orion-web | Settings group; the event ingester checks `logs.enabled` | SK-W5, E1a |
 | L5a | orion-web | Task sync from today's API: records and log tails | L2–L4 |
 | L5b | orion-web | Runner snapshot and daily usage | L5a |
@@ -172,29 +172,29 @@ E1a is PR #72. "Owner" marks paths only the owner merges, each in its own PR.
 | D2a / D2b | talos-cluster | N2 / N3 | D1 |
 | L6a | orion-web | Follow N1; backfill; completeness status | L5a, D1 |
 | L6b | orion-web | Gate findings and attempts (N2, N3) | L6a, D2a, D2b |
-| L7 | orion-web | Token accounting through one writer; seed the two system agents (dispatcher, interactive) | L6b |
+| L7 | orion-web | Token accounting through one shared helper and per-task baseline; seed the two system agents (dispatcher, interactive) | L6b |
 | D3 | talos-cluster | N4 and the archive token (owner) | D2b |
-| L8 | orion-web | Bucket, keys and variables in the installer (owner) | L1 |
+| L8 | orion-web | Bucket, keys and variables in the installer; audit-export credentials limited to their own bucket (owner) | L1 |
 | L9a | orion-web | Encrypted object store for logs: put, get, verify; data-key re-wrap in the rotation route (owner: security) | L3b, L8 |
 | L9b | orion-web | Transcript archive job: fetch, verify, scrub, store | L6b, L9a, D3 |
-| L9c | orion-web | Retention, purge and re-scrub jobs, purge API with audit (owner: security) | L9b |
+| L9c | orion-web | Retention, purge and re-scrub jobs, purge API with audit, reconcile after restore (owner: security) | L9b |
 | L10a | orion-web | Git provider list methods (PRs, reviews, statuses, commits) | – |
 | L10b | orion-web | `FactoryChange` sync and backfill | L2–L4, L10a |
 | E1b | orion-web | `FactoryBuild` (already planned) | E1a |
 | D4 | talos-cluster | N5 | – |
-| L11 | orion-web | Build records and logs | E1b, L9a, D4 |
+| L11 | orion-web | Build records and logs; adds build logs to rotation, retention, purge and re-scrub | E1b, L9c, D4 |
 | L12 | orion-web | Alerts, with the `factory_alert` event type in `notify()` and the channel form; source health | L5b; gate-round, build, and transcript/store alerts are added after L6b, L11 and L9b |
-| L13a / L13b | orion-web | Admin read APIs with audit: tasks and live state / transcripts (owner: security) | L6b / L9b |
-| L13c | orion-web | Admin read APIs: changes, builds, costs | L7, L10b, L11 |
+| L13a / L13b | orion-web | Admin read APIs with audit: tasks, live state, open alerts and capture health / transcripts (owner: security) | L5b, L6b, L12 / L9b |
+| L13c | orion-web | Admin read APIs: changes, builds, costs | L5b, L7, L10b, L11 |
 | L14a | orion-web | UI after an approved mock: Now | L13a, L12 |
 | L14b1 | orion-web | UI after an approved mock: task list and detail | L13a |
-| L14b2 | orion-web | UI after an approved mock: event, attempt, round and finding details | L14b1 |
-| L14c | orion-web | UI after an approved mock: transcript viewer | L13b |
-| L14d | orion-web | UI: changes, builds, costs | L13c, L14b2 |
-| L15a | orion-web | Migration: `FactorySession`, `FactoryMachineToken` (owner), if B | L3b |
-| L15 | orion-web | Session upload API and machine tokens (owner: security), if B | L9b, L15a |
+| L14b2 | orion-web | UI after an approved mock: event, attempt, round and finding details; purge button on task detail | L14b1, L9c |
+| L14c | orion-web | UI after an approved mock: transcript viewer with purge button | L13b, L9c |
+| L14d | orion-web | UI: changes, builds, costs; purge button on build detail | L13c, L14b2 |
+| L15a | orion-web | Migration: `FactorySession`, `FactorySessionPart`, `FactoryMachineToken` (owner), if B | L3b |
+| L15 | orion-web | Session upload API and machine tokens; adds session parts to rotation, retention, purge and re-scrub (owner: security), if B | L9c, L15a |
 | L16 | orion-web | Uploader script, if B | L15 |
-| L17 | orion-web | Session read API, Sessions screen and machine-token admin UI after an approved mock, if B | L13b, L15 |
+| L17 | orion-web | Session read API, Sessions screen with purge button, sessions in the Costs screen and machine-token admin UI after an approved mock, if B | L13b, L14d, L15 |
 
 ## 12. Open questions, with proposed answers
 
