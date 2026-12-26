@@ -38,6 +38,8 @@ describe('deriveSpecStatus: stage chain', () => {
     ['plan rejected', { stages: stages('approved', 'rejected') }, 'clarified'],
     ['plan stale under approved tasks', { stages: stages('approved', 'stale', 'approved') }, 'clarified'],
     ['plan approved', { stages: stages('approved', 'approved') }, 'planned'],
+    ['tasks ready, awaiting approval', { stages: stages('approved', 'approved', 'ready') }, 'planned'],
+    ['tasks stale', { stages: stages('approved', 'approved', 'stale') }, 'planned'],
     ['tasks rejected', { stages: stages('approved', 'approved', 'rejected') }, 'planned'],
     ['tasks approved, docs PR open', { docsPrMerged: false }, 'planned'],
     ['tasks approved, docs PR merged, zero slices', {}, 'tasked'],

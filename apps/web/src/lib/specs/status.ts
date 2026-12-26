@@ -16,12 +16,12 @@ export interface SpecFacts {
   /** parseClarifications of spec.md at the approved sha. A failed parse is never "clarified". */
   clarifications: Parsed<{ markers: readonly unknown[] }>
   slices: readonly { state: SliceState }[]
-  docsPrMerged: boolean
   // Not visible in stage or slice states. Required, so no caller drops one by omission.
+  docsPrMerged: boolean
   abandoned: boolean
   superseded: boolean
   paused: boolean
-  /** A block on the spec itself, e.g. a duplicate number or an unexpected change under specs/. */
+  /** A block on the spec itself, e.g. a duplicate number, an unexpected change under specs/, or a stage that is stuck or over its cap. */
   blocked: boolean
 }
 
