@@ -5,7 +5,10 @@
  * git provider are configured. Repo text is untrusted: parsed by lib/specs/parse.ts, never logged.
  *
  * A duplicate NNN needs no column: it is recomputed from featureDir on every sync and shows as status
- * "blocked" on every spec with that number but the one Orion saw first.
+ * "blocked", unless abandoned, superseded, done or paused takes precedence, on every spec with that
+ * number but the one Orion saw first.
+ *
+ * A spec whose feature dir left main is deleted if nobody acted on it, and blocked otherwise.
  */
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
@@ -23,6 +26,10 @@ import { parseClarifications, parseFeatureDir, parseTasks, parseTitle } from '@/
 import { deriveSpecStatus, type SpecFacts } from '@/lib/specs/status'
 
 type Reader = Pick<Awaited<ReturnType<typeof fetchSpecRepo>>, 'listFiles' | 'readFile' | 'history'>
+
+/** All sync may delete: stages in its own two states, and slices nobody has started. */
+const SYNCED = { state: { in: ['ready', 'invalid'] }, dispatcherRef: null }
+const UNSTARTED = { state: { in: ['waiting', 'ready'] }, dispatcherRef: null }
 
 const openRepo = async (slug: string): Promise<Reader> => {
   assertSlug(slug) // before it becomes a directory name
@@ -63,7 +70,8 @@ async function syncRepoRow(reader: Reader, slug: string, now: Date) {
     constitutionSha: typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha) ? sha : null,
   }
   const row = await prisma.factoryRepo.findUnique({ where: { slug } })
-  if (!row) await prisma.factoryRepo.create({ data: { slug, enabled: false, onboardedAt: now, ...found } })
+  // createMany + skipDuplicates is ON CONFLICT DO NOTHING: an overlapping worker may insert first.
+  if (!row) await prisma.factoryRepo.createMany({ data: [{ slug, enabled: false, onboardedAt: now, ...found }], skipDuplicates: true })
   else if (!row.onboardedAt || changed(row, found)) await prisma.factoryRepo.update({ where: { slug }, data: { ...found, onboardedAt: row.onboardedAt ?? now } })
 }
 
@@ -71,38 +79,72 @@ async function syncRepoRow(reader: Reader, slug: string, now: Date) {
 async function syncFeature(reader: Reader, repo: string, dir: string) {
   const read = (name: string) => readText(reader, `specs/${dir}/${name}`)
   const [spec, plan, tasks] = [await read('spec.md'), await read('plan.md'), await read('tasks.md')]
-  const clarifications = spec?.text === null ? { ok: false as const, errors: [] } : parseClarifications(spec?.text ?? '')
+  const clarifications = typeof spec?.text === 'string' ? parseClarifications(spec.text) : { ok: false as const, errors: [] }
+  const title = parseTitle(spec?.text ?? '')
   const parsed = typeof tasks?.text === 'string' ? parseTasks(tasks.text) : null
   const lastSyncedSha = (await reader.history('main', `specs/${dir}`, { limit: 1 }))[0]?.sha ?? null
 
   let row = await prisma.spec.findFirst({ where: { repo, featureDir: dir } })
   if (!row) {
     const id = createHash('sha256').update(`${repo}\0${dir}`).digest('hex').slice(0, 24) // two workers can't both create it
-    row = await prisma.spec.create({ data: { id, ref: `sk-${id.slice(0, 10)}`, repo, featureDir: dir, title: parseTitle(spec?.text ?? '') || dir } })
+    await prisma.spec.createMany({ data: [{ id, ref: `sk-${id.slice(0, 10)}`, repo, featureDir: dir, title: title || dir }], skipDuplicates: true })
+    row = await prisma.spec.findUniqueOrThrow({ where: { id } })
   }
   const specId = row.id
 
   const stages = [['spec', spec, clarifications.ok], ['plan', plan, typeof plan?.text === 'string'], ['tasks', tasks, parsed?.ok]] as const
   for (const [stage, file, ok] of stages) {
-    if (!file) continue
-    const state = ok ? 'ready' : 'invalid'
     const old = await prisma.specStage.findUnique({ where: { specId_stage: { specId, stage } } })
-    // Only sync's own two states are rewritten: requests and approvals belong to others.
-    if (!old) await prisma.specStage.create({ data: { specId, stage, state } })
-    else if ((old.state === 'ready' || old.state === 'invalid') && old.state !== state) await prisma.specStage.update({ where: { id: old.id }, data: { state } })
+    // Only sync's own two states are rewritten or deleted: requests and approvals belong to others.
+    if (!file) {
+      if (old) await prisma.specStage.deleteMany({ where: { specId, stage, ...SYNCED } })
+      continue
+    }
+    const state = ok ? 'ready' : 'invalid'
+    if (!old) await prisma.specStage.createMany({ data: [{ specId, stage, state }], skipDuplicates: true })
+    // Conditional on the state just read, so a request or approval made meanwhile survives.
+    else if ((old.state === 'ready' || old.state === 'invalid') && old.state !== state) await prisma.specStage.updateMany({ where: { id: old.id, state: old.state }, data: { state } })
   }
 
+  if (!tasks) await prisma.specSlice.deleteMany({ where: { specId, ...UNSTARTED } })
   if (parsed?.ok) {
     for (const { key, files, generated, ...s } of parsed.slices) {
       const data = { ...s, paths: [...new Set([...files, ...generated])] }
       const old = await prisma.specSlice.findUnique({ where: { specId_key: { specId, key } } })
-      if (!old) await prisma.specSlice.create({ data: { specId, key, ...data } })
+      if (!old) await prisma.specSlice.createMany({ data: [{ specId, key, ...data }], skipDuplicates: true })
       else if (changed(old, data)) await prisma.specSlice.update({ where: { id: old.id }, data })
     }
     // A slice that left tasks.md goes, unless work on it has started.
-    await prisma.specSlice.deleteMany({ where: { specId, key: { notIn: parsed.slices.map(s => s.key) }, state: 'waiting', dispatcherRef: null } })
+    await prisma.specSlice.deleteMany({ where: { specId, key: { notIn: parsed.slices.map(s => s.key) }, ...UNSTARTED } })
   }
-  return { clarifications, specSha: spec?.sha ?? null, lastSyncedSha }
+  return { clarifications, title, specSha: spec?.sha ?? null, lastSyncedSha }
+}
+
+type StatusRow = { status: string; stages: { stage: string; state: string }[]; slices: { state: string }[] }
+
+function statusOf(row: StatusRow, clarifications: SpecFacts['clarifications'], blocked: boolean) {
+  return deriveSpecStatus({
+    stages: row.stages as SpecFacts['stages'], slices: row.slices as SpecFacts['slices'], clarifications, blocked,
+    docsPrMerged: true, // the files are on main
+    // Spec.status itself stores these between syncs (no column, §3.1): whatever reopens, re-approves or
+    // resumes a spec (SK-W7 and later) must reset Spec.status in the same transaction.
+    abandoned: row.status === 'abandoned', superseded: row.status === 'superseded', paused: row.status === 'paused',
+  })
+}
+
+/** Specs whose dir left main: deleted if nobody acted on them, otherwise blocked. */
+async function syncGone(repo: string, listed: string[]) {
+  const rows = await prisma.spec.findMany({ where: { repo, featureDir: { not: null, notIn: listed } }, include: { stages: true, slices: true } })
+  for (const row of rows) {
+    // The conditions are in the delete itself, not checked on the row read above.
+    const { count } = await prisma.spec.deleteMany({ where: {
+      id: row.id, source: 'unknown', status: { notIn: ['paused', 'superseded', 'abandoned'] },
+      stages: { every: SYNCED }, slices: { every: UNSTARTED },
+    } })
+    if (count) continue
+    const status = statusOf(row, { ok: false, errors: [] }, true)
+    if (status !== row.status) await prisma.spec.update({ where: { id: row.id }, data: { status } })
+  }
 }
 
 /** Returns how many feature dirs failed; a failure of the repo itself is thrown. */
@@ -111,7 +153,7 @@ async function syncRepo(reader: Reader, slug: string, now: Date, token: string):
   const dirs = new Map<string, number>()
   for (const f of await reader.listFiles('main', 'specs')) {
     const feature = parseFeatureDir(f.path)
-    if (feature) dirs.set(feature.dir, feature.number)
+    if (feature && f.path !== `specs/${feature.dir}`) dirs.set(feature.dir, feature.number) // not a plain file
   }
   const read = new Map<string, Awaited<ReturnType<typeof syncFeature>>>()
   for (const dir of [...dirs.keys()].sort()) {
@@ -129,20 +171,36 @@ async function syncRepo(reader: Reader, slug: string, now: Date, token: string):
     taken.add(number)
     const found = read.get(row.featureDir!)
     if (!found) continue
-    const { clarifications, ...shas } = found
-    const status = deriveSpecStatus({
-      stages: row.stages as SpecFacts['stages'], slices: row.slices as SpecFacts['slices'], clarifications, blocked,
-      docsPrMerged: true, // the files are on main
-      abandoned: row.status === 'abandoned', superseded: row.status === 'superseded', paused: row.status === 'paused',
-    })
-    if (changed(row, { status, ...shas })) await prisma.spec.update({ where: { id: row.id }, data: { status, ...shas } })
+    const { clarifications, title, ...shas } = found
+    // A requested spec keeps the title it was requested with.
+    const data = { status: statusOf(row, clarifications, blocked), ...shas, ...(title && row.source === 'unknown' && { title }) }
+    if (changed(row, data)) await prisma.spec.update({ where: { id: row.id }, data })
   }
+  await syncGone(slug, [...dirs.keys()])
   return dirs.size - read.size
+}
+
+/** lastSeenAt moves only when everything was read, so a lasting failure shows as stale, then down. */
+async function reportHealth(ok: boolean, now: Date) {
+  const staleAfterMs = 3 * await getSetting<number>('factory.sync.minutes') * 60_000 + GIT_LIMITS.fetchMs
+  // A new row starts at now even after a failed run: a null lastSeenAt is "down" at once.
+  await prisma.sourceHealth.upsert({
+    where: { source: 'factory' },
+    update: { staleAfterMs, ...(ok && { lastSeenAt: now }) },
+    create: { source: 'factory', staleAfterMs, lastSeenAt: now },
+  })
 }
 
 export async function runSpecSync(now = new Date(), open = openRepo): Promise<'off' | 'ok' | 'failed'> {
   const dispatcher = dispatcherConfig()
-  const git = dispatcher && await getGitProviderConfig()
+  let git
+  try {
+    git = dispatcher && await getGitProviderConfig()
+  } catch {
+    console.error('[spec-sync] git provider config could not be read (wrong encryption key?)')
+    await reportHealth(false, now)
+    return 'failed'
+  }
   if (!dispatcher || !git) {
     await prisma.sourceHealth.deleteMany({ where: { source: 'factory' } }) // not configured
     return 'off'
@@ -150,20 +208,22 @@ export async function runSpecSync(now = new Date(), open = openRepo): Promise<'o
   const rows = await prisma.factoryRepo.findMany({ select: { slug: true } })
   let failed = 0
   for (const slug of new Set([dispatcher.repo, ...rows.map(r => r.slug)])) {
+    let name = 'configured repo or FactoryRepo row' // a bad value may be a URL with credentials
     try {
+      assertSlug(slug)
+      name = slug
       failed += await syncRepo(await open(slug), slug, now, git.token)
     } catch (e) {
       failed++
-      console.error(`[spec-sync] ${slug}: ${describe(e, git.token)}`)
+      console.error(`[spec-sync] ${name}: ${describe(e, git.token)}`)
     }
   }
-  // lastSeenAt moves only when everything was read, so a lasting failure shows as stale.
-  const health = { staleAfterMs: 3 * await getSetting<number>('factory.sync.minutes') * 60_000 + GIT_LIMITS.fetchMs, ...(!failed && { lastSeenAt: now }) }
-  await prisma.sourceHealth.upsert({ where: { source: 'factory' }, update: health, create: { source: 'factory', ...health } })
+  await reportHealth(!failed, now)
   return failed ? 'failed' : 'ok'
 }
 
 let lastRun = 0
+let lastMinutes = 0
 let running = false
 
 /** Ticks every minute; runs every factory.sync.minutes, never two at once. */
@@ -171,8 +231,11 @@ export async function specSyncTick(now = Date.now(), run: () => Promise<unknown>
   if (running) return
   running = true
   try {
-    // Half a tick of slack: cron does not fire to the millisecond.
-    if (now - lastRun < await getSetting<number>('factory.sync.minutes') * 60_000 - 30_000) return
+    const minutes = await getSetting<number>('factory.sync.minutes')
+    // Half a tick of slack: cron does not fire to the millisecond. A changed interval runs at once,
+    // so the health threshold follows it.
+    if (minutes === lastMinutes && now - lastRun < minutes * 60_000 - 30_000) return
+    lastMinutes = minutes
     lastRun = now
     await run()
   } catch (e) {

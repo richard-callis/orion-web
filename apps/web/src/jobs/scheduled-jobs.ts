@@ -6,6 +6,7 @@
  * replica fired its own cron + startup catch-up. The worker is the single
  * scheduler now, and every run is additionally deduplicated per period via
  * BackgroundJob.dedupeKey, so overlapping workers during a deploy are safe too.
+ * spec-sync is the exception: it is idempotent and not deduplicated.
  */
 
 import cron from 'node-cron'
