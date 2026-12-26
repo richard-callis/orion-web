@@ -20,6 +20,7 @@ export const DCO_GLOBAL_SOURCES: Readonly<Record<string, number>> = {
   udm_ids: 10 * 60_000,
   udm_fw: 10 * 60_000,
   discord: 3 * 60_000, // gateway heartbeat ack or REST send (discord design §2.2); stale -> source_stale event (ntfy delivery comes with the D1 sink, never via Discord)
+  factory: 8 * 60_000, // spec-sync; the job overwrites it from factory.sync.minutes
 }
 
 /** Per-environment DCO sources → staleAfterMs. */
@@ -77,4 +78,5 @@ export const DCO_SOURCE_LABELS: Readonly<Record<string, string>> = {
   eso_sync: 'Secret sync (ESO)',
   dispatcher_reach: 'Agent dispatcher reachable',
   gitea_reach: 'Gitea reachable',
+  factory: 'Software factory (spec sync)', // a catalog source, named here too
 }
