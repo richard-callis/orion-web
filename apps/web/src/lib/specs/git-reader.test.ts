@@ -208,6 +208,17 @@ describe('gitReader', () => {
     expect((await r.readFile('main', 'a.md'))!.content.toString()).toBe('a\n')
   })
 
+  it('reports a damaged branch tip as a damaged cache, not a deleted branch', async () => {
+    const dir = newRepo('bad-tip')
+    write('a.md', 'a\n', dir)
+    const sha = commit('a', dir)
+    const r = await reader(dir, 'bad-tip-cache')
+    rmSync(join(root, 'bad-tip-cache', 'objects', sha.slice(0, 2), sha.slice(2)))
+    for (let i = 0; i < 2; i++) await expect(r.readFile('main', 'a.md')).rejects.toMatchObject({ code: 'git-failed' })
+    await r.fetch()
+    expect(await r.readFile('main', 'a.md')).not.toBeNull()
+  })
+
   it('prunes branches and dropped commits, and bounds the cache size', async () => {
     const dir = newRepo('pruned'), g = gitIn(dir)
     write('a.md', 'a\n', dir)

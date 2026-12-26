@@ -150,7 +150,12 @@ export function gitReader(dir: string, remote: GitRemote, overrides: Partial<typ
       return (await git(['rev-parse', '--verify', '--quiet', `${rev}^{commit}`])).toString().trim()
     } catch (err) {
       if ((err as GitReadError).exitCode !== 1) throw err
-      if (!(await lstat(join(dir, 'orion-fetched')).catch(() => null))) throw new GitReadError('repo not fetched yet', 'not-fetched')
+      // The branch is there but its commit is unreadable: a damaged cache, not a deleted branch.
+      if (rev !== ref && (await git(['for-each-ref', '--format=%(refname)', rev])).toString().split('\n').includes(rev)) {
+        await rm(join(dir, 'orion-fetched'), { force: true }).catch(() => {})
+        throw new GitReadError(`cache damaged: cannot read the tip of ${JSON.stringify(ref)}`)
+      }
+      if (!(await lstat(join(dir, 'orion-fetched')).catch(() => null))) throw new GitReadError('repo not fetched yet, or its cache is damaged: fetch first', 'not-fetched')
       throw new GitReadError(`branch or commit not found: ${JSON.stringify(ref)}`, 'ref-not-found')
     }
   }
