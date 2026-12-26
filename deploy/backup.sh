@@ -69,20 +69,25 @@ else
 fi
 
 # 3. MinIO (requires mc client)
+# The factory log bucket is left out of the timestamped copy (it would be copied
+# whole every night) and synced into one directory instead.
+source "$DEPLOY_DIR/factory-logs-lib.sh"
 echo "Backing up MinIO..."
 if command -v mc &>/dev/null; then
   mc alias set orion-bkp "http://localhost:${MINIO_PORT:-9000}" \
     "${MINIO_ROOT_USER:-}" "${MINIO_ROOT_PASSWORD:-}" --insecure 2>/dev/null && \
-  mc mirror --overwrite orion-bkp/ "$BACKUP_DIR/minio_${TIMESTAMP}/" 2>/dev/null && \
+  mc mirror --overwrite --exclude "$FACTORY_LOGS_BUCKET/*" orion-bkp/ "$BACKUP_DIR/minio_${TIMESTAMP}/" 2>/dev/null && \
   echo "  ✓ MinIO: $BACKUP_DIR/minio_${TIMESTAMP}/" || \
   echo "  NOTE: MinIO mirror failed — check mc configuration"
+  factory_logs_backup orion-bkp
 else
   echo "  NOTE: MinIO backup skipped — install mc: https://min.io/docs/minio/linux/reference/minio-mc.html"
 fi
 
-# 4. Prune backups older than 30 days
-find "$BACKUP_DIR" -name "postgres_*.sql.gz" -mtime +30 -delete 2>/dev/null || true
-find "$BACKUP_DIR" -name "vault_*.snap" -mtime +30 -delete 2>/dev/null || true
+# 4. Prune backups older than 30 days. Never anything in the factory log
+# directory; paths are relative so that BACKUP_DIR's spelling cannot matter.
+( cd "$BACKUP_DIR" && find . ! -path './factory-logs/*' -name "postgres_*.sql.gz" -mtime +30 -delete ) 2>/dev/null || true
+( cd "$BACKUP_DIR" && find . ! -path './factory-logs/*' -name "vault_*.snap" -mtime +30 -delete ) 2>/dev/null || true
 
 echo ""
 echo "Backup complete — files in: $BACKUP_DIR"

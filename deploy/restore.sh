@@ -62,6 +62,11 @@ else
   echo "  NOTE: No Vault backup found for this timestamp — skipping"
 fi
 
+# Restore factory logs: one directory for all timestamps. Before the MinIO step,
+# so that a failure there cannot skip them.
+source "$DEPLOY_DIR/factory-logs-lib.sh"
+factory_logs_restore
+
 # Restore MinIO
 echo "=== Restoring MinIO ==="
 if [ -d "$BACKUP_DIR/minio_${TIMESTAMP}" ]; then
