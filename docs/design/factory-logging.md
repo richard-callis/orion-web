@@ -2,7 +2,7 @@
 
 Status: proposal, revision 1 · 2026-12-26 · docs only. Builds on `spec-driven-factory.md`, `factory-build-deploy.md`, `dispatcher-in-orion.md` and the event ingester (PR #72: `DispatcherEvent`, `DispatcherCursor`, `DispatcherGap`; not on `main` when this was written). Goal (owner): a factory in Orion that can monitor the agent dispatcher and keep complete logs of all coding work.
 
-**Not verified:** the dispatcher is another repo and was not read. What it serves and keeps comes from the task brief; the response shapes, what it has already pruned, and whether it keeps build logs must be checked by whoever builds §2.
+**Not verified:** the dispatcher is another repo and was not read. What it serves and keeps comes from the task brief; the response shapes, what it has already pruned, whether gate reviews leave transcripts, and whether it keeps build logs must be checked by whoever builds §2.
 
 **Do first; data is being lost meanwhile:**
 1. Merge PR #72 and set `DISPATCHER_EVENTS_URL` and `_TOKEN`. The dispatcher deletes events after 30 days.
@@ -58,7 +58,7 @@ Only `orion-worker` talks to the dispatcher, so the web container still holds no
 | Objects: build logs | 1.5 GB |
 | Objects: interactive sessions (if captured, §10) | 7 GB |
 
-About 2.3 GB of database and 31 GB of objects. Transcripts five times larger would mean about 140 GB of objects, still one disk for years.
+About 2.3 GB of database and 31 GB of objects. If transcripts, dispatcher and interactive, were five times larger, objects would be about 150 GB a year.
 
 **Retention: keep forever** (every retention setting defaults to 0 = never delete). No existing purge job may touch these tables.
 
