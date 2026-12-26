@@ -13,6 +13,9 @@ import { join } from 'path'
 import { generateSshDeployKey } from '@/lib/git-provider/scoped-credentials'
 import { assertSlug, gitReader, GitReadError, LIMITS } from './git-reader'
 
+// Each test starts dozens of git processes: the 5 s default is too short on a busy machine.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 })
+
 let root: string, repo: string, renameSha: string
 /** Fixture git with a clean env: no GIT_DIR from a hook, no developer config such as commit signing. */
 const gitIn = (dir: string) => (...args: string[]) => execFileSync(
@@ -189,6 +192,20 @@ describe('gitReader', () => {
     expect(existsSync(join(root, 'flaky-cache'))).toBe(false)
     await expect(reader(dir, 'new-cache')).rejects.toThrow('git fetch failed')
     expect(existsSync(join(root, 'new-cache'))).toBe(false)
+  })
+
+  it('rebuilds the cache after a failed object read', async () => {
+    const dir = newRepo('damaged')
+    write('a.md', 'a\n', dir)
+    commit('a', dir)
+    const r = await reader(dir, 'damaged-cache')
+    const sha = gitIn(dir)('rev-parse', 'HEAD:a.md')
+    const object = join(root, 'damaged-cache', 'objects', sha.slice(0, 2), sha.slice(2))
+    chmodSync(object, 0o600)
+    writeFileSync(object, '')
+    await expect(r.readFile('main', 'a.md')).rejects.toThrow(GitReadError)
+    await r.fetch()
+    expect((await r.readFile('main', 'a.md'))!.content.toString()).toBe('a\n')
   })
 
   it('prunes branches and dropped commits, and bounds the cache size', async () => {

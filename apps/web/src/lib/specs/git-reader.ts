@@ -137,6 +137,12 @@ export function gitReader(dir: string, remote: GitRemote, overrides: Partial<typ
     })
   }
 
+  /** A git failure here may mean a damaged object that fetch won't notice: make the next one rebuild. */
+  const read = (args: string[]) => git(args).catch(async (err: GitReadError) => {
+    if (err.exitCode !== undefined) await rm(join(dir, 'orion-fetched'), { force: true }).catch(() => {})
+    throw err
+  })
+
   async function commitOf(ref: string): Promise<string> {
     assertRef(ref)
     const rev = SHA.test(ref) ? ref : `refs/heads/${ref}`
@@ -172,11 +178,12 @@ export function gitReader(dir: string, remote: GitRemote, overrides: Partial<typ
   async function recover(created: boolean): Promise<void> {
     const corrupt = () => git(['fsck', '--connectivity-only', '--no-dangling', '--no-progress'], { timeout: limits.fetchMs })
       .then(() => false, (e: GitReadError) => e.exitCode !== undefined)
-    if (created || await corrupt()) return rm(dir, { recursive: true, force: true })
+    if (created) return rm(dir, { recursive: true, force: true })
     for (const file of await readdir(dir, { recursive: true })) {
       // Stale locks would block the next fetch; partial packs would pile up.
       if (file.endsWith('.lock') || /^objects\/(.*\/)?tmp_[^/]*$/.test(file)) await rm(join(dir, file), { force: true })
     }
+    if (await corrupt()) await rm(dir, { recursive: true, force: true })
   }
 
   async function mirror(): Promise<void> {
@@ -184,6 +191,7 @@ export function gitReader(dir: string, remote: GitRemote, overrides: Partial<typ
     let keyDir: string | undefined
     let opened: { created: boolean } | undefined
     try {
+      if (!(await lstat(join(dir, 'orion-fetched')).catch(() => null))) await rm(dir, { recursive: true, force: true })
       opened = { created: await mkdir(dir, { recursive: true, mode: 0o700 }) !== undefined }
       await git(['init', '--bare', '--quiet', '--template='])
       let fetchEnv = env
@@ -206,6 +214,7 @@ export function gitReader(dir: string, remote: GitRemote, overrides: Partial<typ
       if (keyDir) await rm(keyDir, { recursive: true, force: true })
       await boundCache()
     } catch (err) {
+      if (keyDir) await rm(keyDir, { recursive: true, force: true }).catch(() => {})
       if (opened) await recover(opened.created).catch(() => {})
       throw err instanceof GitReadError ? err : new GitReadError(`git cache unavailable: ${(err as Error).message}`)
     } finally {
@@ -215,7 +224,7 @@ export function gitReader(dir: string, remote: GitRemote, overrides: Partial<typ
 
   async function listFiles(ref: string, path: string): Promise<FileEntry[]> {
     assertPath(path)
-    const out = await git(['ls-tree', '-r', '-z', '-l', '--full-tree', await commitOf(ref), '--', path])
+    const out = await read(['ls-tree', '-r', '-z', '-l', '--full-tree', await commitOf(ref), '--', path])
     return out.toString().split('\0').filter(Boolean).flatMap(line => {
       const tab = line.indexOf('\t')
       const [mode, type, sha, size] = line.slice(0, tab).split(/ +/)
@@ -249,7 +258,7 @@ export function gitReader(dir: string, remote: GitRemote, overrides: Partial<typ
       if (entry.size > limits.blobBytes) {
         throw new GitReadError(`file too large: ${shown(path)} is ${entry.size} bytes (max ${limits.blobBytes})`, 'too-large')
       }
-      return { sha: entry.sha, content: await git(['cat-file', 'blob', entry.sha]) }
+      return { sha: entry.sha, content: await read(['cat-file', 'blob', entry.sha]) }
     },
 
     /**
@@ -260,7 +269,7 @@ export function gitReader(dir: string, remote: GitRemote, overrides: Partial<typ
     async history(ref: string, path: string, opts: { follow?: boolean; limit?: number } = {}): Promise<Commit[]> {
       assertPath(path)
       const limit = Math.min(Math.max(Math.trunc(opts.limit ?? limits.commits), 0), limits.commits)
-      const out = await git(['log', `--max-count=${limit}`, '--raw', '--no-abbrev', '-z', '-M', '--diff-merges=first-parent',
+      const out = await read(['log', `--max-count=${limit}`, '--raw', '--no-abbrev', '-z', '-M', '--diff-merges=first-parent',
         '--format=%H%x00%cI', ...(opts.follow ? ['--follow', '--first-parent'] : []), await commitOf(ref), '--', path])
       // NUL-separated: "sha, date" per commit, then ":modes shas status, path[, new path]" per change.
       const tokens = out.toString().split('\0')
