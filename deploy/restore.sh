@@ -73,7 +73,7 @@ factory_logs_restore
 # Restore MinIO
 echo "=== Restoring MinIO ==="
 if [ -d "$BACKUP_DIR/minio_${TIMESTAMP}" ]; then
-  mc config host add restore-target "http://localhost:${MINIO_PORT:-9000}" "${MINIO_ROOT_USER:-}" "${MINIO_ROOT_PASSWORD:-}"
+  mc alias set restore-target "http://localhost:${MINIO_PORT:-9000}" "${MINIO_ROOT_USER:-}" "${MINIO_ROOT_PASSWORD:-}"
   mc mirror "$BACKUP_DIR/minio_${TIMESTAMP}/" restore-target/
   echo "MinIO restore complete"
 else

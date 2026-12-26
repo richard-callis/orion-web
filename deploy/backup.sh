@@ -76,6 +76,7 @@ echo "Backing up MinIO..."
 if command -v mc &>/dev/null; then
   mc alias set orion-bkp "http://localhost:${MINIO_PORT:-9000}" \
     "${MINIO_ROOT_USER:-}" "${MINIO_ROOT_PASSWORD:-}" --insecure 2>/dev/null && \
+  mkdir -p "$BACKUP_DIR/minio_${TIMESTAMP}" && \
   mc mirror --overwrite --exclude "$FACTORY_LOGS_BUCKET/*" orion-bkp/ "$BACKUP_DIR/minio_${TIMESTAMP}/" 2>/dev/null && \
   echo "  ✓ MinIO: $BACKUP_DIR/minio_${TIMESTAMP}/" || \
   echo "  NOTE: MinIO mirror failed — check mc configuration"

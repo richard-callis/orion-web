@@ -19,9 +19,11 @@ cmd, *args = sys.argv[1:]
 exclude = args.pop(args.index("--exclude") + 1) if "--exclude" in args else ""
 overwrite = "--overwrite" in args
 args = [a for a in args if not a.startswith("--")]
-path = lambda a: s3 / a.split("/", 1)[1] if a.startswith("orion-") else Path(a)
+path = lambda a: s3 / a.split("/", 1)[1] if a.startswith(("orion-", "restore-target/")) else Path(a)
 files = lambda root: [str(f.relative_to(root)) for f in root.rglob("*") if f.is_file()]
-if cmd == "ls":
+if cmd == "config":
+    sys.exit(1)  # the pinned mc has no such command
+elif cmd == "ls":
     sys.exit(not path(args[0]).exists())
 elif cmd == "stat":
     name = path(args[0]).name
@@ -44,7 +46,7 @@ elif cmd == "diff":
         print(f"< {args[0].rstrip('/')}/{rel}")
 elif cmd == "mirror":
     src, dst = map(path, args)
-    if dst.name == "factory-logs" and not dst.exists(): sys.exit(1)
+    if not args[1].startswith("orion-") and not dst.exists(): sys.exit(1)
     for rel in files(src):
         if fnmatch.fnmatch(rel, exclude) or rel == env("SKIP"):
             continue  # SKIP: left out although mc exits 0
@@ -232,6 +234,11 @@ class BackupLogs(unittest.TestCase):
         self.restore()
         self.assertEqual(self.files(self.bucket), ["c.gz", "deletions.jsonl"])
         self.assertEqual(len((self.bucket / "deletions.jsonl").read_text().splitlines()), 2)
+
+    def test_restore_uploads_the_minio_mirror(self):
+        self.put(self.backups, "minio_t/orion-audit-logs/x.json")
+        self.assertIn("MinIO restore complete", self.restore())
+        self.assertEqual(self.files(self.s3), ["orion-audit-logs/x.json"])
 
     def test_restore_into_a_lost_bucket_without_a_list(self):
         self.put(self.logs, "t/a.gz")
