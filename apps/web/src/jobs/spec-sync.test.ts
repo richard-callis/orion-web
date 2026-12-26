@@ -71,10 +71,10 @@ const run = () => runSpecSync(new Date(1000), open)
 const specs = () => h.db.spec.rows
 const stages = () => h.db.specStage.rows.map((s: any) => [s.stage, s.state])
 const sliceKeys = () => h.db.specSlice.rows.map((s: any) => s.key)
-/** Approves stages as SK-W7's API will: bound to the blobs now on main. */
+/** Approves stages, bound to the blobs now on main. */
 const approve = (...rows: any[]) => {
   const files = Object.entries(repos['acme/app']).map(([path, body]) => ({ path, sha: `blob:${String(body)}` }))
-  for (const row of rows) Object.assign(row, { state: 'approved', approvedShas: boundShas(files, '001-first', row.stage) })
+  for (const row of rows) Object.assign(row, { state: 'approved', approvedShas: boundShas(files, '001-first', row.stage), approvedAt: new Date(500) })
 }
 const logged = () => JSON.stringify([...vi.mocked(console.error).mock.calls, ...vi.mocked(console.warn).mock.calls])
 
@@ -186,6 +186,71 @@ describe('spec-sync', () => {
     await run()
     expect(stages()).toEqual([['spec', 'stale'], ['tasks', 'approved']])
     expect(specs()[0].status).toBe('draft')
+    await run()
+    expect(stages()).toEqual([['spec', 'stale'], ['tasks', 'approved']])
+    repos['acme/app']['specs/001-first/spec.md'] = '# Feature Specification: First thing\n'
+    await run()
+    expect(stages()).toEqual([['spec', 'stale'], ['tasks', 'approved']])
+  })
+
+  it('drops the UI approval when spec.md changes, not when plan.md does', async () => {
+    repos['acme/app']['specs/001-first/plan.md'] = '# Plan\n'
+    await run()
+    approve(...h.db.specStage.rows)
+    const [spec, plan] = h.db.specStage.rows
+    const ui = { uiApprovedByUserId: 'user-1', uiApprovedAt: new Date(500) }
+    Object.assign(spec, ui)
+    Object.assign(plan, ui)
+    repos['acme/app']['specs/001-first/plan.md'] = '# New plan\n'
+    await run()
+    expect(plan).toMatchObject({ state: 'stale', ...ui })
+    expect(spec).toMatchObject({ state: 'approved', ...ui })
+    repos['acme/app']['specs/001-first/spec.md'] = '# Changed\n'
+    await run()
+    expect(spec).toMatchObject({ state: 'stale', uiApprovedByUserId: null, uiApprovedAt: null })
+  })
+
+  it('leaves an approval given after the sync began to the next sync', async () => {
+    await run()
+    const [spec] = h.db.specStage.rows
+    await runSpecSync(new Date(1000), async slug => {
+      const at = reader(repos[slug])
+      const listFiles = async (ref: string, path: string) => {
+        const listed = await at.listFiles(ref, path)
+        repos[slug]['specs/001-first/spec.md'] = '# Newer\n' // main moves on, and the owner approves it
+        approve(spec)
+        spec.approvedAt = new Date()
+        return listed
+      }
+      return { ...at, listFiles }
+    })
+    expect(spec.state).toBe('approved')
+  })
+
+  it('leaves a stage re-approved between the read and the stale write alone', async () => {
+    await run()
+    approve(h.db.specStage.rows[0])
+    repos['acme/app']['specs/001-first/spec.md'] = '# Changed\n'
+    const read = h.db.specStage.findUnique
+    h.db.specStage.findUnique = async (args: any) => {
+      const row = await read(args)
+      const before = row && { ...row }
+      if (row?.stage === 'spec') { approve(row); row.approvedAt = new Date(600) }
+      return before
+    }
+    await run()
+    expect(stages()).toEqual([['spec', 'approved'], ['tasks', 'ready']])
+  })
+
+  it('still finds a stale approval when only another spec has a sent slice', async () => {
+    repos['acme/app']['specs/002-next/tasks.md'] = TASKS
+    await run()
+    approve(h.db.specStage.rows[0])
+    const first = specs()[0].id
+    h.db.specSlice.rows.find((s: any) => s.specId !== first).dispatcherRef = 'sk-other'
+    repos['acme/app']['specs/001-first/spec.md'] = '# Changed\n'
+    await run()
+    expect(h.db.specStage.rows[0]).toMatchObject({ specId: first, stage: 'spec', state: 'stale' })
   })
 
   it('leaves tasks approved when a sent slice ticks tasks.md', async () => {

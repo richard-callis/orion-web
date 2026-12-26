@@ -79,7 +79,7 @@ async function syncRepoRow(reader: Reader, slug: string, now: Date) {
 }
 
 /** Upserts one feature dir's Spec, stages and slices. Status is set afterwards, over all of the repo's specs. */
-async function syncFeature(reader: Reader, repo: string, dir: string, files: Awaited<ReturnType<Reader['listFiles']>>) {
+async function syncFeature(reader: Reader, repo: string, dir: string, files: Awaited<ReturnType<Reader['listFiles']>>, listedAt: Date) {
   const read = (name: string) => readText(reader, `specs/${dir}/${name}`)
   const [spec, plan, tasks] = [await read('spec.md'), await read('plan.md'), await read('tasks.md')]
   const clarifications = typeof spec?.text === 'string' ? parseClarifications(spec.text) : { ok: false as const, errors: [] }
@@ -101,9 +101,10 @@ async function syncFeature(reader: Reader, repo: string, dir: string, files: Awa
   const stages = [['spec', spec, clarifications.ok], ['plan', plan, typeof plan?.text === 'string'], ['tasks', tasks, parsed?.ok]] as const
   for (const [stage, file, ok] of stages) {
     const old = await prisma.specStage.findUnique({ where: { specId_stage: { specId, stage } } })
-    if (!sent && old?.state === 'approved' && isStale(old.approvedShas, boundShas(files, dir, stage))) {
+    // An approval given since this sync began may be bound to newer blobs than the listing; the next sync judges it.
+    if (!sent && old?.state === 'approved' && !(old.approvedAt && old.approvedAt >= listedAt) && isStale(old.approvedShas, boundShas(files, dir, stage))) {
       // Conditional on the approval just read, so one given meanwhile survives.
-      await prisma.specStage.updateMany({ where: { id: old.id, state: 'approved', approvedAt: old.approvedAt }, data: { state: 'stale' } })
+      await prisma.specStage.updateMany({ where: { id: old.id, state: 'approved', approvedAt: old.approvedAt }, data: { state: 'stale', ...(stage === 'spec' && { uiApprovedByUserId: null, uiApprovedAt: null }) } })
       continue
     }
     // Otherwise only sync's own two states are rewritten or deleted: requests and approvals belong to others.
@@ -177,7 +178,7 @@ async function syncUnlanded() {
 }
 
 /** Returns how many feature dirs failed; a failure of the repo itself is thrown. */
-async function syncRepo(reader: Reader, slug: string, now: Date, token: string): Promise<number> {
+async function syncRepo(reader: Reader, slug: string, now: Date, token: string, listedAt: Date): Promise<number> {
   await syncRepoRow(reader, slug, now)
   const dirs = new Map<string, number>()
   const files = await reader.listFiles('main', 'specs')
@@ -187,7 +188,7 @@ async function syncRepo(reader: Reader, slug: string, now: Date, token: string):
   }
   const read = new Map<string, Awaited<ReturnType<typeof syncFeature>>>()
   for (const dir of [...dirs.keys()].sort()) {
-    try { read.set(dir, await syncFeature(reader, slug, dir, files)) } catch (e) { console.error(`[spec-sync] ${slug} specs/${dir}: ${describe(e, token)}`) }
+    try { read.set(dir, await syncFeature(reader, slug, dir, files, listedAt)) } catch (e) { console.error(`[spec-sync] ${slug} specs/${dir}: ${describe(e, token)}`) }
   }
 
   const rows = await prisma.spec.findMany({
@@ -248,7 +249,8 @@ export async function runSpecSync(now = new Date(), open = openRepo): Promise<'o
     try {
       assertSlug(slug)
       name = slug
-      failed += await syncRepo(await open(slug), slug, now, git.token)
+      const listedAt = new Date() // before the fetch, and not `now`: approval times are real ones
+      failed += await syncRepo(await open(slug), slug, now, git.token, listedAt)
     } catch (e) {
       failed++
       console.error(`[spec-sync] ${name}: ${describe(e, git.token)}`)
