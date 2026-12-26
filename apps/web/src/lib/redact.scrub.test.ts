@@ -119,6 +119,7 @@ describe('scrubSecrets', () => {
     'a', 'token', 'token.', 'token= ', 'token="', 'token=\\"', "secret='\\", 'authorization: ', 'bearer ', '://', '://a:', '-eyJ', 'sk-', '-sk-a', 'ghp_', 'hvs.',
     '-----BEGIN PRIVATE KEY-----', '-----BEGIN ', '/api/webhooks/1', 'authorization: a ', '\\n', '\x1b[1m',
     '-----BEGIN PRIVATE KEY-----Comment',
+    '-----BEGIN PRIVATE KEY-----\r\nComment ', '-----BEGIN PRIVATE KEY-----\\r\\nComment ',
   ])('stays fast on 256k of repeated %j', unit => {
     const started = performance.now()
     for (const input of [unit.repeat(Math.ceil(256_000 / unit.length)), unit + ' '.repeat(256_000), unit + 'a'.repeat(256_000)]) scrub(input)
