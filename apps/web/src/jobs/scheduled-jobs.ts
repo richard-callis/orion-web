@@ -16,6 +16,7 @@ import { ensureSecurityRetentionJobScheduled } from './security-retention-daily'
 import { ensureSecurityStaleCheckJobScheduled } from './security-stale-check'
 import { ensureAuditExportJobScheduled } from './audit-export-daily'
 import { ensureGraphLayoutScheduled } from './graph-layout'
+import { ensureSpecSyncScheduled } from './spec-sync'
 
 const tasks: ScheduledTask[] = []
 
@@ -54,6 +55,7 @@ export function registerScheduledJobs(): void {
   register('audit-export-daily', ensureAuditExportJobScheduled)
   register('audit-retention-daily', ensureAuditRetentionJobScheduled)
   register('graph-layout', ensureGraphLayoutScheduled)
+  register('spec-sync', ensureSpecSyncScheduled)
 }
 
 export function stopScheduledJobs(): void {
