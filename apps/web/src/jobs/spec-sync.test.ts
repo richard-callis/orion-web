@@ -87,6 +87,7 @@ const transaction = async (fn: (tx: any) => Promise<unknown>) => {
     return { ...t, create: tracked(t.create), update: tracked(t.update), updateMany: tracked(t.updateMany) }
   }
   const tx = { ...h.db, agentTokenUsage: inTx(h.db.agentTokenUsage), specStage: inTx(h.db.specStage), specSlice: inTx(h.db.specSlice),
+    agent: { findUnique: async (a: any) => { h.sql.push('tx.agent'); return h.db.agent.findUnique(a) } },
     $executeRaw: async (sql: TemplateStringsArray) => { h.sql.push(sql.join('?')); const held = lock; lock = new Promise(done => { free = done }); await held } }
   try { return await fn(tx) } catch (e) { undo.reverse().forEach(u => u()); throw e } finally { free() }
 }
@@ -415,6 +416,16 @@ describe('spec-sync dispatcher copy', () => {
     expect(h.writes).toEqual(['sourceHealth'])
   })
 
+  it('re-syncs a sent stage without writing', async () => {
+    await run()
+    Object.assign(h.db.specStage.rows[0], { state: 'requested', dispatcherRef: 'sk-spec' })
+    listing(request('sk-spec'))
+    await run()
+    h.writes.length = 0
+    await run()
+    expect(h.writes).toEqual(['sourceHealth'])
+  })
+
   it('counts growth once, also across overlapping syncs and an older read', async () => {
     await sent()
     listing(request('sk-1'))
@@ -435,6 +446,7 @@ describe('spec-sync dispatcher copy', () => {
     await run()
     await run()
     expect(used()).toEqual([['alpha-id', 115, 50, 'dispatcher']])
+    expect(h.sql).toContain('tx.agent')
   })
 
   it('keeps the baseline until Alpha exists', async () => {
@@ -602,6 +614,15 @@ describe('spec-sync dispatcher copy', () => {
     listing(request('sk-spec', { gate: { state: 'merged', round: 1 } }))
     await run()
     expect([spec.state, tasks.state]).toEqual(['ready', 'running'])
+  })
+
+  it('does not give a new task the old one\'s gate state', async () => {
+    await run()
+    const [spec] = h.db.specStage.rows
+    Object.assign(spec, { state: 'requested', dispatcherRef: 'sk-spec', taskId: 't-old', gateState: 'merged' })
+    listing(request('sk-spec', { state: '' }))
+    await run()
+    expect(spec).toMatchObject({ state: 'requested', taskId: 't-sk-spec', gateState: null })
   })
 
   it('blocks a spec without a feature dir while its stage request is stuck', async () => {

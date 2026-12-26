@@ -99,6 +99,7 @@ async function syncFeature(reader: Reader, repo: string, dir: string) {
     const old = await prisma.specStage.findUnique({ where: { specId_stage: { specId, stage } } })
     // Only sync's own two states are rewritten or deleted: requests and approvals belong to others.
     // The exception: a requested or running stage whose request merged takes the state of its file.
+    // Whoever sends a stage again must clear gateState (§3.1).
     if (!file) {
       if (old) await prisma.specStage.deleteMany({ where: { specId, stage, ...SYNCED } })
       continue

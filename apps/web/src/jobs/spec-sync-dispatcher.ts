@@ -85,9 +85,9 @@ async function copy(tx: Prisma.TransactionClient, requests: Request[]) {
     if (!mine.length) continue
     const newest = mine.reduce((a, b) => (b.created >= a.created ? b : a))
     const usage = [...current].filter(([, c]) => recorded && c.id === row.id).map(([task, c]) => [task, c.usage])
-    const same = row.taskId === newest.task // a new task does not inherit the old one's PR or branch
+    const same = row.taskId === newest.task // a new task does not inherit the old one's PR, branch or gate state
     const data = {
-      taskId: newest.task, prUrl: newest.prUrl || (same ? row.prUrl : null), gateState: newest.state || row.gateState, gateRound: newest.round,
+      taskId: newest.task, prUrl: newest.prUrl || (same ? row.prUrl : null), gateState: newest.state || (same ? row.gateState : null), gateRound: newest.round,
       ...(slice && { branch: newest.branch || (same ? slice.branch : null) }),
       ...(usage.length && { usage: { ...object(row.usage), ...Object.fromEntries(usage) } as Prisma.InputJsonObject }),
     }
