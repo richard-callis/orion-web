@@ -5,7 +5,8 @@
  *   GET {DISPATCHER_EVENTS_URL}/api/v1/events?cursor=<stream:seq>&wait=<0..25>   Authorization: Bearer <observer token>
  *     { cursor, events: [{seq, at, task_id, repo, branch, profile, kind, text, agent_text?}], reset?, missed_events?, busy? }
  *
- * Off unless DISPATCHER_EVENTS_URL and DISPATCHER_EVENTS_TOKEN are set (worker only).
+ * Ingest is off unless DISPATCHER_EVENTS_URL and DISPATCHER_EVENTS_TOKEN are set; the one-time rewrite
+ * of stored events always runs (worker only).
  * `agent_text` is written by agents: untrusted data, stored and never acted on.
  * Text is scrubbed of secrets before it is stored; rows stored before that are rewritten once.
  * The cursor and stream name are protocol values and are kept as sent.
@@ -137,6 +138,7 @@ async function scrubStoredEvents(): Promise<void> {
       ...updates,
       prisma.dispatcherCursor.upsert({ where: { id: SCRUB_ID }, create: { id: SCRUB_ID, cursor: position }, update: { cursor: position } }),
     ])
+    if (!rows.length) console.log('[dispatcher-events] rewrite of stored events finished')
     if (found) console.warn(`[dispatcher-events] scrubbed ${found} secret(s) from stored events up to id ${position}`)
   }
 }

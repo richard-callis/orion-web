@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
-const h = vi.hoisted(() => ({ cursor: null as string | null, events: new Map<string, any>(), gaps: [] as any[], stopping: false, failInsert: false, scrubAt: null as string | null, failScrub: false }))
+const h = vi.hoisted(() => ({ cursor: null as string | null, events: new Map<string, any>(), gaps: [] as any[], stopping: false, failInsert: false, scrubAt: null as string | null, failScrub: false, reads: 0, stopOnUpdate: false }))
 vi.mock('@/worker/state', () => ({ isStopping: () => h.stopping }))
 // Writes are lazy, like Prisma's: nothing happens until $transaction runs them, and a throw rolls all of them back.
 vi.mock('@/lib/db', () => ({ prisma: {
@@ -12,10 +12,17 @@ vi.mock('@/lib/db', () => ({ prisma: {
     upsert: ({ where, update }: any) => () => { if (where.id === 'events') h.cursor = update.cursor; else h.scrubAt = update.cursor },
   },
   dispatcherEvent: {
-    findMany: async ({ where, take }: any) => [...h.events.values()].filter(r => r.id > where.id.gt).sort((a, b) => a.id.localeCompare(b.id)).slice(0, take),
+    // Sorted only when asked, like Postgres, which promises no order otherwise.
+    findMany: async ({ where, orderBy, take }: any) => {
+      h.reads++
+      const rows = [...h.events.values()].filter(r => r.id > where.id.gt)
+      if (orderBy) rows.sort((a, b) => a.id.localeCompare(b.id))
+      return rows.slice(0, take)
+    },
     update: ({ where, data }: any) => () => {
       if (h.failScrub) throw new Error(`update failed: password=hunter2x`)
       for (const [k, r] of h.events) if (r.id === where.id) h.events.set(k, { ...r, ...data })
+      if (h.stopOnUpdate) h.stopping = true
     },
     createMany: ({ data, skipDuplicates }: any) => () => {
     if (h.failInsert) { h.failInsert = false; throw new Error('insert failed') }
@@ -44,13 +51,14 @@ const asked = () => fetchMock.mock.calls.map(c => new URL(c[0]).searchParams.get
 const errors = () => vi.mocked(console.error).mock.calls.join('\n')
 
 beforeEach(async () => {
-  h.cursor = null; h.events.clear(); h.gaps = []; h.stopping = false; h.failInsert = false; h.scrubAt = 'done'; h.failScrub = false
+  h.cursor = null; h.events.clear(); h.gaps = []; h.stopping = false; h.failInsert = false; h.scrubAt = 'done'; h.failScrub = false; h.reads = 0; h.stopOnUpdate = false
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.stubGlobal('fetch', fetchMock.mockReset())
   vi.stubEnv('DISPATCHER_EVENTS_URL', 'https://dispatcher.example.com/')
   vi.stubEnv('DISPATCHER_EVENTS_TOKEN', TOKEN)
   vi.spyOn(console, 'error').mockImplementation(() => {})
   vi.spyOn(console, 'warn').mockImplementation(() => {})
+  vi.spyOn(console, 'log').mockImplementation(() => {})
   vi.resetModules() // fresh backoff state
   run = (await import('./dispatcher-events')).runDispatcherEvents
 })
@@ -245,7 +253,7 @@ describe('secrets in events', () => {
   const token = `ghp_${'a1B2'.repeat(9)}`
   const warnings = () => vi.mocked(console.warn).mock.calls.join('\n')
   const stored = (n: number) => Array.from({ length: n }, (_, i) => {
-    const id = `c${String(i).padStart(4, '0')}`
+    const id = `c${String(n - 1 - i).padStart(4, '0')}`
     h.events.set(id, { id, taskId: 't1', repo: 'o/r', branch: 'b', profile: 'p', kind: 'log', text: `push ${token}`, agentText: i % 2 ? null : 'all good' })
   })
 
@@ -271,12 +279,39 @@ describe('secrets in events', () => {
     stored(120)
     await run()
     expect([...h.events.values()].every(r => r.text === 'push [REDACTED]')).toBe(true)
-    expect(h.events.get('c0000').agentText).toBe('all good')
-    expect(h.events.get('c0001').agentText).toBeNull()
+    expect(h.events.get('c0001').agentText).toBe('all good')
+    expect(h.events.get('c0000').agentText).toBeNull()
     expect(h.scrubAt).toBe('done')
+    expect(console.log).toHaveBeenCalledExactlyOnceWith('[dispatcher-events] rewrite of stored events finished')
+    const reads = h.reads
+    await run()
+    expect(h.reads).toBe(reads)
     expect(warnings().match(/scrubbed 50 secret/g)).toHaveLength(2)
     expect(warnings()).not.toContain(token)
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('rewrites every stored text field', async () => {
+    const fields = ['taskId', 'repo', 'branch', 'profile', 'kind', 'text', 'agentText']
+    h.scrubAt = null
+    h.events.set('c0000', { id: 'c0000', ...Object.fromEntries(fields.map(f => [f, `${f} ${token}`])) })
+    await run()
+    for (const f of fields) expect(h.events.get('c0000')[f]).toBe(`${f} [REDACTED]`)
+  })
+
+  it('keeps its position when the worker stops, and finishes in a later run', async () => {
+    h.scrubAt = null
+    h.stopOnUpdate = true
+    stored(120)
+    await run()
+    expect(h.scrubAt).toBe('c0049')
+    expect(h.events.get('c0050').text).toBe(`push ${token}`)
+    h.stopping = false
+    h.stopOnUpdate = false
+    replies(reply({ cursor: 's1:0', events: [] }))
+    await run()
+    expect([...h.events.values()].every(r => r.text === 'push [REDACTED]')).toBe(true)
+    expect(h.scrubAt).toBe('done')
   })
 
   it('resumes after a failed batch without logging a secret or blocking ingest', async () => {
@@ -291,10 +326,15 @@ describe('secrets in events', () => {
     expect(errors()).toContain('rewrite of stored events failed')
     expect(errors()).not.toContain('hunter2x')
     h.failScrub = false
-    vi.advanceTimersByTime(5 * 60_000)
+    vi.advanceTimersByTime(5 * 60_000 - 1)
     replies(reply({ cursor: 's1:0', events: [] }))
     await run()
-    expect([...h.events.values()].map(r => r.text)).toEqual([`push ${token}`, 'push [REDACTED]', 'push [REDACTED]'])
+    expect(h.reads).toBe(1)
+    expect(h.scrubAt).toBe('c0000')
+    vi.advanceTimersByTime(1)
+    replies(reply({ cursor: 's1:0', events: [] }))
+    await run()
+    expect(['c0000', 'c0001', 'c0002'].map(id => h.events.get(id).text)).toEqual([`push ${token}`, 'push [REDACTED]', 'push [REDACTED]'])
     expect(h.scrubAt).toBe('done')
   })
 })

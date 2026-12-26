@@ -258,20 +258,22 @@ export function safeStringify(obj: unknown): string {
  */
 const MARKER = '[REDACTED]'
 
-// Secrets recognisable by their own shape. An unterminated key block is removed to the end.
+// Secrets recognisable by their own shape. An unterminated key block is removed as far as it looks like key material;
+// a terminated one may hold single dashes (diff or timestamp prefixes) but no `-----`.
+// A secret may follow an escaped \n, \r, \t or an ANSI colour code, which end in a letter: hence the extra lookbehinds.
 const TOKEN_FORMATS = new RegExp([
-  /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|$)/,
-  /(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{20}[A-Za-z0-9]*|github_pat_\w{20}\w*|glpat-[\w-]{20}[\w-]*|xox[abeoprs]-[A-Za-z0-9-]{10}[A-Za-z0-9-]*)/,
-  /(?<![A-Za-z0-9])(?:hv[sbr]\.[\w-]{20}[\w-]*|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[\w-]{35}|npm_[A-Za-z0-9]{36}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16}[A-Za-z0-9]*)/,
-  /(?<![A-Za-z0-9])(?:orion_ak_[A-Za-z0-9]{20}[A-Za-z0-9]*|mcg_[a-f0-9]{32}[a-f0-9]*)/,
-  /(?<![A-Za-z0-9+/])eyJ[\w-]{14}[\w-]*(?:\.[\w-]+){0,4}/, // JWT / JWE
+  /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----(?:[^-]*(?:-{1,4}[^-]+){0,1000}-?-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|(?:(?:\s|\\[nrt]){0,8}(?:Proc-Type|DEK-Info|Version|Comment)[^\n\\]{0,200}){0,4}(?:(?:\s|\\[nrt]){0,40}-?[A-Za-z0-9+/=]{16}[A-Za-z0-9+/=\s\\]*){1,200})/,
+  /(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=(?:\x1b|\\u001[bB])\[[\d;]{0,12}m))(?:gh[pousr]_[A-Za-z0-9]{20}[A-Za-z0-9]*|github_pat_\w{20}\w*|glpat-[\w-]{20}[\w-]*|xox[abeoprs]-[A-Za-z0-9-]{10}[A-Za-z0-9-]*)/,
+  /(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=(?:\x1b|\\u001[bB])\[[\d;]{0,12}m))(?:hv[sbr]\.[\w-]{20}[\w-]*|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[\w-]{35}|npm_[A-Za-z0-9]{36}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16}[A-Za-z0-9]*)/,
+  /(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=(?:\x1b|\\u001[bB])\[[\d;]{0,12}m))(?:orion_ak_[A-Za-z0-9]{20}[A-Za-z0-9]*|mcga?_[a-f0-9]{32}[a-f0-9]*)/,
+  /(?:(?<![A-Za-z0-9+/])|(?<=\\[nrt])|(?<=(?:\x1b|\\u001[bB])\[[\d;]{0,12}m))eyJ[\w-]{14}[\w-]*(?:\.[\w-]+){0,4}/, // JWT / JWE
   /(?<=\/api\/webhooks\/\d{5,25}\/)[\w-]{20}[\w-]*/, // Discord webhook token
 ].map(r => r.source).join('|'), 'g')
 
-const SK_KEY = /(?<![A-Za-z0-9])sk-[\w-]{20}[\w-]*/g
+const SK_KEY = /(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=(?:\x1b|\\u001[bB])\[[\d;]{0,12}m))sk-[\w-]{20}[\w-]*/g
 const URL_USERINFO = /(?<=:\/\/)[^\s/"'<>]+@/g
-const AUTH_HEADER = /(?<![A-Za-z])(authorization(?:\\?["'])?[ \t]{0,8}[:=][ \t]{0,8}(?:\\?["'])?(?:(?:bearer|basic|token|digest|apikey)[ \t]+)?)([^\s"',;\\]+)/gi
-const BARE_AUTH = /(?<!\w)((?:bearer|basic)[ \t]+)([\w.~+/=-]{16}[\w.~+/=-]*)/gi
+const AUTH_HEADER = /(?:(?<![A-Za-z])|(?<=\\[nrt])|(?<=(?:\x1b|\\u001[bB])\[[\d;]{0,12}m))(authorization(?:\\?["'`])?[ \t]{0,8}[:=][ \t]{0,8}(?:\\?["'`])?(?:[A-Za-z][\w-]{0,40}[ \t]+`?(?=[^\s"'`,;\\]))?)([^\s"'`,;\\]+)/gi
+const BARE_AUTH = /(?:(?<!\w)|(?<=\\[nrt])|(?<=(?:\x1b|\\u001[bB])\[[\d;]{0,12}m))((?:bearer|basic)[ \t]+)([\w.~+/=-]{16}[\w.~+/=-]*)/gi
 // name = value, where the name looks secret. The lookbehind lets a match start only at the head of a name.
 const ASSIGNMENT = new RegExp(
   /(?<![\w.-])(?=[\w.-]{0,100}?(?:passw(?:or)?d|pwd|secret|token|credential|(?:api|access|private|encryption|signing|master)[_.-]?key|client[_-]key))/.source +
@@ -281,19 +283,25 @@ const ASSIGNMENT = new RegExp(
   'gi',
 )
 // Values that are not secrets: our marker, literals and type names, $VARIABLE references.
-const HARMLESS = /^(?:\[REDACTED\][\])}>.:]*|(?:true|false|null|none|undefined|string|number|boolean)\W*|\$\{?[A-Z_]+\}?)$/i
+const HARMLESS = /^(?:\[REDACTED\]\W*|(?:true|false|null|none|undefined|string|number|boolean)\W*)$/i
+const VARIABLE = /^\$(?:[A-Z_][A-Z0-9_]*|\{[A-Z_][A-Z0-9_]*\})$/ // case matters: `$abc` can be a password
+const placeholder = (value: string) => HARMLESS.test(value) || VARIABLE.test(value)
 
 function harmless(name: string, value: string): boolean {
-  if (!value || HARMLESS.test(value)) return true
+  if (!value || placeholder(value)) return true
   // Counts and limits (input_tokens: 512), file:line references and $PWD are not secrets.
-  if (/^\d[\d:]*\W*$/.test(value) && /tokens|count|limit|max|ttl|expir|length|size|\.(?:[cm]?[jt]sx?|py|go|rs|md|json|ya?ml|sh|sql)$/i.test(name)) return true
+  // The two parts of each pattern cannot overlap, so a hostile value stays linear.
+  if (/tokens|count|limit|max|ttl|expir|length|size/i.test(name) && /^~?\d[\d:._]*(?:(?:[kKmM%]|[^\w.:])\W*)?$/.test(value)) return true
+  if (/\.(?:[cm]?[jt]sx?|py|go|rs|md|json|ya?ml|sh|sql|prisma|css|toml|txt)$/i.test(name) && /^\d+(?::|\W*$)/.test(value)) return true
   return /pwd$/i.test(name) && value.startsWith('/')
 }
 
 /** Orion's own secret values, for scrubSecrets. Short ones are left out: they would eat ordinary text. */
 export function ownSecrets(env: Record<string, string | undefined> = process.env): string[] {
   const values = Object.entries(env).flatMap(([name, value = '']) => {
-    if (/(?:SECRET|TOKEN|PASSWORD|_KEY)$/.test(name)) return [value.trim()]
+    // A path to a key file is not the key.
+    if (/(?:SECRET|TOKEN|PASSWORD|_KEY)(?:_PREVIOUS)?$/.test(name)) return /^\/[\w.\/-]+\.(?:key|pem|crt)$/.test(value.trim()) ? [] : [value.trim()]
+    if (/WEBHOOK_URL$/.test(name)) return [value.trim()] // the path is the secret
     const password = /_URL$/.test(name) ? /:\/\/[^\s/:@]*:([^\s/]+)@/.exec(value)?.[1] : undefined
     return password ? [password] : []
   })
@@ -313,11 +321,11 @@ export function scrubSecrets(input: string, secrets: string[] = ownSecrets()): {
   }
   text = text
     .replace(TOKEN_FORMATS, () => hit())
-    // Lower-case words and hyphens only is a branch or slice name, not a key.
-    .replace(SK_KEY, m => (/[A-Z]/.test(m.slice(3)) || !m.slice(3).includes('-') || /^sk-(?:ant|proj|svcacct)-/.test(m) ? hit() : m))
+    // Lower-case words and hyphens only is a branch or slice name, not a key, unless one run is 20 long.
+    .replace(SK_KEY, m => (/[A-Z]|[a-z0-9]{20}/.test(m.slice(3)) || !m.slice(3).includes('-') || /^sk-(?:ant|proj|svcacct)-/.test(m) ? hit() : m))
     // user:password, or a long token on its own; `git@host` stays.
     .replace(URL_USERINFO, m => (m !== `${MARKER}@` && (m.includes(':') || m.length > 20) ? hit(`${MARKER}@`) : m))
-    .replace(AUTH_HEADER, (m, head: string, value: string) => (value === MARKER ? m : hit(head + MARKER)))
+    .replace(AUTH_HEADER, (m, head: string, value: string) => (placeholder(value) ? m : hit(head + MARKER)))
     // "Basic understanding" is prose: a credential has a digit, a symbol or mixed case inside it.
     .replace(BARE_AUTH, (m, head: string, value: string) => (/[0-9+/=_~]|[a-z][A-Z]/.test(value) ? hit(head + MARKER) : m))
     .replace(ASSIGNMENT, (m, name: string, sep: string, q1?: string, v1?: string, q2?: string, v2?: string, q3?: string, v3?: string, bare?: string) => {
