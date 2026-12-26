@@ -1,0 +1,352 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+
+const h = vi.hoisted(() => ({ db: {} as Record<string, any>, writes: [] as string[], minutes: 2 }))
+vi.mock('@/lib/db', () => ({ prisma: h.db }))
+vi.mock('@/lib/git-provider', () => ({ getGitProviderConfig: vi.fn(async () => ({ token: 'org-token' })) }))
+vi.mock('@/lib/specs/deploy-key', () => ({ SpecKeyError: class extends Error {}, fetchSpecRepo: vi.fn() }))
+vi.mock('@/lib/settings-registry', () => ({ getSetting: vi.fn(async (k: string) => (k === 'factory.sync.minutes' ? h.minutes : false)) })) // factory.enabled off
+
+import { runSpecSync, specSyncTick } from './spec-sync'
+import { getGitProviderConfig } from '@/lib/git-provider'
+import { SpecKeyError } from '@/lib/specs/deploy-key'
+import { GitReadError } from '@/lib/specs/git-reader'
+
+const relations: Record<string, string> = { stages: 'specStage', slices: 'specSlice' }
+const matches = (row: any, where: any): boolean => Object.entries<any>(where).every(([k, v]) => {
+  if (k.includes('_')) return matches(row, v) // a compound unique key
+  if (v?.every) return h.db[relations[k]].rows.filter((c: any) => c.specId === row.id).every((c: any) => matches(c, v.every))
+  if (v?.in) return v.in.includes(row[k])
+  if (v?.notIn) return !v.notIn.includes(row[k]) && !(v.not === null && row[k] == null)
+  return row[k] === v
+})
+
+const uniques: Record<string, string[]> = { spec: ['id'], specStage: ['specId', 'stage'], specSlice: ['specId', 'key'], factoryRepo: ['slug'] }
+
+function table(name: string, defaults: object = {}) {
+  const rows: any[] = []
+  const find = async ({ where = {} }: any = {}) => rows.find(r => matches(r, where)) ?? null
+  const create = async ({ data }: any) => { h.writes.push(name); const row = { id: `${name}${rows.length}`, ...defaults, ...data }; rows.push(row); return { ...row } }
+  const update = async ({ where, data }: any) => { h.writes.push(name); return Object.assign(await find({ where }), data) }
+  return {
+    rows, create, update, findUnique: find, findFirst: find,
+    findUniqueOrThrow: async (args: any) => { const row = await find(args); if (!row) throw new Error('not found'); return row },
+    createMany: async ({ data, skipDuplicates }: any) => {
+      for (const d of data) if (!(skipDuplicates && rows.some(r => uniques[name].every(k => r[k] === d[k])))) await create({ data: d })
+    },
+    updateMany: async ({ where, data }: any) => { for (const r of rows.filter(r => matches(r, where))) await update({ where: { id: r.id }, data }) },
+    findMany: async ({ where = {}, include }: any = {}) => rows.filter(r => matches(r, where)).map(r => include
+      ? { ...r, stages: h.db.specStage.rows.filter((s: any) => s.specId === r.id), slices: h.db.specSlice.rows.filter((s: any) => s.specId === r.id) }
+      : { ...r }),
+    upsert: async ({ where, update: data, create: fresh }: any) => (await find({ where })) ? update({ where, data }) : create({ data: fresh }),
+    deleteMany: async ({ where }: any) => {
+      let count = 0
+      for (let i = rows.length; i--;) if (matches(rows[i], where)) { rows.splice(i, 1); count++; h.writes.push(name) }
+      return { count }
+    },
+  }
+}
+
+const TASKS = '## Slice S1: One  depends: none  est: +10 lines\nFiles: a.ts\n- [x] T001 do it\n## Slice S2: Two  depends: S1  est: +10 lines\nFiles: b.ts\n- [ ] T002 do it\n'
+type Files = Record<string, string | Error> // an Error is what reading that file throws
+const reader = (files: Files) => ({
+  listFiles: async (_ref: string, path: string) => Object.keys(files).filter(p => p.startsWith(`${path}/`)).map(p => ({ path: p, mode: '100644', sha: 'b', size: 1 })),
+  readFile: async (_ref: string, path: string) => {
+    const file = files[path]
+    if (file instanceof Error) throw file
+    return file === undefined ? null : { sha: `blob:${file.length}`, content: Buffer.from(file) }
+  },
+  history: async () => [{ sha: 'c1', date: '', changes: [] }],
+})
+
+let repos: Record<string, Files>
+const open = async (slug: string) => {
+  if (slug === 'acme/broken') throw new Error('row with a private-key') // not one of ours: may quote a row
+  if (!repos[slug]) throw new (SpecKeyError as any)(`no access to ${slug} with org-token`)
+  return reader(repos[slug])
+}
+const run = () => runSpecSync(new Date(1000), open)
+const specs = () => h.db.spec.rows
+const stages = () => h.db.specStage.rows.map((s: any) => [s.stage, s.state])
+const sliceKeys = () => h.db.specSlice.rows.map((s: any) => s.key)
+const logged = () => JSON.stringify([...vi.mocked(console.error).mock.calls, ...vi.mocked(console.warn).mock.calls])
+
+beforeEach(() => {
+  Object.assign(h.db, { spec: table('spec', { status: 'requested', source: 'unknown' }), specStage: table('specStage', { dispatcherRef: null }), specSlice: table('specSlice', { state: 'waiting', dispatcherRef: null }), factoryRepo: table('factoryRepo'), sourceHealth: table('sourceHealth') })
+  h.writes.length = 0
+  h.minutes = 2
+  vi.stubEnv('DISPATCHER_REQUESTS_URL', 'https://dispatcher.example.com')
+  vi.stubEnv('DISPATCHER_REQUESTS_TOKEN', 'dispatcher-token')
+  vi.stubEnv('DISPATCHER_REQUESTS_REPO', 'acme/app')
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  repos = { 'acme/app': {
+    '.specify/factory.json': JSON.stringify({ specKit: { version: '1.4.5' }, constitutionSha: 'a'.repeat(40) }),
+    'specs/001-first/spec.md': '# Feature Specification: First thing\n', 'specs/001-first/tasks.md': TASKS,
+  } }
+})
+afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks() })
+
+describe('spec-sync', () => {
+  it('upserts specs, stages and slices, creates a disabled FactoryRepo row, and re-syncs without writing', async () => {
+    expect(await run()).toBe('ok')
+    expect(specs()).toMatchObject([{ repo: 'acme/app', featureDir: '001-first', title: 'First thing', status: 'draft', lastSyncedSha: 'c1', ref: expect.stringMatching(/^sk-[0-9a-f]{10}$/) }])
+    expect(h.db.specStage.rows.map((s: any) => [s.stage, s.state])).toEqual([['spec', 'ready'], ['tasks', 'ready']])
+    expect(h.db.specSlice.rows).toMatchObject([{ key: 'S1', paths: ['a.ts'], tasksDone: 1 }, { key: 'S2', dependsOn: ['S1'], tasksDone: 0 }])
+    expect(h.db.factoryRepo.rows).toMatchObject([{ slug: 'acme/app', enabled: false, specKitVersion: '1.4.5' }])
+    expect(h.db.sourceHealth.rows).toMatchObject([{ source: 'factory', lastSeenAt: new Date(1000) }])
+    h.writes.length = 0
+    await run()
+    expect(h.writes).toEqual(['sourceHealth'])
+    expect(console.error).not.toHaveBeenCalled() // the reader offers only reads: nothing else was called
+  })
+
+  it('marks unparsable and zero-slice tasks invalid, and keeps an enabled repo enabled', async () => {
+    repos['acme/app']['specs/002-none/tasks.md'] = '# Tasks\n'
+    repos['acme/app']['specs/003-big/spec.md'] = 'x'.repeat(300_000)
+    const valid = JSON.stringify({ specKit: { version: '2.0.0' } })
+    repos['acme/app']['.specify/factory.json'] = 'not json'
+    await h.db.factoryRepo.create({ data: { slug: 'acme/app', enabled: true } })
+    expect(await run()).toBe('ok')
+    expect(h.db.specStage.rows.map((s: any) => s.state)).toEqual(['ready', 'ready', 'invalid', 'invalid'])
+    expect(specs().map((s: any) => [s.title, s.status])).toEqual([['First thing', 'draft'], ['002-none', 'requested'], ['003-big', 'draft']])
+    expect(h.db.factoryRepo.rows[0].specKitVersion).toBeUndefined()
+    repos['acme/app']['.specify/factory.json'] = valid
+    await run()
+    expect(h.db.factoryRepo.rows).toMatchObject([{ enabled: true, specKitVersion: '2.0.0' }])
+  })
+
+  it.each(['too-large', 'invalid-input'] as const)('marks a file the reader refuses (%s) invalid, without failing', async code => {
+    repos['acme/app']['specs/001-first/spec.md'] = new GitReadError('refused', code)
+    expect(await run()).toBe('ok')
+    expect(stages()).toEqual([['spec', 'invalid'], ['tasks', 'ready']])
+  })
+
+  it('marks an oversized spec.md invalid', async () => {
+    repos['acme/app']['specs/001-first/spec.md'] = 'x'.repeat(300_000)
+    expect(await run()).toBe('ok')
+    expect(stages()).toEqual([['spec', 'invalid'], ['tasks', 'ready']])
+  })
+
+  it('leaves an approved stage alone, also when its file turns invalid or changes state mid-sync', async () => {
+    await run()
+    h.db.specStage.rows[0].state = 'approved'
+    repos['acme/app']['specs/001-first/spec.md'] = 'x'.repeat(300_000)
+    await run()
+    expect(stages()).toEqual([['spec', 'approved'], ['tasks', 'ready']])
+    const read = h.db.specStage.findUnique // approved between the read and the write
+    h.db.specStage.findUnique = async (args: any) => { const row = await read(args); return row && { ...row, state: 'ready' } }
+    await run()
+    expect(stages()).toEqual([['spec', 'approved'], ['tasks', 'ready']])
+  })
+
+  it('drops removed slices nobody started, and keeps the rest', async () => {
+    repos['acme/app']['specs/001-first/tasks.md'] = ['S1', 'S2', 'S3', 'S4'].map((k, i) => `## Slice ${k}: T  depends: none  est: +1 lines\nFiles: a.ts\n- [ ] T00${i + 1} do it\n`).join('')
+    await run()
+    const [, s2, s3, s4] = h.db.specSlice.rows
+    s2.state = 'ready'
+    s3.state = 'requested'
+    s4.dispatcherRef = 'ref-4'
+    repos['acme/app']['specs/001-first/tasks.md'] = TASKS.split('## Slice S2')[0]
+    await run()
+    expect(sliceKeys()).toEqual(['S1', 'S3', 'S4'])
+  })
+
+  it.each([
+    ['spec.md', [['plan', 'ready'], ['tasks', 'ready']], ['S1', 'S2'], 'requested'],
+    ['plan.md', [['spec', 'ready'], ['tasks', 'ready']], ['S1', 'S2'], 'draft'],
+    ['tasks.md', [['spec', 'ready'], ['plan', 'ready']], [], 'draft'],
+  ])('treats a deleted %s as absent', async (file, left, slices, status) => {
+    repos['acme/app']['specs/001-first/plan.md'] = '# Plan\n'
+    await run()
+    delete repos['acme/app'][`specs/001-first/${file}`]
+    await run()
+    expect(stages()).toEqual(left)
+    expect(sliceKeys()).toEqual(slices)
+    expect(specs()[0].status).toBe(status)
+  })
+
+  it('does not call an approved spec clarified once spec.md is gone', async () => {
+    await run()
+    h.db.specStage.rows[0].state = 'approved'
+    await run()
+    expect(specs()[0].status).toBe('clarified')
+    delete repos['acme/app']['specs/001-first/spec.md']
+    delete repos['acme/app']['specs/001-first/tasks.md']
+    repos['acme/app']['specs/001-first/notes.md'] = 'kept\n'
+    await run()
+    expect(specs()[0]).toMatchObject({ status: 'draft', specSha: null })
+    expect(stages()).toEqual([['spec', 'approved']])
+    expect(sliceKeys()).toEqual([])
+  })
+
+  it('deletes the spec of a removed dir, and replaces a renamed one', async () => {
+    await run()
+    repos['acme/app'] = { 'specs/002-renamed/spec.md': '# Renamed\n' }
+    await run()
+    expect(specs().map((s: any) => [s.featureDir, s.status])).toEqual([['002-renamed', 'draft']])
+    repos['acme/app'] = {}
+    expect(await run()).toBe('ok')
+    expect(specs()).toEqual([])
+  })
+
+  it.each([
+    ['an approved stage', () => { h.db.specStage.rows[0].state = 'approved' }, 'blocked'],
+    ['a requested stage', () => { h.db.specStage.rows[0].dispatcherRef = 'ref-1' }, 'blocked'],
+    ['a started slice', () => { h.db.specSlice.rows[0].state = 'running' }, 'blocked'],
+    ['a chat request', () => { specs()[0].source = 'chat' }, 'blocked'],
+    ['a pause', () => { specs()[0].status = 'paused' }, 'paused'],
+  ])('keeps the spec of a removed dir that has %s', async (_what, act, status) => {
+    await run()
+    act()
+    repos['acme/app'] = {}
+    await run()
+    expect(specs().map((s: any) => [s.featureDir, s.status])).toEqual([['001-first', status]])
+  })
+
+  it('follows a changed title, but not on a requested spec', async () => {
+    delete repos['acme/app']['specs/001-first/spec.md']
+    await run()
+    expect(specs()[0].title).toBe('001-first')
+    repos['acme/app']['specs/001-first/spec.md'] = '# Changed\n'
+    await run()
+    expect(specs()[0].title).toBe('Changed')
+    specs()[0].source = 'chat'
+    repos['acme/app']['specs/001-first/spec.md'] = '# Changed again\n'
+    await run()
+    expect(specs()[0].title).toBe('Changed')
+  })
+
+  it('takes no spec from a plain file under specs/', async () => {
+    repos['acme/app']['specs/004-notes'] = 'notes'
+    await run()
+    expect(specs().map((s: any) => s.featureDir)).toEqual(['001-first'])
+  })
+
+  it('creates each row once when two runs overlap', async () => {
+    expect(await Promise.all([run(), run()])).toEqual(['ok', 'ok'])
+    expect([specs(), h.db.specStage.rows, h.db.specSlice.rows, h.db.factoryRepo.rows].map(r => r.length)).toEqual([1, 2, 2, 1])
+  })
+
+  it('lets two overlapping syncs both remove a spec whose dir left main', async () => {
+    await run()
+    repos['acme/app'] = {}
+    expect(await Promise.all([run(), run()])).toEqual(['ok', 'ok'])
+    expect(console.error).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['is still on main', () => {}],
+    ['left main', () => { repos['acme/app'] = {} }],
+  ])('keeps a pause made while a sync runs, when the dir %s', async (_what, change) => {
+    await run()
+    h.db.specStage.rows[0].state = 'approved' // the sync has a new status to write
+    change()
+    const read = h.db.spec.findMany // paused between the read and the write
+    h.db.spec.findMany = async (args: any) => { const rows = await read(args); if (rows.length) specs()[0].status = 'paused'; return rows }
+    await run()
+    expect(specs()[0].status).toBe('paused')
+  })
+
+  it.each(['plan.md', 'tasks.md'])('does not call an approved spec tasked once %s is gone', async file => {
+    repos['acme/app']['specs/001-first/plan.md'] = '# Plan\n'
+    await run()
+    for (const stage of h.db.specStage.rows) stage.state = 'approved'
+    await run()
+    expect(specs()[0].status).toBe('tasked')
+    delete repos['acme/app'][`specs/001-first/${file}`]
+    await run()
+    expect(specs()[0].status).toBe('planned')
+  })
+
+  it('carries on past a failing feature and scrubs the token from its log line', async () => {
+    repos['acme/app']['specs/001-first/spec.md'] = new GitReadError('git show failed: https://org-token@git.example.com')
+    repos['acme/app']['specs/002-next/spec.md'] = '# Next\n'
+    expect(await run()).toBe('failed')
+    expect(specs().map((s: any) => s.featureDir)).toEqual(['002-next'])
+    expect(logged()).toContain('specs/001-first: git show failed: https://***@git.example.com')
+    expect(logged()).not.toContain('org-token')
+  })
+
+  it('does not log a configured value that is not a repo name', async () => {
+    vi.stubEnv('DISPATCHER_REQUESTS_REPO', 'https://bot:not-a-real-password@git.example.com/acme/app')
+    expect(await run()).toBe('failed')
+    expect(logged()).toContain('configured repo or FactoryRepo row: invalid repo name')
+    expect(logged()).not.toContain('not-a-real-password')
+  })
+
+  it('reports failed health, with a fixed message, when the git provider config cannot be read', async () => {
+    vi.mocked(getGitProviderConfig).mockRejectedValueOnce(new Error('unable to authenticate data'))
+    expect(await run()).toBe('failed')
+    expect(h.db.sourceHealth.rows).toMatchObject([{ source: 'factory', lastSeenAt: new Date(1000) }])
+    expect(logged()).toContain('git provider config could not be read (wrong encryption key?)')
+    expect(logged()).not.toContain('authenticate')
+  })
+
+  it('keeps lastSeenAt of the last success through a later failure', async () => {
+    await run()
+    repos = {}
+    expect(await runSpecSync(new Date(9000), open)).toBe('failed')
+    expect(h.db.sourceHealth.rows).toMatchObject([{ lastSeenAt: new Date(1000) }])
+  })
+
+  it('blocks the later duplicate NNN, keeps a pause, and drops a removed waiting slice', async () => {
+    await run()
+    specs()[0].status = 'paused'
+    repos['acme/app']['specs/001-first/tasks.md'] = TASKS.split('## Slice S2')[0]
+    repos['acme/app']['specs/001-again/spec.md'] = '# Feature Specification: Again\n'
+    await run()
+    expect(specs().map((s: any) => [s.featureDir, s.status])).toEqual([['001-first', 'paused'], ['001-again', 'blocked']])
+    expect(h.db.specSlice.rows.map((s: any) => s.key)).toEqual(['S1'])
+  })
+
+  it('carries on past a failing repo, does not advance health, and logs no token', async () => {
+    for (const slug of ['acme/broken', 'acme/other']) await h.db.factoryRepo.create({ data: { slug } })
+    repos = { 'acme/other': repos['acme/app'] }
+    expect(await run()).toBe('failed')
+    expect(specs()).toMatchObject([{ repo: 'acme/other' }])
+    expect(h.db.sourceHealth.rows[0].lastSeenAt).toEqual(new Date(1000))
+    await runSpecSync(new Date(9000), open)
+    expect(h.db.sourceHealth.rows[0].lastSeenAt).toEqual(new Date(1000))
+    expect(logged()).toContain('no access to acme/app with ***')
+    expect(logged()).not.toMatch(/org-token|dispatcher-token|private-key/)
+  })
+
+  it('is off, with no health row, without the dispatcher client', async () => {
+    await run()
+    vi.stubEnv('DISPATCHER_REQUESTS_TOKEN', '')
+    expect(await run()).toBe('off')
+    expect(h.db.sourceHealth.rows).toEqual([])
+  })
+
+  it('is off without the git provider', async () => {
+    vi.mocked(getGitProviderConfig).mockResolvedValueOnce(null)
+    expect(await run()).toBe('off')
+    expect(specs()).toEqual([])
+  })
+
+  it('runs every factory.sync.minutes', async () => {
+    const job = vi.fn(async () => {})
+    for (const minute of [0, 1, 2, 3, 4]) await specSyncTick(1e9 + minute * 60_000, job)
+    expect(job).toHaveBeenCalledTimes(3)
+  })
+
+  it('runs at once when the interval changes', async () => {
+    const job = vi.fn(async () => {})
+    await specSyncTick(2e9, job)
+    h.minutes = 30
+    await specSyncTick(2e9 + 60_000, job)
+    await specSyncTick(2e9 + 120_000, job)
+    expect(job).toHaveBeenCalledTimes(2)
+  })
+
+  it('never runs two at once', async () => {
+    let finish = () => {}
+    const job = vi.fn(() => new Promise<void>(done => { finish = done }))
+    const first = specSyncTick(3e9, job)
+    await vi.waitFor(() => expect(job).toHaveBeenCalled())
+    await specSyncTick(4e9, job) // long past the interval
+    expect(job).toHaveBeenCalledTimes(1)
+    finish()
+    await first
+  })
+})

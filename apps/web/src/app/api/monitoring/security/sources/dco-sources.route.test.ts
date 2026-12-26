@@ -49,6 +49,10 @@ describe('sources route: DCO catalog', () => {
     expect(nc.every(s => s.lastSeenAt === null && s.alertCount24h === 0)).toBe(true)
   })
 
+  it('lists the factory (spec-sync) source as not_configured, by name, without a row', async () => {
+    expect((await sources()).find(s => s.source === 'factory')).toMatchObject({ status: 'not_configured', label: 'Software factory (spec sync)' })
+  })
+
   it('a global row replaces its not_configured entry', async () => {
     h.global = [row('unifi', null, 1000, 300_000)]
     const out = await sources()

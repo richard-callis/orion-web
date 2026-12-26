@@ -182,3 +182,15 @@ DELETE FROM "FactoryRepoKey" WHERE slug = 'owner/name';
 Each process keeps the host keys it read for 10 minutes, so restart the worker,
 or wait that long, before the next fetch. The next fetch mints a new key; remove
 the old one from the repo if it is still listed.
+
+The `spec-sync` job reads `DISPATCHER_REQUESTS_REPO` and every `FactoryRepo`
+row. If one of them is gone (deleted or renamed at the provider), `factory`
+source health goes stale, then down. If it is still `DISPATCHER_REQUESTS_REPO`,
+correct that variable and restart the worker first. Then remove its row:
+
+```sql
+DELETE FROM "FactoryRepo" WHERE slug = 'owner/name';
+```
+
+If the repo is configured again, the job recreates a disabled row once it finds
+`.specify/factory.json` on `main`.

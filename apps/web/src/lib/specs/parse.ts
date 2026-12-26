@@ -46,6 +46,9 @@ export function parseFeatureDir(path: string): { dir: string; number: number } |
   return m ? { dir: m[1], number: Number(m[2]) } : null
 }
 
+/** The name in spec.md's first "# " heading, cleaned and capped; '' without one. */
+export const parseTitle = (text: string) => clean(/^# (?:Feature Specification:)?(.*)$/m.exec(text.slice(0, LIMITS.chars))?.[1] ?? '')
+
 /** Every [NEEDS CLARIFICATION] in spec.md, also in comments and code: a leftover blocks approval. */
 export function parseClarifications(text: string): Parsed<{ markers: { line: number; question: string }[] }> {
   if (text.length > LIMITS.chars) return tooLarge

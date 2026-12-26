@@ -6,6 +6,7 @@
  * replica fired its own cron + startup catch-up. The worker is the single
  * scheduler now, and every run is additionally deduplicated per period via
  * BackgroundJob.dedupeKey, so overlapping workers during a deploy are safe too.
+ * spec-sync is the exception: it is idempotent and not deduplicated.
  */
 
 import cron from 'node-cron'
@@ -16,6 +17,7 @@ import { ensureSecurityRetentionJobScheduled } from './security-retention-daily'
 import { ensureSecurityStaleCheckJobScheduled } from './security-stale-check'
 import { ensureAuditExportJobScheduled } from './audit-export-daily'
 import { ensureGraphLayoutScheduled } from './graph-layout'
+import { ensureSpecSyncScheduled } from './spec-sync'
 
 const tasks: ScheduledTask[] = []
 
@@ -54,6 +56,7 @@ export function registerScheduledJobs(): void {
   register('audit-export-daily', ensureAuditExportJobScheduled)
   register('audit-retention-daily', ensureAuditRetentionJobScheduled)
   register('graph-layout', ensureGraphLayoutScheduled)
+  register('spec-sync', ensureSpecSyncScheduled)
 }
 
 export function stopScheduledJobs(): void {
