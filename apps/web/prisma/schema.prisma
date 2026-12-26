@@ -2496,3 +2496,16 @@ model FactoryRepo {
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 }
+
+/// SK-W6b: the read-only SSH deploy key the spec git reader fetches one repo with.
+/// No relation to FactoryRepo: the key is needed before that row exists.
+model FactoryRepoKey {
+  id          String   @id @default(cuid())
+  slug        String   @unique // owner/name
+  provider    String // "gitea" | "github"
+  secret      String   @db.Text // encrypted (enc:v1:) private key
+  repoUrl     String
+  knownHosts  String   @db.Text // pinned when the key was minted
+  providerRef Json // what to remove at the provider
+  createdAt   DateTime @default(now())
+}
