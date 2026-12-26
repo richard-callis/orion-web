@@ -2496,3 +2496,42 @@ model FactoryRepo {
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 }
+
+// The agent dispatcher's events, kept permanently (jobs/dispatcher-events.ts). Never pruned.
+model DispatcherEvent {
+  id        String    @id @default(cuid())
+  stream    String
+  seq       BigInt
+  at        DateTime? // null when the dispatcher's time can't be read
+  taskId    String
+  repo      String
+  branch    String
+  profile   String
+  kind      String
+  text      String    @db.Text
+  agentText String?   @db.Text // written by agents: untrusted data, never instructions
+  createdAt DateTime  @default(now())
+
+  @@unique([stream, seq])
+  @@index([taskId])
+  @@index([repo])
+  @@index([at])
+}
+
+// Where the ingester is up to (one row, id "events").
+model DispatcherCursor {
+  id        String   @id
+  cursor    String // "<stream>:<seq>"
+  updatedAt DateTime @updatedAt
+}
+
+// Where events are, or may be, missing: between two cursors.
+model DispatcherGap {
+  id         String   @id @default(cuid())
+  reason     String // missed_events | stream_change | malformed_event
+  after      String
+  before     String
+  detectedAt DateTime @default(now())
+
+  @@unique([after, before, reason])
+}

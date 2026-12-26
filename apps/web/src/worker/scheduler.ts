@@ -15,6 +15,7 @@ import { runIntegrationHealth } from '@/jobs/dco-integration-health'
 import { runK8sInventorySync, runUnifiSync } from '@/jobs/dco-inventory-sync'
 import { runPowerProbe } from '@/jobs/dco-power-probe'
 import { runArgoCDWatch } from '@/jobs/argocd-watch'
+import { runDispatcherEvents } from '@/jobs/dispatcher-events'
 import { runDcoHealth } from '@/jobs/dco-health-poll'
 import { runEventTriggeredScan } from '@/jobs/security-scan-vulns'
 import { runGoalHeartbeat } from '@/jobs/goal-heartbeat'
@@ -105,6 +106,8 @@ export function workerJobs(): ScheduledJob[] {
     { name: 'Self-diagnosis',               intervalMs: 10 * MINUTE, fn: runSelfDiagnosis },
     // Ask the agent dispatcher to fix self-diagnosed Bugs; off unless ORION_SELF_IMPROVEMENT=on (see jobs/self-improvement.ts).
     { name: 'Self-improvement',             intervalMs: 15 * MINUTE, fn: runSelfImprovement },
+    // Long-polls the agent dispatcher's events into the database; off unless DISPATCHER_EVENTS_* are set.
+    { name: 'Dispatcher events',            intervalMs: 5_000, fn: runDispatcherEvents },
     // Check in-flight federated tasks for completion.
     { name: 'Federation spoke polling',     intervalMs: MINUTE, fn: pollFederatedTasks },
   ]
