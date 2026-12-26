@@ -2555,31 +2555,32 @@ model DispatcherGap {
 // default to 0.
 
 model FactoryTask {
-  id                  String           @id // the dispatcher's task id
+  id                  String             @id // the dispatcher's task id
   ref                 String?
   repo                String
   branch              String?
   profile             String?
-  state               String           @default("unknown") // the dispatcher's state; unknown when only events name the task
-  summary             String?          @db.Text
-  brief               String?          @db.Text
+  state               String             @default("unknown") // the dispatcher's state; unknown when only events name the task
+  summary             String?            @db.Text
+  brief               String?            @db.Text
   prUrl               String?
   gateState           String?
-  gateRound           Int              @default(0)
-  logTail             String?          @db.Text // last lines of live output, not a transcript
+  gateRound           Int                @default(0)
+  logTail             String?            @db.Text // last lines of live output, not a transcript
   costUsd             Float? // the dispatcher's subscription estimate
   inputTokens         BigInt?
   outputTokens        BigInt?
   cacheCreationTokens BigInt?
   cacheReadTokens     BigInt?
   attemptCount        Int?
-  completeness        Json             @default("{}") // { item: captured | pending | too large | purged | off | lost | not available }
+  completeness        Json               @default("{}") // { item: captured | pending | too large | purged | off | lost | not available }
   purgedAt            DateTime? // content purged by an admin; no ingest path writes it again
   createdAt           DateTime? // the dispatcher's times
   updatedAt           DateTime?
   finishedAt          DateTime?
-  firstSeenAt         DateTime         @default(now())
+  firstSeenAt         DateTime           @default(now())
   attempts            FactoryAttempt[]
+  gateRounds          FactoryGateRound[]
 
   @@index([repo, state])
   @@index([state])
@@ -2611,9 +2612,9 @@ model FactoryUsageDay {
 
 // One build, fix or review run of a task.
 model FactoryAttempt {
-  id                  String      @id @default(cuid()) // Orion's own id, new if the row is recreated; the dispatcher's key, also for the deletion list, is (taskId, n)
+  id                  String              @id @default(cuid()) // Orion's own id, new if the row is recreated; the dispatcher's key, also for the deletion list, is (taskId, n)
   taskId              String
-  task                FactoryTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  task                FactoryTask         @relation(fields: [taskId], references: [id], onDelete: Cascade)
   n                   Int // the dispatcher's attempt number within the task
   kind                String // build | fix | review
   round               Int? // gate round
@@ -2628,8 +2629,85 @@ model FactoryAttempt {
   startedAt           DateTime?
   endedAt             DateTime?
   purgedAt            DateTime?
+  transcripts         FactoryTranscript[]
 
   @@unique([taskId, n])
   @@index([startedAt])
   @@index([endedAt])
+}
+
+// One review gate round of a task.
+model FactoryGateRound {
+  id       String           @id @default(cuid()) // Orion's own id; the dispatcher's key is (taskId, round)
+  taskId   String
+  task     FactoryTask      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  round    Int
+  at       DateTime?
+  headSha  String?
+  verdict  String?
+  model    String?
+  report   String?          @db.Text // free text, when the dispatcher stores no separate findings
+  purgedAt DateTime?
+  findings FactoryFinding[]
+
+  @@unique([taskId, round])
+}
+
+model FactoryFinding {
+  id        String           @id @default(cuid()) // Orion's own id; the dispatcher's key is (taskId, round, findingId)
+  taskId    String
+  round     Int
+  gateRound FactoryGateRound @relation(fields: [taskId, round], references: [taskId, round], onDelete: Cascade)
+  findingId String // the dispatcher's finding id
+  severity  String?
+  file      String?
+  line      Int?
+  title     String?          @db.Text
+  body      String?          @db.Text
+  status    String           @default("open") // open | fixed | disputed
+  purgedAt  DateTime?
+
+  @@unique([taskId, round, findingId])
+}
+
+// An attempt's transcript: the row for an encrypted object in the log store. The object's
+// columns are null until it is stored. The row holds the only copy of the data key, so
+// deleting an attempt (or its task) is refused while a transcript row refers to it.
+model FactoryTranscript {
+  id             String         @id // the dispatcher's transcript id
+  taskId         String
+  attemptN       Int
+  attempt        FactoryAttempt @relation(fields: [taskId, attemptN], references: [taskId, n], onDelete: Restrict)
+  complete       Boolean        @default(false) // the dispatcher's flag
+  status         String         @default("pending") // captured | pending | too large | purged | off | lost | not available
+  objectKey      String?        @unique
+  bytes          BigInt? // uncompressed
+  gzBytes        BigInt? // the dispatcher's gzip file
+  storedBytes    BigInt? // the stored object
+  sourceSha256   String? // of the dispatcher's gzip bytes
+  storedSha256   String? // of the stored object
+  wrappedKey     String?        @db.Text // the object's data key, wrapped with ORION_ENCRYPTION_KEY
+  redactionCount Int            @default(0)
+  createdAt      DateTime       @default(now())
+
+  @@index([taskId, attemptN])
+  @@index([status])
+}
+
+// A build's log in the log store; columns as in FactoryTranscript. No relation:
+// FactoryBuild is a later slice.
+model FactoryBuildLog {
+  buildId        String   @id // the dispatcher's build id
+  status         String   @default("pending") // captured | pending | too large | purged | off | lost | not available
+  objectKey      String?  @unique
+  bytes          BigInt?
+  gzBytes        BigInt?
+  storedBytes    BigInt?
+  sourceSha256   String?
+  storedSha256   String?
+  wrappedKey     String?  @db.Text
+  redactionCount Int      @default(0)
+  createdAt      DateTime @default(now())
+
+  @@index([status])
 }

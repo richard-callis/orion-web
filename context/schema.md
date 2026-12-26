@@ -4,11 +4,11 @@
 > Migration workflow: `apps/web/prisma/MIGRATIONS.md`.
 > Referenced by: [[web-call-graph]], [[api-routes]]
 
-125 models, 8 enums.
+129 models, 8 enums.
 
 ## Index
 
-[Conversation](#conversation) · [Message](#message) · [ClaudeInvocation](#claudeinvocation) · [Memory](#memory) · [Agent](#agent) · [AgentTokenUsage](#agenttokenusage) · [Environment](#environment) · [EnvironmentGitCredential](#environmentgitcredential) · [GitOpsPR](#gitopspr) · [McpTool](#mcptool) · [AgentEnvironment](#agentenvironment) · [EnvironmentJoinToken](#environmentjointoken) · [AgentMessage](#agentmessage) · [Epic](#epic) · [Feature](#feature) · [Task](#task) · [FederatedDispatch](#federateddispatch) · [TaskEvent](#taskevent) · [AuditLog](#auditlog) · [SavedView](#savedview) · [SystemSetting](#systemsetting) · [SystemPrompt](#systemprompt) · [Note](#note) · [NoteEmbedding](#noteembedding) · [NoteGraphLayout](#notegraphlayout) · [SemanticConnection](#semanticconnection) · [User](#user) · [ApiKey](#apikey) · [Session](#session) · [VerificationToken](#verificationtoken) · [Bug](#bug) · [ExternalModel](#externalmodel) · [OIDCProvider](#oidcprovider) · [ToolGroup](#toolgroup) · [ToolGroupTool](#toolgrouptool) · [AgentGroup](#agentgroup) · [AgentGroupMember](#agentgroupmember) · [AgentGroupToolAccess](#agentgrouptoolaccess) · [ToolAgentRestriction](#toolagentrestriction) · [EnvironmentUserTier](#environmentusertier) · [ToolApprovalRequest](#toolapprovalrequest) · [ToolExecutionGrant](#toolexecutiongrant) · [Domain](#domain) · [DnsRecord](#dnsrecord) · [IngressPoint](#ingresspoint) · [IngressRoute](#ingressroute) · [BackgroundJob](#backgroundjob) · [IngressMiddleware](#ingressmiddleware) · [Nova](#nova) · [NovaDeployment](#novadeployment) · [NovaRevision](#novarevision) · [ChatRoom](#chatroom) · [RoomGoal](#roomgoal) · [ChatRoomMember](#chatroommember) · [ChatMessage](#chatmessage) · [ManagedSecret](#managedsecret) · [SecurityEvent](#securityevent) · [SecurityConfig](#securityconfig) · [Incident](#incident) · [ContainmentRequest](#containmentrequest) · [ActionAudit](#actionaudit) · [ActionPolicy](#actionpolicy) · [CorrelationRule](#correlationrule) · [SourceHealth](#sourcehealth) · [EnvironmentSourceHealth](#environmentsourcehealth) · [VulnerabilityFinding](#vulnerabilityfinding) · [VulnerabilityScan](#vulnerabilityscan) · [Suppression](#suppression) · [AgentProfile](#agentprofile) · [RoomKnowledge](#roomknowledge) · [AgentKnowledge](#agentknowledge) · [NovaDefinition](#novadefinition) · [NebulaInstance](#nebulainstance) · [NebulaEmbedding](#nebulaembedding) · [HookExecutionLog](#hookexecutionlog) · [SkillExecutionLog](#skillexecutionlog) · [AgentTrace](#agenttrace) · [Eval](#eval) · [Ruleset](#ruleset) · [Nebula](#nebula) · [AgentScore](#agentscore) · [Investigation](#investigation) · [InvestigationNote](#investigationnote) · [InvestigationObservable](#investigationobservable) · [InvestigationTimeline](#investigationtimeline) · [InvestigationAudit](#investigationaudit) · [TaskCheckpoint](#taskcheckpoint) · [ToolExecution](#toolexecution) · [EvalSuite](#evalsuite) · [EvalCase](#evalcase) · [EvalRun](#evalrun) · [EvalCaseResult](#evalcaseresult) · [DriftReport](#driftreport) · [ScheduledTask](#scheduledtask) · [WebhookTrigger](#webhooktrigger) · [WebhookDelivery](#webhookdelivery) · [JobRun](#jobrun) · [NotificationChannel](#notificationchannel) · [Asset](#asset) · [AssetAddress](#assetaddress) · [WorkloadAddress](#workloadaddress) · [AssetStateChange](#assetstatechange) · [PowerWindow](#powerwindow) · [PowerWindowRun](#powerwindowrun) · [BackupJob](#backupjob) · [ExpectedContainer](#expectedcontainer) · [DiscordIdentity](#discordidentity) · [DiscordChannel](#discordchannel) · [DiscordChannelAccess](#discordchannelaccess) · [DiscordRoute](#discordroute) · [DiscordAlertMessage](#discordalertmessage) · [FlowRollup](#flowrollup) · [FlowBatchSeen](#flowbatchseen) · [Spec](#spec) · [SpecStage](#specstage) · [SpecSlice](#specslice) · [FactoryRepo](#factoryrepo) · [FactoryRepoKey](#factoryrepokey) · [DispatcherEvent](#dispatcherevent) · [DispatcherCursor](#dispatchercursor) · [DispatcherGap](#dispatchergap) · [FactoryTask](#factorytask) · [FactoryTaskUsage](#factorytaskusage) · [FactoryUsageDay](#factoryusageday) · [FactoryAttempt](#factoryattempt)
+[Conversation](#conversation) · [Message](#message) · [ClaudeInvocation](#claudeinvocation) · [Memory](#memory) · [Agent](#agent) · [AgentTokenUsage](#agenttokenusage) · [Environment](#environment) · [EnvironmentGitCredential](#environmentgitcredential) · [GitOpsPR](#gitopspr) · [McpTool](#mcptool) · [AgentEnvironment](#agentenvironment) · [EnvironmentJoinToken](#environmentjointoken) · [AgentMessage](#agentmessage) · [Epic](#epic) · [Feature](#feature) · [Task](#task) · [FederatedDispatch](#federateddispatch) · [TaskEvent](#taskevent) · [AuditLog](#auditlog) · [SavedView](#savedview) · [SystemSetting](#systemsetting) · [SystemPrompt](#systemprompt) · [Note](#note) · [NoteEmbedding](#noteembedding) · [NoteGraphLayout](#notegraphlayout) · [SemanticConnection](#semanticconnection) · [User](#user) · [ApiKey](#apikey) · [Session](#session) · [VerificationToken](#verificationtoken) · [Bug](#bug) · [ExternalModel](#externalmodel) · [OIDCProvider](#oidcprovider) · [ToolGroup](#toolgroup) · [ToolGroupTool](#toolgrouptool) · [AgentGroup](#agentgroup) · [AgentGroupMember](#agentgroupmember) · [AgentGroupToolAccess](#agentgrouptoolaccess) · [ToolAgentRestriction](#toolagentrestriction) · [EnvironmentUserTier](#environmentusertier) · [ToolApprovalRequest](#toolapprovalrequest) · [ToolExecutionGrant](#toolexecutiongrant) · [Domain](#domain) · [DnsRecord](#dnsrecord) · [IngressPoint](#ingresspoint) · [IngressRoute](#ingressroute) · [BackgroundJob](#backgroundjob) · [IngressMiddleware](#ingressmiddleware) · [Nova](#nova) · [NovaDeployment](#novadeployment) · [NovaRevision](#novarevision) · [ChatRoom](#chatroom) · [RoomGoal](#roomgoal) · [ChatRoomMember](#chatroommember) · [ChatMessage](#chatmessage) · [ManagedSecret](#managedsecret) · [SecurityEvent](#securityevent) · [SecurityConfig](#securityconfig) · [Incident](#incident) · [ContainmentRequest](#containmentrequest) · [ActionAudit](#actionaudit) · [ActionPolicy](#actionpolicy) · [CorrelationRule](#correlationrule) · [SourceHealth](#sourcehealth) · [EnvironmentSourceHealth](#environmentsourcehealth) · [VulnerabilityFinding](#vulnerabilityfinding) · [VulnerabilityScan](#vulnerabilityscan) · [Suppression](#suppression) · [AgentProfile](#agentprofile) · [RoomKnowledge](#roomknowledge) · [AgentKnowledge](#agentknowledge) · [NovaDefinition](#novadefinition) · [NebulaInstance](#nebulainstance) · [NebulaEmbedding](#nebulaembedding) · [HookExecutionLog](#hookexecutionlog) · [SkillExecutionLog](#skillexecutionlog) · [AgentTrace](#agenttrace) · [Eval](#eval) · [Ruleset](#ruleset) · [Nebula](#nebula) · [AgentScore](#agentscore) · [Investigation](#investigation) · [InvestigationNote](#investigationnote) · [InvestigationObservable](#investigationobservable) · [InvestigationTimeline](#investigationtimeline) · [InvestigationAudit](#investigationaudit) · [TaskCheckpoint](#taskcheckpoint) · [ToolExecution](#toolexecution) · [EvalSuite](#evalsuite) · [EvalCase](#evalcase) · [EvalRun](#evalrun) · [EvalCaseResult](#evalcaseresult) · [DriftReport](#driftreport) · [ScheduledTask](#scheduledtask) · [WebhookTrigger](#webhooktrigger) · [WebhookDelivery](#webhookdelivery) · [JobRun](#jobrun) · [NotificationChannel](#notificationchannel) · [Asset](#asset) · [AssetAddress](#assetaddress) · [WorkloadAddress](#workloadaddress) · [AssetStateChange](#assetstatechange) · [PowerWindow](#powerwindow) · [PowerWindowRun](#powerwindowrun) · [BackupJob](#backupjob) · [ExpectedContainer](#expectedcontainer) · [DiscordIdentity](#discordidentity) · [DiscordChannel](#discordchannel) · [DiscordChannelAccess](#discordchannelaccess) · [DiscordRoute](#discordroute) · [DiscordAlertMessage](#discordalertmessage) · [FlowRollup](#flowrollup) · [FlowBatchSeen](#flowbatchseen) · [Spec](#spec) · [SpecStage](#specstage) · [SpecSlice](#specslice) · [FactoryRepo](#factoryrepo) · [FactoryRepoKey](#factoryrepokey) · [DispatcherEvent](#dispatcherevent) · [DispatcherCursor](#dispatchercursor) · [DispatcherGap](#dispatchergap) · [FactoryTask](#factorytask) · [FactoryTaskUsage](#factorytaskusage) · [FactoryUsageDay](#factoryusageday) · [FactoryAttempt](#factoryattempt) · [FactoryGateRound](#factorygateround) · [FactoryFinding](#factoryfinding) · [FactoryTranscript](#factorytranscript) · [FactoryBuildLog](#factorybuildlog)
 
 ## Models
 
@@ -2292,6 +2292,7 @@
 | finishedAt | DateTime? |  |  |
 | firstSeenAt | DateTime | `@default(now())` |  |
 | attempts | → FactoryAttempt[] |  |  |
+| gateRounds | → FactoryGateRound[] |  |  |
 
 `@@index([repo, state])` · `@@index([state])` · `@@index([createdAt])` · `@@index([finishedAt])`
 
@@ -2339,8 +2340,86 @@
 | startedAt | DateTime? |  |  |
 | endedAt | DateTime? |  |  |
 | purgedAt | DateTime? |  |  |
+| transcripts | → FactoryTranscript[] |  |  |
 
 `@@unique([taskId, n])` · `@@index([startedAt])` · `@@index([endedAt])`
+
+### FactoryGateRound
+
+| Field | Type | Attributes | Notes |
+|---|---|---|---|
+| id | String | `@id @default(cuid())` | Orion's own id; the dispatcher's key is (taskId, round) |
+| taskId | String |  |  |
+| task | → FactoryTask | `@relation(fields: [taskId], references: [id], onDelete: Cascade)` |  |
+| round | Int |  |  |
+| at | DateTime? |  |  |
+| headSha | String? |  |  |
+| verdict | String? |  |  |
+| model | String? |  |  |
+| report | String? | `@db.Text` | free text, when the dispatcher stores no separate findings |
+| purgedAt | DateTime? |  |  |
+| findings | → FactoryFinding[] |  |  |
+
+`@@unique([taskId, round])`
+
+### FactoryFinding
+
+| Field | Type | Attributes | Notes |
+|---|---|---|---|
+| id | String | `@id @default(cuid())` | Orion's own id; the dispatcher's key is (taskId, round, findingId) |
+| taskId | String |  |  |
+| round | Int |  |  |
+| gateRound | → FactoryGateRound | `@relation(fields: [taskId, round], references: [taskId, round], onDelete: Cascade)` |  |
+| findingId | String |  | the dispatcher's finding id |
+| severity | String? |  |  |
+| file | String? |  |  |
+| line | Int? |  |  |
+| title | String? | `@db.Text` |  |
+| body | String? | `@db.Text` |  |
+| status | String | `@default("open")` | open \| fixed \| disputed |
+| purgedAt | DateTime? |  |  |
+
+`@@unique([taskId, round, findingId])`
+
+### FactoryTranscript
+
+| Field | Type | Attributes | Notes |
+|---|---|---|---|
+| id | String | `@id` | the dispatcher's transcript id |
+| taskId | String |  |  |
+| attemptN | Int |  |  |
+| attempt | → FactoryAttempt | `@relation(fields: [taskId, attemptN], references: [taskId, n], onDelete: Restrict)` |  |
+| complete | Boolean | `@default(false)` | the dispatcher's flag |
+| status | String | `@default("pending")` | captured \| pending \| too large \| purged \| off \| lost \| not available |
+| objectKey | String? | `@unique` |  |
+| bytes | BigInt? |  | uncompressed |
+| gzBytes | BigInt? |  | the dispatcher's gzip file |
+| storedBytes | BigInt? |  | the stored object |
+| sourceSha256 | String? |  | of the dispatcher's gzip bytes |
+| storedSha256 | String? |  | of the stored object |
+| wrappedKey | String? | `@db.Text` | the object's data key, wrapped with ORION_ENCRYPTION_KEY |
+| redactionCount | Int | `@default(0)` |  |
+| createdAt | DateTime | `@default(now())` |  |
+
+`@@index([taskId, attemptN])` · `@@index([status])`
+
+### FactoryBuildLog
+
+| Field | Type | Attributes | Notes |
+|---|---|---|---|
+| buildId | String | `@id` | the dispatcher's build id |
+| status | String | `@default("pending")` | captured \| pending \| too large \| purged \| off \| lost \| not available |
+| objectKey | String? | `@unique` |  |
+| bytes | BigInt? |  |  |
+| gzBytes | BigInt? |  |  |
+| storedBytes | BigInt? |  |  |
+| sourceSha256 | String? |  |  |
+| storedSha256 | String? |  |  |
+| wrappedKey | String? | `@db.Text` |  |
+| redactionCount | Int | `@default(0)` |  |
+| createdAt | DateTime | `@default(now())` |  |
+
+`@@index([status])`
 
 ## Enums
 
