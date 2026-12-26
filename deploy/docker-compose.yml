@@ -184,7 +184,12 @@ services:
     depends_on:
       orion:
         condition: service_healthy
-    environment: *orion-env
+    environment:
+      <<: *orion-env
+      # Agent dispatcher event ingester (jobs/dispatcher-events.ts): worker only, so the web
+      # container never holds the observer token. Either one empty = off.
+      DISPATCHER_EVENTS_URL: ${DISPATCHER_EVENTS_URL:-}
+      DISPATCHER_EVENTS_TOKEN: ${DISPATCHER_EVENTS_TOKEN:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes: *orion-volumes

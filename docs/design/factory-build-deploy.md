@@ -26,7 +26,7 @@ What exists today, as read for this revision:
   - `lib/gitops.ts` is the GitOps loop (branch, commit, PR). It decides between merging automatically and asking for review by classifying the manifests, and it merges when that says "auto".
   - `deployment_status` reads the gateway watcher's Argo CD state (`docs/argocd-monitoring.md`). Images there are the spec strings (`…:latest`), never digests. Orion holds no Argo CD token and can trigger nothing.
   - The gateway has a `kubectl_rollout_restart` tool that patches the cluster directly, the non-GitOps path.
-  - Orion's only dispatcher client is `lib/dispatcher-requests.ts`. **Orion does not ingest the dispatcher's events today.** The dispatcher serves `/api/v1/events` for an ingester that was never built.
+  - Orion has two dispatcher clients: `lib/dispatcher-requests.ts` (requests) and `jobs/dispatcher-events.ts`, which follows `/api/v1/events` and stores the events in `DispatcherEvent` (slice E1a).
 - **Pull credentials:** apps pull ghcr images with one pull secret, which exists in one namespace. Nodes log in to Harbor through Talos machine config: a hand-applied patch, which containerd reads only after a reboot.
 
 ## 1. Goals, scope and non-goals
@@ -110,7 +110,7 @@ The builder clones over SSH with a read-only deploy key. `create_repo` adds it t
 
 - **Trigger:** manual (`build_images`) as today, plus a per-repo setting "build on default-branch merge" (default off; on when a `FactoryApp` has auto-restart on). The dispatcher sees its own merges (GATE_MERGED), and a poll catches the owner's (setting, default every 5 minutes).
 - **Events:** `images_queued`, `images_building`, `images_published` (with the digest per image) and `images_failed`, as today. "Published" now means pushed under the sha tag; `latest` moves only through §5.3.
-- **Ingester:** Orion gets one (§7, slice E1). It follows `/api/v1/events` with a stored cursor, reconnects, and dedupes by event id. It also records published builds (repo, sha, digests) in a `FactoryBuild` table, which rollback (§5.4) checks against.
+- **Ingester:** Orion has one (§7, slice E1a). It follows `/api/v1/events` with a stored cursor, reconnects, and dedupes by `(stream, seq)`. Still to come (slice E1b): recording published builds (repo, sha, digests) in a `FactoryBuild` table, which rollback (§5.4) checks against.
 
 ## 4. Deploy: Orion makes the manifests
 
@@ -264,16 +264,17 @@ Harbor's robots come from its config job.
 | B1 | talos-cluster | Builder VM: Harbor push of sha tags only (no `latest`); reuse an existing sha tag's digest; nightly list from the dispatcher; Dockerfile-only bake file | B2 |
 | A0 | talos-cluster + orion-web | AppProject `factory` under `deployments/` (`sourceRepos`, destinations, whitelist); factory base path setting; the root app's exclude (`factory/*/app/*`, verified by a test render); Orion's bootstrap and scaffold carry it; namespace conventions | – · then an owner step: apply the root Application once |
 | O1a | talos-cluster | Argo CD `orion-restart` and minter accounts and RBAC (`factory/*`); token CronJob with rotation; Vault write role; External Secrets to the gateway | A0, owner decision §9.10, owner step: the minter's password |
-| E1 | orion-web | Dispatcher event ingester; `FactoryBuild` | – |
+| E1a | orion-web | Dispatcher event ingester (done) | – |
+| E1b | orion-web | `FactoryBuild` | E1a |
 | O1b | orion-web | Gateway restart command (approval flow), `rollout_restart` tool and button; old tool refused for factory namespaces | O1a |
 | O2 | orion-web | `FactoryApp`, templates, rendering (per-app Application, pull-secret ExternalSecret), forced review, drift view | A0 |
-| O3 | orion-web | Watcher collects pod image digests; promotion (scan wait, per-build mode from merge history, build order, all-or-nothing multi-service), restart, verification | O1b, E1, O2 |
+| O3 | orion-web | Watcher collects pod image digests; promotion (scan wait, per-build mode from merge history, build order, all-or-nothing multi-service), restart, verification | O1b, E1b, O2 |
 | O3b | orion-web | Rollback (published builds only, auto-hold), hold, pin and unpin | O3 |
 | O4 | orion-web | Secrets and OIDC client creation for an app (§4.3) | O2 |
 | M1 | all | Move mtg-deckbuilder: Harbor image, a `FactoryApp`, rendered manifests compared with the hand-written ones | O2, O3, O4 |
 | M2 | all | arcnext; then the control-plane images (digest-pinned); then orion-web's build; then the other ghcr apps; then retire the ghcr write token | M1 |
 
-H1, B2 and B1 make every repo buildable. A0, O1a and O1b give restarts. E1, O2 and O3 make deploy native.
+H1, B2 and B1 make every repo buildable. A0, O1a and O1b give restarts. E1a, E1b, O2 and O3 make deploy native.
 
 ## 8. Migration
 
