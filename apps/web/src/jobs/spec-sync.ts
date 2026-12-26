@@ -8,7 +8,7 @@
  * "blocked", unless abandoned, superseded, done or paused takes precedence, on every spec with that
  * number but the one Orion saw first.
  *
- * A spec whose feature dir left main is deleted if nobody acted on it, and blocked otherwise.
+ * A spec whose feature dir left main is deleted if nobody acted on it, and blocked otherwise, under the same precedence.
  */
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
@@ -117,22 +117,22 @@ async function syncFeature(reader: Reader, repo: string, dir: string) {
     // A slice that left tasks.md goes, unless work on it has started.
     await prisma.specSlice.deleteMany({ where: { specId, key: { notIn: parsed.slices.map(s => s.key) }, ...UNSTARTED } })
   }
-  return { clarifications, title, specSha: spec?.sha ?? null, lastSyncedSha }
+  return { clarifications, title, onMain: !!(spec && plan && tasks), specSha: spec?.sha ?? null, lastSyncedSha }
 }
 
 type StatusRow = { status: string; stages: { stage: string; state: string }[]; slices: { state: string }[] }
 
-function statusOf(row: StatusRow, clarifications: SpecFacts['clarifications'], blocked: boolean) {
+function statusOf(row: StatusRow, clarifications: SpecFacts['clarifications'], blocked: boolean, docsPrMerged: boolean) {
   return deriveSpecStatus({
     stages: row.stages as SpecFacts['stages'], slices: row.slices as SpecFacts['slices'], clarifications, blocked,
-    docsPrMerged: true, // the files are on main
+    docsPrMerged,
     // Spec.status itself stores these between syncs (no column, §3.1): whatever reopens, re-approves or
     // resumes a spec (SK-W7 and later) must reset Spec.status in the same transaction.
     abandoned: row.status === 'abandoned', superseded: row.status === 'superseded', paused: row.status === 'paused',
   })
 }
 
-/** Specs whose dir left main: deleted if nobody acted on them, otherwise blocked. */
+/** Specs whose dir left main: deleted if nobody acted on them, otherwise blocked (same precedence as a duplicate). */
 async function syncGone(repo: string, listed: string[]) {
   const rows = await prisma.spec.findMany({ where: { repo, featureDir: { not: null, notIn: listed } }, include: { stages: true, slices: true } })
   for (const row of rows) {
@@ -142,8 +142,9 @@ async function syncGone(repo: string, listed: string[]) {
       stages: { every: SYNCED }, slices: { every: UNSTARTED },
     } })
     if (count) continue
-    const status = statusOf(row, { ok: false, errors: [] }, true)
-    if (status !== row.status) await prisma.spec.update({ where: { id: row.id }, data: { status } })
+    const status = statusOf(row, { ok: false, errors: [] }, true, false)
+    // Conditional on the status just read, so a pause or abandon made meanwhile survives.
+    if (status !== row.status) await prisma.spec.updateMany({ where: { id: row.id, status: row.status }, data: { status } })
   }
 }
 
@@ -171,10 +172,11 @@ async function syncRepo(reader: Reader, slug: string, now: Date, token: string):
     taken.add(number)
     const found = read.get(row.featureDir!)
     if (!found) continue
-    const { clarifications, title, ...shas } = found
+    const { clarifications, title, onMain, ...shas } = found
     // A requested spec keeps the title it was requested with.
-    const data = { status: statusOf(row, clarifications, blocked), ...shas, ...(title && row.source === 'unknown' && { title }) }
-    if (changed(row, data)) await prisma.spec.update({ where: { id: row.id }, data })
+    const data = { status: statusOf(row, clarifications, blocked, onMain), ...shas, ...(title && row.source === 'unknown' && { title }) }
+    // Conditional on the status just read, so a pause or abandon made meanwhile survives.
+    if (changed(row, data)) await prisma.spec.updateMany({ where: { id: row.id, status: row.status }, data })
   }
   await syncGone(slug, [...dirs.keys()])
   return dirs.size - read.size

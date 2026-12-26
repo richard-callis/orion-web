@@ -227,6 +227,37 @@ describe('spec-sync', () => {
     expect([specs(), h.db.specStage.rows, h.db.specSlice.rows, h.db.factoryRepo.rows].map(r => r.length)).toEqual([1, 2, 2, 1])
   })
 
+  it('lets two overlapping syncs both remove a spec whose dir left main', async () => {
+    await run()
+    repos['acme/app'] = {}
+    expect(await Promise.all([run(), run()])).toEqual(['ok', 'ok'])
+    expect(console.error).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['is still on main', () => {}],
+    ['left main', () => { repos['acme/app'] = {} }],
+  ])('keeps a pause made while a sync runs, when the dir %s', async (_what, change) => {
+    await run()
+    h.db.specStage.rows[0].state = 'approved' // the sync has a new status to write
+    change()
+    const read = h.db.spec.findMany // paused between the read and the write
+    h.db.spec.findMany = async (args: any) => { const rows = await read(args); if (rows.length) specs()[0].status = 'paused'; return rows }
+    await run()
+    expect(specs()[0].status).toBe('paused')
+  })
+
+  it.each(['plan.md', 'tasks.md'])('does not call an approved spec tasked once %s is gone', async file => {
+    repos['acme/app']['specs/001-first/plan.md'] = '# Plan\n'
+    await run()
+    for (const stage of h.db.specStage.rows) stage.state = 'approved'
+    await run()
+    expect(specs()[0].status).toBe('tasked')
+    delete repos['acme/app'][`specs/001-first/${file}`]
+    await run()
+    expect(specs()[0].status).toBe('planned')
+  })
+
   it('carries on past a failing feature and scrubs the token from its log line', async () => {
     repos['acme/app']['specs/001-first/spec.md'] = new GitReadError('git show failed: https://org-token@git.example.com')
     repos['acme/app']['specs/002-next/spec.md'] = '# Next\n'
