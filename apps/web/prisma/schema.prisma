@@ -2548,3 +2548,88 @@ model DispatcherGap {
 
   @@unique([after, before, reason])
 }
+
+// Factory task records (docs/design/factory-logging.md). Dispatcher text in them is
+// untrusted data, scrubbed before it is stored. Usage columns of FactoryTask and
+// FactoryAttempt are null when not reported; those of FactoryTaskUsage and FactoryUsageDay
+// default to 0.
+
+model FactoryTask {
+  id                  String           @id // the dispatcher's task id
+  ref                 String?
+  repo                String
+  branch              String?
+  profile             String?
+  state               String           @default("unknown") // the dispatcher's state; unknown when only events name the task
+  summary             String?          @db.Text
+  brief               String?          @db.Text
+  prUrl               String?
+  gateState           String?
+  gateRound           Int              @default(0)
+  logTail             String?          @db.Text // last lines of live output, not a transcript
+  costUsd             Float? // the dispatcher's subscription estimate
+  inputTokens         BigInt?
+  outputTokens        BigInt?
+  cacheCreationTokens BigInt?
+  cacheReadTokens     BigInt?
+  attemptCount        Int?
+  completeness        Json             @default("{}") // { item: captured | pending | too large | purged | off | lost | not available }
+  purgedAt            DateTime? // content purged by an admin; no ingest path writes it again
+  createdAt           DateTime? // the dispatcher's times
+  updatedAt           DateTime?
+  finishedAt          DateTime?
+  firstSeenAt         DateTime         @default(now())
+  attempts            FactoryAttempt[]
+
+  @@index([repo, state])
+  @@index([state])
+  @@index([createdAt])
+  @@index([finishedAt])
+}
+
+// The usage already recorded in AgentTokenUsage for a task: the accounting baseline.
+// No relation to FactoryTask and never purged or aged out, or usage would count twice.
+model FactoryTaskUsage {
+  taskId              String @id
+  inputTokens         BigInt @default(0)
+  outputTokens        BigInt @default(0)
+  cacheCreationTokens BigInt @default(0)
+  cacheReadTokens     BigInt @default(0)
+}
+
+// The dispatcher's total for one day.
+model FactoryUsageDay {
+  day                 DateTime @id @db.Date
+  costUsd             Float    @default(0)
+  inputTokens         BigInt   @default(0)
+  outputTokens        BigInt   @default(0)
+  cacheCreationTokens BigInt   @default(0)
+  cacheReadTokens     BigInt   @default(0)
+  attempts            Int      @default(0)
+  updatedAt           DateTime @updatedAt
+}
+
+// One build, fix or review run of a task.
+model FactoryAttempt {
+  id                  String      @id @default(cuid()) // Orion's own id, new if the row is recreated; the dispatcher's key, also for the deletion list, is (taskId, n)
+  taskId              String
+  task                FactoryTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  n                   Int // the dispatcher's attempt number within the task
+  kind                String // build | fix | review
+  round               Int? // gate round
+  runner              String?
+  model               String?
+  outcome             String?
+  costUsd             Float?
+  inputTokens         BigInt?
+  outputTokens        BigInt?
+  cacheCreationTokens BigInt?
+  cacheReadTokens     BigInt?
+  startedAt           DateTime?
+  endedAt             DateTime?
+  purgedAt            DateTime?
+
+  @@unique([taskId, n])
+  @@index([startedAt])
+  @@index([endedAt])
+}
