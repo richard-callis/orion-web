@@ -150,8 +150,10 @@ export function gitReader(dir: string, remote: GitRemote, overrides: Partial<typ
       return (await git(['rev-parse', '--verify', '--quiet', `${rev}^{commit}`])).toString().trim()
     } catch (err) {
       if ((err as GitReadError).exitCode !== 1) throw err
-      // The branch is there but its commit is unreadable: a damaged cache, not a deleted branch.
-      if (rev !== ref && (await git(['for-each-ref', '--format=%(refname)', rev])).toString().split('\n').includes(rev)) {
+      // The branch is there but it or its commit is unreadable: a damaged cache, not a deleted branch.
+      // for-each-ref skips a ref file with bad content, so look for the file too.
+      if (rev !== ref && (await lstat(join(dir, rev)).then(s => s.isFile(), () => false)
+        || (await git(['for-each-ref', '--format=%(refname)', rev])).toString().split('\n').includes(rev))) {
         await rm(join(dir, 'orion-fetched'), { force: true }).catch(() => {})
         throw new GitReadError(`cache damaged: cannot read the tip of ${JSON.stringify(ref)}`)
       }

@@ -217,6 +217,10 @@ describe('gitReader', () => {
     for (let i = 0; i < 2; i++) await expect(r.readFile('main', 'a.md')).rejects.toMatchObject({ code: 'git-failed' })
     await r.fetch()
     expect(await r.readFile('main', 'a.md')).not.toBeNull()
+    writeFileSync(join(root, 'bad-tip-cache', 'refs', 'heads', 'main'), '')
+    await expect(r.readFile('main', 'a.md')).rejects.toMatchObject({ code: 'git-failed' })
+    await r.fetch()
+    expect(await r.readFile('main', 'a.md')).not.toBeNull()
   })
 
   it('prunes branches and dropped commits, and bounds the cache size', async () => {
