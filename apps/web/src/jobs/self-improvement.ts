@@ -45,14 +45,13 @@ import {
   createRequest, dispatcherConfig, isDispatcherConfigured, listRequests,
   type DispatcherOverview, type DispatcherRequest,
 } from '@/lib/dispatcher-requests'
-import { agentResolver, usageDelta, type AgentId } from '@/lib/dispatcher-usage'
+import { agentResolver, ENDED, usageDelta, type AgentId } from '@/lib/dispatcher-usage'
 import { redact } from './self-diagnosis-text'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const RETRY_AFTER_ERROR_MS = 60 * 60 * 1000
 const MAX_PROBLEM = 8000
 const MAX_EVIDENCE_TEXT = 20000
-const ENDED = ['closed', 'stuck', 'superseded']
 
 type Bug = Prisma.BugGetPayload<object>
 export interface SelfImprovementResult { skipped?: string; synced: number; sent: string | null }

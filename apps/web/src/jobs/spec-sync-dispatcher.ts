@@ -10,9 +10,10 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { listRequests, type DispatcherRequest, type DispatcherUsage } from '@/lib/dispatcher-requests'
-import { agentResolver, usageDelta } from '@/lib/dispatcher-usage'
+import { agentResolver, ENDED, usageDelta } from '@/lib/dispatcher-usage'
 
-export const ENDED = ['closed', 'stuck', 'superseded']
+/** The states sliceState maps, besides ENDED. */
+const MAPPED = ['merged', 'paused', 'running', 'requested', 'queued']
 const MAX_INT = 2_147_483_647
 const USAGE = ['input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'cost_usd', 'attempts'] as const
 
@@ -29,8 +30,8 @@ const highWater = (a: unknown, b: unknown) => Object.fromEntries(USAGE.map(k => 
 function clean(r: DispatcherRequest) {
   const gate = match(r.gate?.state, /^[a-z_-]{1,32}$/)
   return {
-    repo: r.repo, ref: r.ref, task: match(r.task_id, /^(?!__)[\w.:-]{1,128}$/), usage: r.usage,
-    created: Date.parse(r.created) || 0,
+    repo: typeof r.repo === 'string' ? r.repo : '', ref: r.ref, task: match(r.task_id, /^(?!__)[\w.:-]{1,128}$/), usage: r.usage,
+    created: typeof r.created === 'string' ? Date.parse(r.created) || 0 : 0,
     state: gate || match(r.state, /^[a-z_-]{1,32}$/),
     gated: gate !== '',
     round: gate && Number.isInteger(r.gate!.round) ? Math.floor(count(r.gate!.round)) : 0,
@@ -46,9 +47,10 @@ function sliceState(current: string, r: Request): string | null {
   if (r.state === 'merged') return 'merged'
   if (current === 'blocked' || r.state === 'paused') return null
   if (ENDED.includes(r.state)) return 'blocked'
+  if (r.gated) return 'in_review' // the state is the gate's from here on, not the build's
   if (r.state === 'running') return 'running'
   if (r.state === 'requested' || r.state === 'queued') return 'requested'
-  return r.gated || r.prUrl ? 'in_review' : null
+  return r.prUrl ? 'in_review' : null
 }
 
 async function copy(tx: Prisma.TransactionClient, requests: Request[]) {
@@ -72,7 +74,7 @@ async function copy(tx: Prisma.TransactionClient, requests: Request[]) {
   }
 
   const { input, output } = usageDelta(seen, [...current].map(([task_id, c]) => ({ task_id, usage: c.usage })))
-  const agentId = input || output ? await agentResolver('spec-sync')() : null
+  const agentId = input || output ? await agentResolver('spec-sync', tx)() : null
   if (agentId) {
     await tx.agentTokenUsage.create({ data: { agentId, taskId: null, inputTokens: Math.min(input, MAX_INT), outputTokens: Math.min(output, MAX_INT), modelId: 'dispatcher' } })
   }
@@ -83,10 +85,16 @@ async function copy(tx: Prisma.TransactionClient, requests: Request[]) {
     if (!mine.length) continue
     const newest = mine.reduce((a, b) => (b.created >= a.created ? b : a))
     const usage = [...current].filter(([, c]) => recorded && c.id === row.id).map(([task, c]) => [task, c.usage])
+    const same = row.taskId === newest.task // a new task does not inherit the old one's PR or branch
     const data = {
-      taskId: newest.task, prUrl: newest.prUrl || row.prUrl, gateState: newest.state || row.gateState, gateRound: newest.round,
-      ...(slice && { branch: newest.branch || slice.branch }),
+      taskId: newest.task, prUrl: newest.prUrl || (same ? row.prUrl : null), gateState: newest.state || row.gateState, gateRound: newest.round,
+      ...(slice && { branch: newest.branch || (same ? slice.branch : null) }),
       ...(usage.length && { usage: { ...object(row.usage), ...Object.fromEntries(usage) } as Prisma.InputJsonObject }),
+    }
+    if (data.gateState !== row.gateState) {
+      const what = `[spec-sync] ${slice ? 'slice' : 'stage'} ${row.id}: request ${newest.task}`
+      if (ENDED.includes(newest.state)) console.info(`${what} ended ${newest.state}; not re-requested`)
+      else if (!newest.gated && !newest.prUrl && !MAPPED.includes(newest.state)) console.warn(`${what} has unmapped state ${newest.state}`)
     }
     // Only sync writes these columns. State is also the owner's, so it is written on the state just read.
     const dirty = Object.entries(data).some(([k, v]) => !isDeepStrictEqual((row as Record<string, unknown>)[k], v))
@@ -104,16 +112,15 @@ async function copy(tx: Prisma.TransactionClient, requests: Request[]) {
   }
 }
 
-/** False when there was something to copy and the dispatcher could not be read. */
-export async function copyDispatcherState(): Promise<boolean> {
+/** Copies nothing when the dispatcher cannot be read: that is logged here and is not a failure of spec-sync. */
+export async function copyDispatcherState(): Promise<void> {
   const sent = { where: { dispatcherRef: { not: null } }, select: { id: true } }
-  if (!(await prisma.specStage.findFirst(sent)) && !(await prisma.specSlice.findFirst(sent))) return true
+  if (!(await prisma.specStage.findFirst(sent)) && !(await prisma.specSlice.findFirst(sent))) return
   const listed = await listRequests()
   if (!listed.ok) {
     console.warn(`[spec-sync] dispatcher not read: ${listed.reason}${listed.status ? ` (HTTP ${listed.status})` : ''}`)
-    return false
+    return
   }
   const requests = listed.overview.requests.map(clean).filter(r => r.task)
   await prisma.$transaction(tx => copy(tx, requests), { timeout: 30_000 })
-  return true
 }

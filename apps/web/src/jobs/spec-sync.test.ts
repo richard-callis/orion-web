@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
-const h = vi.hoisted(() => ({ db: {} as Record<string, any>, writes: [] as string[], minutes: 2, list: vi.fn() }))
+const h = vi.hoisted(() => ({ db: {} as Record<string, any>, writes: [] as string[], sql: [] as string[], minutes: 2, list: vi.fn() }))
 vi.mock('@/lib/dispatcher-requests', async actual => ({ ...await actual<object>(), listRequests: h.list }))
 vi.mock('@/lib/db', () => ({ prisma: h.db }))
 vi.mock('@/lib/git-provider', () => ({ getGitProviderConfig: vi.fn(async () => ({ token: 'org-token' })) }))
@@ -76,8 +76,19 @@ const logged = () => JSON.stringify([...vi.mocked(console.error).mock.calls, ...
 let lock: Promise<void>
 const transaction = async (fn: (tx: any) => Promise<unknown>) => {
   let free = () => {}
-  const tx = { ...h.db, $executeRaw: async () => { const held = lock; lock = new Promise(done => { free = done }); await held } }
-  try { return await fn(tx) } finally { free() }
+  const undo: (() => void)[] = []
+  // What is written through tx is undone if the transaction throws; a write through prisma stays.
+  const inTx = (t: any) => {
+    const tracked = (write: (args: any) => Promise<unknown>) => (args: any) => {
+      const before = t.rows.map((r: any) => [r, { ...r }])
+      undo.push(() => t.rows.splice(0, Infinity, ...before.map(([r, old]: any) => { for (const k in r) delete r[k]; return Object.assign(r, old) })))
+      return write(args)
+    }
+    return { ...t, create: tracked(t.create), update: tracked(t.update), updateMany: tracked(t.updateMany) }
+  }
+  const tx = { ...h.db, agentTokenUsage: inTx(h.db.agentTokenUsage), specStage: inTx(h.db.specStage), specSlice: inTx(h.db.specSlice),
+    $executeRaw: async (sql: TemplateStringsArray) => { h.sql.push(sql.join('?')); const held = lock; lock = new Promise(done => { free = done }); await held } }
+  try { return await fn(tx) } catch (e) { undo.reverse().forEach(u => u()); throw e } finally { free() }
 }
 /** A dispatcher request, and the overview that lists it. */
 const request = (ref: string, over: object = {}) => ({
@@ -103,6 +114,7 @@ beforeEach(() => {
   h.db.agent.rows.push({ id: 'alpha-id', name: 'Alpha' })
   Object.assign(h.db, { spec: table('spec', { status: 'requested', source: 'unknown' }), specStage: table('specStage', { dispatcherRef: null, pendingAction: 'none' }), specSlice: table('specSlice', { state: 'waiting', dispatcherRef: null }), factoryRepo: table('factoryRepo'), sourceHealth: table('sourceHealth') })
   h.writes.length = 0
+  h.sql.length = 0
   h.minutes = 2
   vi.stubEnv('DISPATCHER_REQUESTS_URL', 'https://dispatcher.example.com')
   vi.stubEnv('DISPATCHER_REQUESTS_TOKEN', 'dispatcher-token')
@@ -389,6 +401,7 @@ describe('spec-sync dispatcher copy', () => {
       request('sk-2', { state: 'paused', pr_url: 'javascript:alert(1)' }),
       request('sk-unknown'), request('sk-1', { repo: 'acme/elsewhere', task_id: 't-other' }),
       request('sk-2', { task_id: '__proto__' }),
+      request('sk-1', { task_id: 't-odd', repo: { toString: 1, valueOf: 1 }, created: { toString: 1, valueOf: 1 } }),
     )
     for (let i = 0; i < 3; i++) expect(await run()).toBe('ok')
     expect(s1).toMatchObject({ state: 'merged', gateState: 'merged', gateRound: 2, taskId: 't-sk-1', branch: 'sk-1', prUrl: 'https://git.example.com/pr/1' })
@@ -396,6 +409,10 @@ describe('spec-sync dispatcher copy', () => {
     expect(s2.prUrl).toBeFalsy()
     expect(used()).toEqual([['alpha-id', 230, 100, 'dispatcher']])
     expect(specs()[0].status).toBe('in progress')
+    expect(h.sql[0]).toContain('pg_advisory_xact_lock')
+    h.writes.length = 0
+    await run()
+    expect(h.writes).toEqual(['sourceHealth'])
   })
 
   it('counts growth once, also across overlapping syncs and an older read', async () => {
@@ -455,15 +472,155 @@ describe('spec-sync dispatcher copy', () => {
   })
 
   it.each([
-    ['refuses', () => h.list.mockResolvedValue({ ok: false, reason: 'disabled', status: 404 })],
-    ['fails', () => h.list.mockRejectedValue(new Error('down'))],
-  ])('still syncs specs, without advancing health, when the dispatcher %s', async (_what, break_) => {
+    ['refuses', { ok: false, reason: 'disabled', status: 404 }],
+    ['cannot be reached', { ok: false, reason: 'error' }],
+  ])('still syncs specs, and advances health, when the dispatcher %s', async (_what, reply) => {
     await sent()
-    break_()
+    h.list.mockResolvedValue(reply)
+    repos['acme/app']['specs/002-next/spec.md'] = '# Next\n'
+    expect(await runSpecSync(new Date(9000), open)).toBe('ok')
+    expect(specs()).toHaveLength(2)
+    expect(h.db.sourceHealth.rows[0].lastSeenAt).toEqual(new Date(9000))
+  })
+
+  it('still syncs specs, without advancing health, when the copy itself throws', async () => {
+    await sent()
+    h.db.$transaction = async () => { throw new Error('row with a private-key') }
     repos['acme/app']['specs/002-next/spec.md'] = '# Next\n'
     expect(await runSpecSync(new Date(9000), open)).toBe('failed')
     expect(specs()).toHaveLength(2)
     expect(h.db.sourceHealth.rows[0].lastSeenAt).toEqual(new Date(1000))
+    expect(logged()).toContain('dispatcher copy: Error')
+    expect(logged()).not.toContain('private-key')
+  })
+
+  it('records usage exactly once when a baseline write fails', async () => {
+    await sent()
+    listing(request('sk-1'), request('sk-2'))
+    const update = h.db.specSlice.update
+    h.db.specSlice.update = vi.fn(update).mockImplementationOnce(update).mockRejectedValueOnce(new Error('db gone'))
+    expect(await run()).toBe('failed')
+    expect(used()).toEqual([])
+    await run()
+    await run()
+    expect(used()).toEqual([['alpha-id', 230, 100, 'dispatcher']])
+  })
+
+  const PR = 'https://git.example.com/pr/1'
+  const newer = { task_id: 't-new', created: '2026-02-01T00:00:00Z' }
+
+  it('leaves a slice alone while its request is paused', async () => {
+    const [s1, s2] = await sent()
+    s2.state = 'running'
+    listing(request('sk-1', { state: 'paused', pr_url: PR }), request('sk-2', { state: 'paused', pr_url: PR }))
+    await run()
+    expect([s1.state, s2.state]).toEqual(['requested', 'running'])
+  })
+
+  it.each(['requested', 'queued'])('moves a running slice back to requested when its request is %s', async state => {
+    const [s1] = await sent()
+    s1.state = 'running'
+    listing(request('sk-1', { state }))
+    await run()
+    expect(s1.state).toBe('requested')
+  })
+
+  it('puts a slice with a gate, or a finished build with a PR, in review', async () => {
+    const [s1, s2] = await sent()
+    listing(request('sk-1', { gate: { state: 'approved', round: 1 } }), request('sk-2', { state: 'done', pr_url: PR }))
+    await run()
+    expect([s1.state, s2.state]).toEqual(['in_review', 'in_review'])
+  })
+
+  it.each(['running', 'queued', 'requested'])('reads a gate state of %s as review, not as the build', async state => {
+    const [s1] = await sent()
+    listing(request('sk-1', { state: 'done', gate: { state, round: 1 } }))
+    await run()
+    expect(s1.state).toBe('in_review')
+  })
+
+  it.each(['running', 'stuck'])('never moves a merged or skipped slice on %s', async state => {
+    const [s1, s2] = await sent()
+    s1.state = 'merged'
+    s2.state = 'skipped'
+    listing(request('sk-1', { state }), request('sk-2', { state }))
+    await run()
+    expect([s1.state, s2.state]).toEqual(['merged', 'skipped'])
+  })
+
+  it.each([false, true])('follows the newest request of a ref (listed first: %s)', async first => {
+    const [s1] = await sent()
+    const requests = [request('sk-1', { task_id: 't-old', state: 'closed' }), request('sk-1', newer)]
+    listing(...(first ? requests.reverse() : requests))
+    await run()
+    expect(s1).toMatchObject({ state: 'running', taskId: 't-new' })
+  })
+
+  it('keeps the PR and branch of the same task only', async () => {
+    const [s1] = await sent()
+    listing(request('sk-1', { pr_url: PR }))
+    await run()
+    listing(request('sk-1', { branch: null }))
+    await run()
+    expect(s1).toMatchObject({ prUrl: PR, branch: 'sk-1' })
+    s1.dispatcherRef = 'sk-again'
+    listing(request('sk-again', { branch: null }))
+    await run()
+    expect(s1).toMatchObject({ taskId: 't-sk-again', prUrl: null, branch: null })
+  })
+
+  it('logs an ended or unmapped request once', async () => {
+    await sent()
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    listing(request('sk-1', { state: 'closed' }), request('sk-2', { state: 'failed' }))
+    await run()
+    await run()
+    expect(info.mock.calls).toEqual([['[spec-sync] slice specSlice0: request t-sk-1 ended closed; not re-requested']])
+    expect(vi.mocked(console.warn).mock.calls).toEqual([['[spec-sync] slice specSlice1: request t-sk-2 has unmapped state failed']])
+  })
+
+  it.each([
+    ['has a pending action', { pendingAction: 'resend' }, {}],
+    ['ended', {}, { gate: { state: 'closed', round: 1 } }],
+    ['merged', {}, { gate: { state: 'merged', round: 1 } }],
+  ])('does not move a requested stage to running when it %s', async (_what, stage, reply) => {
+    await run()
+    await h.db.specStage.create({ data: { specId: specs()[0].id, stage: 'plan', state: 'requested', dispatcherRef: 'sk-plan', ...stage } })
+    listing(request('sk-plan', reply))
+    await run()
+    expect(h.db.specStage.rows.find((s: any) => s.stage === 'plan')).toMatchObject({ state: 'requested', taskId: 't-sk-plan' })
+  })
+
+  it('marks a stage ready once its request merged and its file is on main', async () => {
+    await run()
+    const [spec, tasks] = h.db.specStage.rows
+    Object.assign(spec, { state: 'requested', dispatcherRef: 'sk-spec' })
+    Object.assign(tasks, { state: 'running', gateState: 'merged', pendingAction: 'request_changes' })
+    listing(request('sk-spec'))
+    await run()
+    expect(spec.state).toBe('running')
+    listing(request('sk-spec', { gate: { state: 'merged', round: 1 } }))
+    await run()
+    expect([spec.state, tasks.state]).toEqual(['ready', 'running'])
+  })
+
+  it('blocks a spec without a feature dir while its stage request is stuck', async () => {
+    await h.db.spec.create({ data: { id: 'new', repo: 'acme/app', featureDir: null, title: 'New' } })
+    await h.db.specStage.create({ data: { specId: 'new', stage: 'spec', state: 'requested', dispatcherRef: 'sk-new' } })
+    const status = () => specs().find((s: any) => s.id === 'new').status
+    const stage = h.db.specStage.rows[0]
+    listing(request('sk-new', { state: 'stuck' }))
+    await run()
+    expect(status()).toBe('blocked')
+    stage.pendingAction = 'resend'
+    await run()
+    expect(status()).toBe('requested')
+    stage.pendingAction = 'none'
+    await run()
+    expect(status()).toBe('blocked')
+    listing(request('sk-new', { state: 'stuck' }), request('sk-new', newer))
+    await run()
+    expect(status()).toBe('requested')
   })
 
   it('does not ask the dispatcher while nothing was sent', async () => {
