@@ -1,7 +1,7 @@
 /**
  * spec-sync (SK-W6, docs/design/spec-driven-factory.md §3.1, §4.1): reads specs/ on main of the
- * dispatcher client's repo and of each FactoryRepo row and upserts Orion's read model. It writes only
- * to Orion's DB and runs whether or not factory.enabled is on. Off until the dispatcher client and the
+ * dispatcher client's repo and of each FactoryRepo row and upserts Orion's read model, and copies the
+ * dispatcher's state and usage onto it (./spec-sync-dispatcher.ts). It writes only to Orion's DB and runs whether or not factory.enabled is on. Off until the dispatcher client and the
  * git provider are configured. Repo text is untrusted: parsed by lib/specs/parse.ts, never logged.
  *
  * A duplicate NNN needs no column: it is recomputed from featureDir on every sync and shows as status
@@ -24,6 +24,7 @@ import { fetchSpecRepo, SpecKeyError } from '@/lib/specs/deploy-key'
 import { assertSlug, GitReadError, LIMITS as GIT_LIMITS } from '@/lib/specs/git-reader'
 import { parseClarifications, parseFeatureDir, parseTasks, parseTitle } from '@/lib/specs/parse'
 import { deriveSpecStatus, type SpecFacts } from '@/lib/specs/status'
+import { copyDispatcherState, ENDED } from './spec-sync-dispatcher'
 
 type Reader = Pick<Awaited<ReturnType<typeof fetchSpecRepo>>, 'listFiles' | 'readFile' | 'history'>
 
@@ -120,11 +121,13 @@ async function syncFeature(reader: Reader, repo: string, dir: string) {
   return { clarifications, title, onMain: !!(spec && plan && tasks), specSha: spec?.sha ?? null, lastSyncedSha }
 }
 
-type StatusRow = { status: string; stages: { stage: string; state: string }[]; slices: { state: string }[] }
+type StatusRow = { status: string; stages: { stage: string; state: string; gateState?: string | null }[]; slices: { state: string }[] }
 
 function statusOf(row: StatusRow, clarifications: SpecFacts['clarifications'], blocked: boolean, docsPrMerged: boolean) {
+  // A stage request that ended without a result blocks the spec too (§3.1).
+  const stuck = row.stages.some(s => (s.state === 'requested' || s.state === 'running') && ENDED.includes(s.gateState ?? ''))
   return deriveSpecStatus({
-    stages: row.stages as SpecFacts['stages'], slices: row.slices as SpecFacts['slices'], clarifications, blocked,
+    stages: row.stages as SpecFacts['stages'], slices: row.slices as SpecFacts['slices'], clarifications, blocked: blocked || stuck,
     docsPrMerged,
     // Spec.status itself stores these between syncs (no column, §3.1): whatever reopens, re-approves or
     // resumes a spec (SK-W7 and later) must reset Spec.status in the same transaction.
@@ -208,7 +211,9 @@ export async function runSpecSync(now = new Date(), open = openRepo): Promise<'o
     return 'off'
   }
   const rows = await prisma.factoryRepo.findMany({ select: { slug: true } })
-  let failed = 0
+  // Before the repos are read, so each Spec.status below is derived from the copied states.
+  const copied = await copyDispatcherState().catch(e => console.error(`[spec-sync] dispatcher copy: ${describe(e, git.token)}`))
+  let failed = copied ? 0 : 1
   for (const slug of new Set([dispatcher.repo, ...rows.map(r => r.slug)])) {
     let name = 'configured repo or FactoryRepo row' // a bad value may be a URL with credentials
     try {

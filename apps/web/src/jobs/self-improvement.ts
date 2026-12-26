@@ -22,7 +22,7 @@
  * reopens the Bug ("regressed") if the same fault shows up after the fix is
  * deployed (it allows a 30 min deploy grace after the "fix:" note).
  *
- * Token accounting: usage deltas (not totals) go to AgentTokenUsage via
+ * Token accounting (lib/dispatcher-usage.ts): usage deltas (not totals) go to AgentTokenUsage via
  * recordTokenUsage under the Alpha system agent (modelId "dispatcher"). Alpha is
  * the coordinator that hands work to other agents, and a new agent would need a
  * seed entry with prompts. Input = input + cache creation + cache read tokens.
@@ -43,19 +43,18 @@ import { prisma } from '@/lib/db'
 import { recordTokenUsage } from '@/lib/token-budget'
 import {
   createRequest, dispatcherConfig, isDispatcherConfigured, listRequests,
-  type DispatcherOverview, type DispatcherRequest, type DispatcherUsage,
+  type DispatcherOverview, type DispatcherRequest,
 } from '@/lib/dispatcher-requests'
+import { agentResolver, usageDelta, type AgentId } from '@/lib/dispatcher-usage'
 import { redact } from './self-diagnosis-text'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const RETRY_AFTER_ERROR_MS = 60 * 60 * 1000
-const TOKEN_AGENT = 'Alpha'
 const MAX_PROBLEM = 8000
 const MAX_EVIDENCE_TEXT = 20000
 const ENDED = ['closed', 'stuck', 'superseded']
 
 type Bug = Prisma.BugGetPayload<object>
-type AgentId = () => Promise<string | null>
 export interface SelfImprovementResult { skipped?: string; synced: number; sent: string | null }
 
 let warnedNotConfigured = false
@@ -65,34 +64,15 @@ const atLimit = (used: unknown, max: unknown) => !(typeof used === 'number' && N
 const limitReached = (o: DispatcherOverview) =>
   o.paused || atLimit(o.open, o.max_open) || atLimit(o.last_24h, o.max_per_day) || atLimit(o.usd_last_24h, o.max_usd_per_day)
 
-const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
-const grew = (cur: Partial<DispatcherUsage> | null, prev: unknown, k: keyof DispatcherUsage) =>
-  Math.max(0, num(cur?.[k]) - num((prev as Partial<DispatcherUsage> | null)?.[k]))
-
 // Key order does not matter (a JSON column does not keep it), so equal values compare equal.
 const canon = (v: unknown) => JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x))
 
 const storedUsage = (bug: Bug): Record<string, unknown> =>
   bug.fixUsage && typeof bug.fixUsage === 'object' && !Array.isArray(bug.fixUsage) ? (bug.fixUsage as Record<string, unknown>) : {}
 
-/** Looks the Alpha agent up once per run, only when there is something to record. */
-function agentResolver(): AgentId {
-  let found: Promise<string | null> | undefined
-  return () => (found ??= prisma.agent.findUnique({ where: { name: TOKEN_AGENT }, select: { id: true } }).then(agent => {
-    if (!agent) console.warn(`[self-improvement] agent ${TOKEN_AGENT} not found; dispatcher token usage is not recorded yet`)
-    return agent?.id ?? null
-  }))
-}
-
 /** Records the usage growth of every task of this Bug since its stored baseline. Returns false when it could not be recorded. */
 async function recordUsageDelta(bug: Bug, requests: DispatcherRequest[], agentId: AgentId): Promise<boolean> {
-  const prev = storedUsage(bug)
-  let input = 0, output = 0
-  for (const r of requests) {
-    const before = prev[r.task_id]
-    input += grew(r.usage, before, 'input_tokens') + grew(r.usage, before, 'cache_creation_input_tokens') + grew(r.usage, before, 'cache_read_input_tokens')
-    output += grew(r.usage, before, 'output_tokens')
-  }
+  const { input, output } = usageDelta(storedUsage(bug), requests)
   if (input === 0 && output === 0) return true
   const id = await agentId()
   if (!id) return false
@@ -192,7 +172,7 @@ export async function runSelfImprovement(now = new Date()): Promise<SelfImprovem
   const byRef = new Map<string, DispatcherRequest[]>()
   for (const r of overview.requests) if (r.repo === repo) byRef.set(r.ref, [...(byRef.get(r.ref) ?? []), r])
   const bugs = await prisma.bug.findMany({ where: { source: 'self-diagnosis', id: { in: [...byRef.keys()] } } })
-  const agentId = agentResolver()
+  const agentId = agentResolver('self-improvement')
   let synced = 0
   for (const bug of bugs) {
     try {

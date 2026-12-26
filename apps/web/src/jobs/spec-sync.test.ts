@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
-const h = vi.hoisted(() => ({ db: {} as Record<string, any>, writes: [] as string[], minutes: 2 }))
+const h = vi.hoisted(() => ({ db: {} as Record<string, any>, writes: [] as string[], minutes: 2, list: vi.fn() }))
+vi.mock('@/lib/dispatcher-requests', async actual => ({ ...await actual<object>(), listRequests: h.list }))
 vi.mock('@/lib/db', () => ({ prisma: h.db }))
 vi.mock('@/lib/git-provider', () => ({ getGitProviderConfig: vi.fn(async () => ({ token: 'org-token' })) }))
 vi.mock('@/lib/specs/deploy-key', () => ({ SpecKeyError: class extends Error {}, fetchSpecRepo: vi.fn() }))
@@ -16,6 +17,7 @@ const matches = (row: any, where: any): boolean => Object.entries<any>(where).ev
   if (k.includes('_')) return matches(row, v) // a compound unique key
   if (v?.every) return h.db[relations[k]].rows.filter((c: any) => c.specId === row.id).every((c: any) => matches(c, v.every))
   if (v?.in) return v.in.includes(row[k])
+  if (v?.not === null && !v.notIn) return row[k] != null
   if (v?.notIn) return !v.notIn.includes(row[k]) && !(v.not === null && row[k] == null)
   return row[k] === v
 })
@@ -35,7 +37,7 @@ function table(name: string, defaults: object = {}) {
     },
     updateMany: async ({ where, data }: any) => { for (const r of rows.filter(r => matches(r, where))) await update({ where: { id: r.id }, data }) },
     findMany: async ({ where = {}, include }: any = {}) => rows.filter(r => matches(r, where)).map(r => include
-      ? { ...r, stages: h.db.specStage.rows.filter((s: any) => s.specId === r.id), slices: h.db.specSlice.rows.filter((s: any) => s.specId === r.id) }
+      ? include.spec ? { ...r, spec: h.db.spec.rows.find((s: any) => s.id === r.specId) } : { ...r, stages: h.db.specStage.rows.filter((s: any) => s.specId === r.id), slices: h.db.specSlice.rows.filter((s: any) => s.specId === r.id) }
       : { ...r }),
     upsert: async ({ where, update: data, create: fresh }: any) => (await find({ where })) ? update({ where, data }) : create({ data: fresh }),
     deleteMany: async ({ where }: any) => {
@@ -70,8 +72,36 @@ const stages = () => h.db.specStage.rows.map((s: any) => [s.stage, s.state])
 const sliceKeys = () => h.db.specSlice.rows.map((s: any) => s.key)
 const logged = () => JSON.stringify([...vi.mocked(console.error).mock.calls, ...vi.mocked(console.warn).mock.calls])
 
+// The advisory lock: $executeRaw waits for the transaction holding it, which frees it when it ends.
+let lock: Promise<void>
+const transaction = async (fn: (tx: any) => Promise<unknown>) => {
+  let free = () => {}
+  const tx = { ...h.db, $executeRaw: async () => { const held = lock; lock = new Promise(done => { free = done }); await held } }
+  try { return await fn(tx) } finally { free() }
+}
+/** A dispatcher request, and the overview that lists it. */
+const request = (ref: string, over: object = {}) => ({
+  ref, repo: 'acme/app', branch: ref, created: '2026-01-01T00:00:00Z', task_id: `t-${ref}`, state: 'running', pr_url: null, gate: null,
+  usage: { cost_usd: 1, input_tokens: 100, output_tokens: 50, cache_creation_input_tokens: 10, cache_read_input_tokens: 5, attempts: 1 }, ...over,
+})
+const listing = (...requests: object[]) => h.list.mockResolvedValue({ ok: true, overview: { requests } })
+const used = () => h.db.agentTokenUsage.rows.map((u: any) => [u.agentId, u.inputTokens, u.outputTokens, u.modelId])
+/** A first sync, then S1 and S2 as sent under refs sk-1 and sk-2. */
+const sent = async () => {
+  await run()
+  const [s1, s2] = h.db.specSlice.rows
+  Object.assign(s1, { dispatcherRef: 'sk-1', state: 'requested' })
+  Object.assign(s2, { dispatcherRef: 'sk-2', state: 'requested' })
+  return [s1, s2]
+}
+
 beforeEach(() => {
-  Object.assign(h.db, { spec: table('spec', { status: 'requested', source: 'unknown' }), specStage: table('specStage', { dispatcherRef: null }), specSlice: table('specSlice', { state: 'waiting', dispatcherRef: null }), factoryRepo: table('factoryRepo'), sourceHealth: table('sourceHealth') })
+  lock = Promise.resolve()
+  h.list.mockReset()
+  listing()
+  Object.assign(h.db, { $transaction: transaction, agent: table('agent'), agentTokenUsage: table('agentTokenUsage') })
+  h.db.agent.rows.push({ id: 'alpha-id', name: 'Alpha' })
+  Object.assign(h.db, { spec: table('spec', { status: 'requested', source: 'unknown' }), specStage: table('specStage', { dispatcherRef: null, pendingAction: 'none' }), specSlice: table('specSlice', { state: 'waiting', dispatcherRef: null }), factoryRepo: table('factoryRepo'), sourceHealth: table('sourceHealth') })
   h.writes.length = 0
   h.minutes = 2
   vi.stubEnv('DISPATCHER_REQUESTS_URL', 'https://dispatcher.example.com')
@@ -348,5 +378,97 @@ describe('spec-sync', () => {
     expect(job).toHaveBeenCalledTimes(1)
     finish()
     await first
+  })
+})
+
+describe('spec-sync dispatcher copy', () => {
+  it('copies state, PR, gate and usage per ref, ignoring unknown refs and other repos, once however often it runs', async () => {
+    const [s1, s2] = await sent()
+    listing(
+      request('sk-1', { state: 'done', gate: { state: 'merged', round: 2 }, pr_url: 'https://git.example.com/pr/1' }),
+      request('sk-2', { state: 'paused', pr_url: 'javascript:alert(1)' }),
+      request('sk-unknown'), request('sk-1', { repo: 'acme/elsewhere', task_id: 't-other' }),
+      request('sk-2', { task_id: '__proto__' }),
+    )
+    for (let i = 0; i < 3; i++) expect(await run()).toBe('ok')
+    expect(s1).toMatchObject({ state: 'merged', gateState: 'merged', gateRound: 2, taskId: 't-sk-1', branch: 'sk-1', prUrl: 'https://git.example.com/pr/1' })
+    expect(s2).toMatchObject({ state: 'requested', gateState: 'paused', usage: { 't-sk-2': { input_tokens: 100, cost_usd: 1 } } })
+    expect(s2.prUrl).toBeFalsy()
+    expect(used()).toEqual([['alpha-id', 230, 100, 'dispatcher']])
+    expect(specs()[0].status).toBe('in progress')
+  })
+
+  it('counts growth once, also across overlapping syncs and an older read', async () => {
+    await sent()
+    listing(request('sk-1'))
+    await Promise.all([run(), run()])
+    listing(request('sk-1', { usage: { input_tokens: 130, output_tokens: 60 } }))
+    await Promise.all([run(), run()])
+    listing(request('sk-1')) // an older read commits late
+    await run()
+    listing(request('sk-1', { usage: { input_tokens: 130, output_tokens: 60 } }))
+    await run()
+    expect(used()).toEqual([['alpha-id', 115, 50, 'dispatcher'], ['alpha-id', 30, 10, 'dispatcher']])
+  })
+
+  it('counts a task once when two rows carry its ref', async () => {
+    const [, s2] = await sent()
+    s2.dispatcherRef = 'sk-1'
+    listing(request('sk-1'))
+    await run()
+    await run()
+    expect(used()).toEqual([['alpha-id', 115, 50, 'dispatcher']])
+  })
+
+  it('keeps the baseline until Alpha exists', async () => {
+    const [s1] = await sent()
+    listing(request('sk-1'))
+    const alpha = h.db.agent.rows.pop()
+    await run()
+    expect(s1).toMatchObject({ state: 'running' })
+    expect(s1.usage).toBeUndefined()
+    h.db.agent.rows.push(alpha)
+    await run()
+    expect(used()).toEqual([['alpha-id', 115, 50, 'dispatcher']])
+  })
+
+  it('moves a requested stage to running, and blocks the spec when its request is stuck', async () => {
+    await run()
+    Object.assign(h.db.specStage.rows[0], { state: 'requested', dispatcherRef: 'sk-spec' })
+    listing(request('sk-spec'))
+    await run()
+    expect(h.db.specStage.rows[0]).toMatchObject({ state: 'running', taskId: 't-sk-spec' })
+    expect(specs()[0].status).toBe('requested')
+    listing(request('sk-spec', { state: 'stuck' }))
+    await run()
+    expect(specs()[0].status).toBe('blocked')
+  })
+
+  it.each(['closed', 'stuck', 'superseded'])('blocks a %s slice and leaves it blocked', async state => {
+    const [s1] = await sent()
+    listing(request('sk-1', { state }))
+    await run()
+    listing(request('sk-1'))
+    await run()
+    expect(s1.state).toBe('blocked')
+    expect(specs()[0].status).toBe('blocked')
+  })
+
+  it.each([
+    ['refuses', () => h.list.mockResolvedValue({ ok: false, reason: 'disabled', status: 404 })],
+    ['fails', () => h.list.mockRejectedValue(new Error('down'))],
+  ])('still syncs specs, without advancing health, when the dispatcher %s', async (_what, break_) => {
+    await sent()
+    break_()
+    repos['acme/app']['specs/002-next/spec.md'] = '# Next\n'
+    expect(await runSpecSync(new Date(9000), open)).toBe('failed')
+    expect(specs()).toHaveLength(2)
+    expect(h.db.sourceHealth.rows[0].lastSeenAt).toEqual(new Date(1000))
+  })
+
+  it('does not ask the dispatcher while nothing was sent', async () => {
+    await run()
+    await run()
+    expect(h.list).not.toHaveBeenCalled()
   })
 })
