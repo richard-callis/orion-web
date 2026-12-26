@@ -24,6 +24,7 @@ import { getSetting } from '@/lib/settings-registry'
 import { fetchSpecRepo, SpecKeyError } from '@/lib/specs/deploy-key'
 import { assertSlug, GitReadError, LIMITS as GIT_LIMITS } from '@/lib/specs/git-reader'
 import { parseClarifications, parseFeatureDir, parseTasks, parseTitle } from '@/lib/specs/parse'
+import { boundShas, isStale } from '@/lib/specs/planner'
 import { deriveSpecStatus, type SpecFacts } from '@/lib/specs/status'
 import { copyDispatcherState } from './spec-sync-dispatcher'
 
@@ -78,7 +79,7 @@ async function syncRepoRow(reader: Reader, slug: string, now: Date) {
 }
 
 /** Upserts one feature dir's Spec, stages and slices. Status is set afterwards, over all of the repo's specs. */
-async function syncFeature(reader: Reader, repo: string, dir: string) {
+async function syncFeature(reader: Reader, repo: string, dir: string, files: Awaited<ReturnType<Reader['listFiles']>>) {
   const read = (name: string) => readText(reader, `specs/${dir}/${name}`)
   const [spec, plan, tasks] = [await read('spec.md'), await read('plan.md'), await read('tasks.md')]
   const clarifications = typeof spec?.text === 'string' ? parseClarifications(spec.text) : { ok: false as const, errors: [] }
@@ -93,11 +94,19 @@ async function syncFeature(reader: Reader, repo: string, dir: string) {
     row = await prisma.spec.findUniqueOrThrow({ where: { id } })
   }
   const specId = row.id
+  // Approvals are bound to blob shas (§3.1) until a slice is sent: its ticks then change tasks.md, and
+  // the post-merge check of §3.7 (SK-W8) takes over.
+  const sent = await prisma.specSlice.findFirst({ where: { specId, dispatcherRef: { not: null } } })
 
   const stages = [['spec', spec, clarifications.ok], ['plan', plan, typeof plan?.text === 'string'], ['tasks', tasks, parsed?.ok]] as const
   for (const [stage, file, ok] of stages) {
     const old = await prisma.specStage.findUnique({ where: { specId_stage: { specId, stage } } })
-    // Only sync's own two states are rewritten or deleted: requests and approvals belong to others.
+    if (!sent && old?.state === 'approved' && isStale(old.approvedShas, boundShas(files, dir, stage))) {
+      // Conditional on the approval just read, so one given meanwhile survives.
+      await prisma.specStage.updateMany({ where: { id: old.id, state: 'approved', approvedAt: old.approvedAt }, data: { state: 'stale' } })
+      continue
+    }
+    // Otherwise only sync's own two states are rewritten or deleted: requests and approvals belong to others.
     // The exception: a requested or running stage whose request merged takes the state of its file.
     // Whoever sends a stage again must clear gateState (§3.1).
     if (!file) {
@@ -171,13 +180,14 @@ async function syncUnlanded() {
 async function syncRepo(reader: Reader, slug: string, now: Date, token: string): Promise<number> {
   await syncRepoRow(reader, slug, now)
   const dirs = new Map<string, number>()
-  for (const f of await reader.listFiles('main', 'specs')) {
+  const files = await reader.listFiles('main', 'specs')
+  for (const f of files) {
     const feature = parseFeatureDir(f.path)
     if (feature && f.path !== `specs/${feature.dir}`) dirs.set(feature.dir, feature.number) // not a plain file
   }
   const read = new Map<string, Awaited<ReturnType<typeof syncFeature>>>()
   for (const dir of [...dirs.keys()].sort()) {
-    try { read.set(dir, await syncFeature(reader, slug, dir)) } catch (e) { console.error(`[spec-sync] ${slug} specs/${dir}: ${describe(e, token)}`) }
+    try { read.set(dir, await syncFeature(reader, slug, dir, files)) } catch (e) { console.error(`[spec-sync] ${slug} specs/${dir}: ${describe(e, token)}`) }
   }
 
   const rows = await prisma.spec.findMany({
