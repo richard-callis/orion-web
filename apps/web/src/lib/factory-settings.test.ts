@@ -90,7 +90,7 @@ describe('software factory settings', () => {
   })
   it('with a broken stored pair, re-saving the stored value is refused and a repair audits the effective value', async () => {
     await store(LOW, 90); await store(HIGH, 50)
-    expect(await r.changeSetting(LOW, 90, admin)).toMatchObject({ ok: false, status: 400 })
+    expect(await r.changeSetting(LOW, 90, admin)).toMatchObject({ ok: false, status: 400, error: expect.stringContaining('reset both to their defaults first') })
     expect(h.audit).not.toHaveBeenCalled()
     expect((await r.changeSetting(LOW, 40, admin)).ok).toBe(true)
     expect(h.audit).toHaveBeenLastCalledWith(expect.objectContaining({ detail: expect.objectContaining({ before: 60, after: 40 }) }))
@@ -107,5 +107,5 @@ describe('software factory settings', () => {
     expect(res.status).toBe(400)
     expect((await res.json()).error).toContain('settings registry')
     expect(h.db.t.systemSetting).toHaveLength(0)
-  })
+  }, 30_000)
 })

@@ -183,7 +183,7 @@ export async function changeSetting(key: string, value: unknown, actor: Actor, m
   // A reset may still repair one side of a pair that is already broken.
   if (!(await pairOk(d, value)) && !(meta.reset && !(await pairOk(d, before)))) {
     const o = (await pairOther(d))!
-    return { ok: false, status: 400, error: `${LOW} must be below ${HIGH} (${o.key} is ${o.stored ? 'stored as' : 'at its default'} ${o.value}; change that one first)` }
+    return { ok: false, status: 400, error: `${LOW} must be below ${HIGH} (${!valid && validSetting(d, stored) ? 'the stored pair already breaks this; reset both to their defaults first' : `${o.key} is ${o.stored ? 'stored as' : 'at its default'} ${o.value}; change that one first`})` }
   }
   await writeRaw(d, value)
   cache.clear()
