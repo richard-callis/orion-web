@@ -346,18 +346,18 @@ All keys are seeded by the installer; defaults are data, not code. Ranges are va
 | `factory.approval.spec` / `.plan` / `.tasks` | true / true / true | Human click required before the next stage. "Never skippable" cases of §3.4 ignore `false` |
 | `factory.smallFix.enabled` | true | Bug-extension path on or off |
 | `factory.smallFix.maxAddedLines` / `.maxFiles` | 60 / 3 | 1–200 / 1–10. The threshold of §3.5 |
-| `factory.smallFix.sources` | `["bug","admin"]` | Who may use the small path |
+| `factory.smallFix.sources` | `["bug","admin"]` | Who may use the small path; a list drawn from `bug`, `admin` |
 | `factory.slice.maxAddedLines` | 300 | 50–600. Planner refuses a larger slice (Article VII) |
 | `factory.parallel.maxSlices` | 2 | 1–5 slices of one spec at once |
 | `factory.parallel.maxSpecsInProgress` | 2 | 1–10 specs dispatching slices at once |
-| `factory.stage.<stage>.model` / `.effort` | model empty = the dispatcher's default model; effort `medium`, for every stage | Hints; a non-empty model must be on the dispatcher's allow-list, which accepts nothing else. Gate model stays the dispatcher's (Opus) |
+| `factory.stage.<stage>.model` / `.effort` | model empty = the dispatcher's default model; effort `medium`, for every stage | Hints; effort is one of `low`, `medium`, `high`, `xhigh`, `max`; a model name is at most 100 characters (letters, digits, `. _ / -`); a non-empty model must be on the dispatcher's allow-list, which accepts nothing else. Gate model stays the dispatcher's (Opus) |
 | `factory.usage.priorityAtPct` | 60 | 10–100, must be below `pauseAtPct`; above it only the first three priority classes of §7.4 run |
 | `factory.usage.pauseAtPct` | 80 | 10–100. Of the dispatcher's `max_usd_per_day` (§7.4): above it Orion starts no new `spec`/`plan`/`tasks`/`slice` request, only small fixes for high/critical Bugs |
-| `factory.usage.perSpecUsd` / `.perSliceUsd` | 20 / 5 (estimates from the dispatcher's `cost_usd`) | Stage or slice over the cap: Orion marks `blocked` and tells the owner; it cannot stop a running task (the API has no cancel) |
+| `factory.usage.perSpecUsd` / `.perSliceUsd` | 20 / 5 (estimates from the dispatcher's `cost_usd`) | Whole dollars, 1–1000. Stage or slice over the cap: Orion marks `blocked` and tells the owner; it cannot stop a running task (the API has no cancel) |
 | `factory.gate.maxRounds` | 5 | 1–10, hint to the dispatcher |
 | `factory.builder.selfConvergeRounds` | 0 | 0–2 |
 | `factory.intake.minRole` | `admin` | `admin` only (owner decision 9) |
-| `factory.intake.maxPerDay` | 5 | New `SpecRequest` rows per day, all sources |
+| `factory.intake.maxPerDay` | 5 | 0–100. New `SpecRequest` rows per day, all sources |
 | `factory.sync.minutes` | 2 | 1–30. The job is registered on a 1-minute tick and skips until this many minutes have passed since its last run |
 
 Not settings: the never-skippable approvals, the sha binding, the untrusted-text rules, the owner-only-paths rule, the ban on Orion writing git.
