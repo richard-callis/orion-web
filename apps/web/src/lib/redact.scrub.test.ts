@@ -6,6 +6,8 @@ const R = '[REDACTED]'
 const body = 'a1B2c3D4'.repeat(5)
 const jwt = `eyJ${body}.eyJ${body}.${body}`
 const pem = (label: string) => `-----BEGIN ${label}PRIVATE KEY-----\n${body}\n-----END ${label}PRIVATE KEY-----`
+const cut = `-----BEGIN PRIVATE KEY-----\n${body}\n${body}` // no END line
+const encrypted = cut.replace('\n', '\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0F\n\n')
 const scrub = (s: string) => scrubSecrets(s, []).text
 
 describe('scrubSecrets', () => {
@@ -55,6 +57,16 @@ describe('scrubSecrets', () => {
     [pem('').replace(/^/gm, '2026-12-01 '), `2026-12-01 ${R}`],
     [`-----BEGIN PRIVATE KEY-----\n-${body}\n-${body}`, R],
     [`-----BEGIN RSA PRIVATE KEY-----\\nProc-Type: 4,ENCRYPTED\\nDEK-Info: AES-128-CBC,0F\\n\\n${body}`, R],
+    ['Authorization: abc123 then more', `Authorization: ${R} more`],
+    [`Authorization: ${body.slice(0, 32)} Accept: */*`, `Authorization: ${R} */*`],
+    ...['     2\t', '2→', '> ', '2026-12-01 '].map(p => [cut.replace(/^/gm, p), `${p}${R}`]),
+    [cut.replaceAll('\n', '\\\\n'), R],
+    ...['     2\t', '> '].map(p => [encrypted.replace(/^/gm, p), `${p}${R}`]),
+    [encrypted.replaceAll('\n', '\\\\n'), R],
+    [encrypted.replaceAll('\n', ' '), R],
+    [cut.replace('\n', '\x1b[0m\n'), R],
+    ['config/secrets.yaml:3:password=hunter2', `config/secrets.yaml:3:password=${R}`],
+    ['k8s/secret.yml:12:API_KEY=abcdef123', `k8s/secret.yml:12:API_KEY=${R}`],
   ])('scrubs %j, and a second pass changes nothing', (input, expected) => {
     expect(scrub(input)).toBe(expected)
     expect(scrubSecrets(expected, [])).toEqual({ text: expected, count: 0 })
@@ -98,6 +110,7 @@ describe('scrubSecrets', () => {
   it.each([
     'a', 'token', 'token.', 'token= ', 'token="', 'token=\\"', "secret='\\", 'authorization: ', 'bearer ', '://', '://a:', '-eyJ', 'sk-', '-sk-a', 'ghp_', 'hvs.',
     '-----BEGIN PRIVATE KEY-----', '-----BEGIN ', '/api/webhooks/1', 'authorization: a ', '\\n', '\x1b[1m',
+    '-----BEGIN PRIVATE KEY-----Comment',
   ])('stays fast on 256k of repeated %j', unit => {
     const started = performance.now()
     for (const input of [unit.repeat(Math.ceil(256_000 / unit.length)), unit + ' '.repeat(256_000), unit + 'a'.repeat(256_000)]) scrub(input)
