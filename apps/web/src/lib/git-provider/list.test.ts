@@ -50,19 +50,6 @@ describe('pagination', () => {
     expect((await github.listPRCommits('o', 'r', 1, { page: 3, maxPages: 999 })).nextPage).toBe(3 + MAX_LIST_PAGES)
     expect(mock).toHaveBeenCalledTimes(2 + MAX_LIST_PAGES)
   })
-
-  it('uses the total where Gitea sends no Link, and normalizes reviews', async () => {
-    const review = (id: number, state: string, extra = {}) =>
-      ({ id, state, user: null, body: 'text', commit_id: 'c', submitted_at: 't', ...extra })
-    const pages = [
-      [review(1, 'APPROVED', { dismissed: true }), review(2, 'REQUEST_CHANGES')],
-      [review(3, 'PENDING'), review(4, 'COMMENT')],
-    ]
-    const { mock } = fake(u => reply(pages[Number(u.searchParams.get('page')) - 1], { 'x-total-count': '4' }))
-    const res = await gitea.listReviews('o', 'r', 1)
-    expect(res.items.map(r => [r.id, r.state])).toEqual([[1, 'dismissed'], [2, 'changes_requested'], [4, 'commented']])
-    expect(mock).toHaveBeenCalledTimes(2)
-  })
 })
 
 describe('since', () => {
@@ -88,14 +75,6 @@ describe('since', () => {
     const res = await gitea.listPRs('o', 'r')
     expect(urls()[0].searchParams.get('since')).toBe('2026-03-01T00:00:00.000Z')
     expect(res.items[0].htmlUrl).toBe('https://git.example.com/o/r/pulls/1')
-  })
-})
-
-describe('commit statuses', () => {
-  it.each([[gitea, { status: 'success' }], [github, { state: 'success' }]])('reads the state (%#)', async (provider, field) => {
-    fake(() => reply([{ id: 1, context: 'ci', description: null, target_url: null, ...field }]))
-    const res = await provider.listCommitStatuses('o', 'r', 'abc')
-    expect(res.items).toMatchObject([{ context: 'ci', state: 'success', description: '' }])
   })
 })
 

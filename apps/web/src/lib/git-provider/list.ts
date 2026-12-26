@@ -1,6 +1,6 @@
 /**
  * Paged, read-only list calls shared by Gitea and GitHub, whose REST shapes nearly match.
- * Titles, bodies, messages and review text are untrusted: they are returned as data only.
+ * Titles, bodies and commit messages are untrusted: they are returned as data only.
  */
 import { GitProviderHttpError } from './errors'
 import type { GitPR } from './index'
@@ -29,23 +29,6 @@ export interface GitPRSummary extends GitPR {
   updatedAt: string
   closedAt?: string
 }
-export interface GitReview {
-  id: number
-  author: string
-  state: 'approved' | 'changes_requested' | 'commented' | 'dismissed'
-  body: string
-  commitSha: string
-  submittedAt: string
-}
-export interface GitCommitStatus {
-  id: number
-  context: string
-  state: string // pending | success | failure | error; Gitea also warning, skipped
-  description: string
-  targetUrl: string
-  createdAt: string
-  updatedAt: string
-}
 export interface GitCommit {
   sha: string
   message: string
@@ -58,10 +41,6 @@ export interface GitCommit {
 export interface GitListMethods {
   /** All states, most recently updated first; `since` compares the update time */
   listPRs(owner: string, repo: string, opts?: SinceOptions): Promise<ListResult<GitPRSummary>>
-  /** Submitted reviews. Neither API can filter them by time */
-  listReviews(owner: string, repo: string, prNumber: number, opts?: ListOptions): Promise<ListResult<GitReview>>
-  /** Commit statuses only (not GitHub check runs). Neither API can filter them by time */
-  listCommitStatuses(owner: string, repo: string, sha: string, opts?: ListOptions): Promise<ListResult<GitCommitStatus>>
   /** Newest first. `since` is the commit date, not the push time, so callers should overlap it */
   listCommits(owner: string, repo: string, branch: string, opts?: SinceOptions): Promise<ListResult<GitCommit>>
   listPRCommits(owner: string, repo: string, prNumber: number, opts?: ListOptions): Promise<ListResult<GitCommit>>
@@ -75,15 +54,6 @@ interface ListConfig {
   prSort: Record<string, string>
   /** Rewrites web links, for a Gitea reached over an internal hostname */
   link?: (url: string) => string
-}
-
-const REVIEW_STATES: Record<string, GitReview['state']> = {
-  APPROVED: 'approved',
-  CHANGES_REQUESTED: 'changes_requested', // GitHub
-  REQUEST_CHANGES: 'changes_requested',   // Gitea
-  COMMENTED: 'commented',                 // GitHub
-  COMMENT: 'commented',                   // Gitea
-  DISMISSED: 'dismissed',
 }
 
 export class RestGitLists implements GitListMethods {
@@ -104,26 +74,6 @@ export class RestGitLists implements GitListMethods {
         createdAt: p.created_at, updatedAt: p.updated_at, closedAt: p.closed_at ?? undefined,
       }
     }, p => since !== undefined && Date.parse(p.updated_at) < since)
-  }
-
-  async listReviews(owner: string, repo: string, prNumber: number, opts: ListOptions = {}) {
-    return this.list<RawReview, GitReview>(`${repoPath(owner, repo)}/pulls/${prNumber}/reviews`, {}, opts, r => {
-      // Drafts and review requests are not reviews
-      const state = REVIEW_STATES[r.state]
-      if (!state) return null
-      return {
-        id: r.id, author: r.user?.login ?? '', state: r.dismissed ? 'dismissed' : state,
-        body: r.body ?? '', commitSha: r.commit_id ?? '', submittedAt: r.submitted_at,
-      }
-    })
-  }
-
-  async listCommitStatuses(owner: string, repo: string, sha: string, opts: ListOptions = {}) {
-    const path = `${repoPath(owner, repo)}/commits/${segment(sha)}/statuses`
-    return this.list<RawStatus, GitCommitStatus>(path, {}, opts, s => ({
-      id: s.id, context: s.context, state: s.state ?? s.status ?? '', description: s.description ?? '',
-      targetUrl: s.target_url ?? '', createdAt: s.created_at, updatedAt: s.updated_at,
-    }))
   }
 
   async listCommits(owner: string, repo: string, branch: string, opts: SinceOptions = {}) {
@@ -185,17 +135,12 @@ export class RestGitLists implements GitListMethods {
     if (!res.ok) throw new GitProviderHttpError(`${label} → ${res.status}`, res.status)
     const rows: unknown = await res.json().catch(() => null)
     if (!Array.isArray(rows)) throw new Error(`${label}: response is not a list`)
-    // Link is read, never followed, so the token only goes to the configured host.
-    // Gitea sends no Link for reviews, only the total.
-    const link = res.headers.get('link')
-    const hasNext = link
-      ? link.includes('rel="next"')
-      : rows.length > 0 && Number(query.page) * rows.length < Number(res.headers.get('x-total-count'))
-    return { rows: rows as R[], hasNext }
+    // Link is read, never followed, so the token only goes to the configured host
+    return { rows: rows as R[], hasNext: res.headers.get('link')?.includes('rel="next"') ?? false }
   }
 }
 
-/** Owner, repo and sha can come from dispatcher data: "." and ".." would change the API path. */
+/** Owner and repo can come from dispatcher data: "." and ".." would change the API path. */
 function segment(value: string): string {
   if (!value || value === '.' || value === '..') throw new Error('Invalid repository path segment')
   return encodeURIComponent(value)
@@ -211,14 +156,6 @@ interface RawPR {
   merged?: boolean; merged_at?: string | null; merge_commit_sha?: string | null
   head: { ref: string; sha: string }; base: { ref: string }; user: User
   created_at: string; updated_at: string; closed_at?: string | null
-}
-interface RawReview {
-  id: number; user: User; state: string; dismissed?: boolean; body: string | null
-  commit_id: string | null; submitted_at: string
-}
-interface RawStatus {
-  id: number; context: string; state?: string; status?: string // Gitea calls it `status`
-  description: string | null; target_url: string | null; created_at: string; updated_at: string
 }
 interface RawCommit {
   sha: string; html_url: string; author: User; parents?: Array<{ sha: string }>
