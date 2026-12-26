@@ -26,7 +26,7 @@ export const getDef = (key: string) => byKey.get(key)
 
 /** Keys the registry owns, registered or not: the generic settings routes must not write them. */
 export const isRegistryKey = (key: string) => /^(discord\.|alerting\.|dco\.f\.|notes\.graph\.|factory\.)/.test(key) || key === 'socQuietHours'
-export const REGISTRY_KEY_ERROR = (key: string) => `${key} is managed by the settings registry and cannot be changed here`
+export const REGISTRY_KEY_ERROR = (key: string) => `${key} is managed by the settings registry; change it on the admin page Discord & alerting`
 
 /** Severity band names, highest first. Info has no lower bound (everything below Low). */
 export const BANDS = ['Critical', 'High', 'Medium', 'Low', 'Info'] as const
@@ -110,13 +110,18 @@ async function readState(d: SettingDef) {
 // LOW must stay below HIGH: a write that breaks this is refused, and a stored pair that breaks it reads as both defaults.
 const LOW = 'factory.usage.priorityAtPct'
 const HIGH = 'factory.usage.pauseAtPct'
-/** Whether `value` for this key is in order with the other key of its pair (true for unpaired keys). */
-async function pairOk(d: SettingDef, value: unknown): Promise<boolean> {
-  if (d.key !== LOW && d.key !== HIGH) return true
+/** The other key of this key's pair and the value it is compared with (null for unpaired keys). */
+async function pairOther(d: SettingDef) {
+  if (d.key !== LOW && d.key !== HIGH) return null
   const o = getDef(d.key === LOW ? HIGH : LOW)!
   const s = await readState(o)
-  const other = (s.valid ? s.stored : o.default) as number
-  return d.key === LOW ? (value as number) < other : other < (value as number)
+  return { key: o.key, value: (s.valid ? s.stored : o.default) as number, stored: s.valid }
+}
+/** Whether `value` for this key is in order with the other key of its pair (true for unpaired keys). */
+async function pairOk(d: SettingDef, value: unknown): Promise<boolean> {
+  const o = await pairOther(d)
+  if (!o) return true
+  return d.key === LOW ? (value as number) < o.value : o.value < (value as number)
 }
 /** readState, with a stored value that breaks its pair counted as invalid. */
 async function readChecked(d: SettingDef) {
@@ -172,11 +177,14 @@ export async function changeSetting(key: string, value: unknown, actor: Actor, m
   if (!d) return { ok: false, status: 400, error: `Unknown setting ${key}` }
   if (actor.role !== d.changedBy) return { ok: false, status: 403, error: `Only ${d.changedBy} may change ${key}` }
   if (!validSetting(d, value)) return { ok: false, status: 400, error: describeSetting(d) }
-  const { raw, stored, valid } = await readState(d)
+  const { raw, stored, valid } = await readChecked(d)
   const before = valid ? stored : d.default
   if (valid && isDeepStrictEqual(raw, value)) return { ok: true, before, after: value } // unchanged: no write, bump or audit row
   // A reset may still repair one side of a pair that is already broken.
-  if (!(await pairOk(d, value)) && !(meta.reset && !(await pairOk(d, before)))) return { ok: false, status: 400, error: `${LOW} must be below ${HIGH}` }
+  if (!(await pairOk(d, value)) && !(meta.reset && !(await pairOk(d, before)))) {
+    const o = (await pairOther(d))!
+    return { ok: false, status: 400, error: `${LOW} must be below ${HIGH} (${o.key} is ${o.stored ? 'stored as' : 'at its default'} ${o.value}; change that one first)` }
+  }
   await writeRaw(d, value)
   cache.clear()
   try { await (await getRedisClient())?.incr(REV_KEY) } catch { /* a missed bump is covered by the cache's maximum age */ }

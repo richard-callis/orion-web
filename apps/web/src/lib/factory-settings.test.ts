@@ -24,16 +24,27 @@ beforeEach(async () => {
 })
 
 describe('software factory settings', () => {
-  it('registers every key of the design §4.2 table with its default', () => {
-    const stages = ['spec', 'plan', 'tasks', 'slice', 'bug'].flatMap(s => [[`stage.${s}.model`, ''], [`stage.${s}.effort`, 'medium']])
-    const expected = Object.fromEntries([['enabled', false], ['approval.spec', true], ['approval.plan', true], ['approval.tasks', true],
-      ['smallFix.enabled', true], ['smallFix.maxAddedLines', 60], ['smallFix.maxFiles', 3], ['smallFix.sources', ['bug', 'admin']],
-      ['slice.maxAddedLines', 300], ['parallel.maxSlices', 2], ['parallel.maxSpecsInProgress', 2], ...stages,
-      ['usage.priorityAtPct', 60], ['usage.pauseAtPct', 80], ['usage.perSpecUsd', 20], ['usage.perSliceUsd', 5], ['gate.maxRounds', 5],
-      ['builder.selfConvergeRounds', 0], ['intake.minRole', 'admin'], ['intake.maxPerDay', 5], ['sync.minutes', 2]].map(([k, v]) => [`factory.${k}`, v]))
+  it('registers every key of the design §4.2 table with its default, range and allowed values', () => {
+    const effort = ['low', 'medium', 'high', 'xhigh', 'max']
+    const stages: [string, unknown, object?][] = ['spec', 'plan', 'tasks', 'slice', 'bug'].flatMap(s => [
+      [`stage.${s}.model`, '', { max: 100 }], [`stage.${s}.effort`, 'medium', { values: effort }]])
+    const rows: [string, unknown, object?][] = [['enabled', false], ['approval.spec', true], ['approval.plan', true], ['approval.tasks', true],
+      ['smallFix.enabled', true], ['smallFix.maxAddedLines', 60, { min: 1, max: 200 }], ['smallFix.maxFiles', 3, { min: 1, max: 10 }],
+      ['smallFix.sources', ['bug', 'admin'], { values: ['bug', 'admin'] }], ['slice.maxAddedLines', 300, { min: 50, max: 600 }],
+      ['parallel.maxSlices', 2, { min: 1, max: 5 }], ['parallel.maxSpecsInProgress', 2, { min: 1, max: 10 }], ...stages,
+      ['usage.priorityAtPct', 60, { min: 10, max: 100 }], ['usage.pauseAtPct', 80, { min: 10, max: 100 }],
+      ['usage.perSpecUsd', 20, { min: 1, max: 1000 }], ['usage.perSliceUsd', 5, { min: 1, max: 1000 }],
+      ['gate.maxRounds', 5, { min: 1, max: 10 }], ['builder.selfConvergeRounds', 0, { min: 0, max: 2 }],
+      ['intake.minRole', 'admin', { values: ['admin'] }], ['intake.maxPerDay', 5, { min: 0, max: 100 }], ['sync.minutes', 2, { min: 1, max: 30 }]]
+    const expected = Object.fromEntries(rows.map(([k, def, limits]) => [`factory.${k}`, { default: def, ...limits }]))
     const defs = r.SETTINGS.filter(d => d.key.startsWith('factory.'))
-    expect(Object.fromEntries(defs.map(d => [d.key, d.default]))).toEqual(expected)
+    expect(Object.fromEntries(defs.map(d => [d.key, { default: d.default, ...(d.min !== undefined && { min: d.min }), ...(d.max !== undefined && { max: d.max }), ...(d.values && { values: d.values }) }]))).toEqual(expected)
     for (const d of defs) expect([d.key, d.group, d.changedBy, r.validSetting(d, d.default), r.isRegistryKey(d.key)]).toEqual([d.key, 'Software factory', 'admin', true, true])
+    for (const d of defs.filter(d => d.type === 'int'))
+      expect([d.key, ...[d.min!, d.max!, d.min! - 1, d.max! + 1].map(v => r.validSetting(d, v))]).toEqual([d.key, true, true, false, false])
+    const efforts = defs.filter(d => d.key.endsWith('.effort'))
+    expect(efforts).toHaveLength(5)
+    for (const d of efforts) expect([d.key, d.values]).toEqual([d.key, effort])
   })
   it('the app registry and the bootstrap script load the same seed files', async () => {
     const { loadSettings } = await import(/* @vite-ignore */ resolve(__dirname, '../../prisma/seed/seed-settings.mjs'))
@@ -63,12 +74,12 @@ describe('software factory settings', () => {
     expect(h.audit).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'factory.setting.change', target: `setting:${key}` }))
   })
   it('refuses a write that does not keep priorityAtPct below pauseAtPct', async () => {
-    for (const [key, value] of [[LOW, 80], [LOW, 90], [HIGH, 60], [HIGH, 50]] as const)
-      expect(await r.changeSetting(key, value, admin)).toMatchObject({ ok: false, error: `${LOW} must be below ${HIGH}` })
+    for (const [key, value, other] of [[LOW, 80, `${HIGH} is at its default 80`], [LOW, 90, `${HIGH} is at its default 80`], [HIGH, 60, `${LOW} is at its default 60`], [HIGH, 50, `${LOW} is at its default 60`]] as const)
+      expect(await r.changeSetting(key, value, admin)).toMatchObject({ ok: false, error: `${LOW} must be below ${HIGH} (${other}; change that one first)` })
     expect(h.db.t.systemSetting).toHaveLength(0)
     expect((await r.changeSetting(HIGH, 95, admin)).ok).toBe(true)
     expect((await r.changeSetting(LOW, 90, admin)).ok).toBe(true)
-    expect(await r.resetSetting(HIGH, admin)).toMatchObject({ ok: false }) // default 80 is below the stored 90
+    expect(await r.resetSetting(HIGH, admin)).toMatchObject({ ok: false, error: `${LOW} must be below ${HIGH} (${LOW} is stored as 90; change that one first)` }) // default 80 is below the stored 90
   })
   it.each([[90, 50], [70, 70], [90, undefined], [undefined, 50]])('a stored pair %s / %s reads as both defaults and is flagged', async (low, high) => {
     if (low) await store(LOW, low)
@@ -76,6 +87,13 @@ describe('software factory settings', () => {
     expect(await pair()).toEqual([60, 80])
     const flagged = (await r.listSettings()).filter(s => s.invalid).map(s => s.key)
     expect(flagged).toEqual(expect.arrayContaining([low && LOW, high && HIGH].filter(Boolean)))
+  })
+  it('with a broken stored pair, re-saving the stored value is refused and a repair audits the effective value', async () => {
+    await store(LOW, 90); await store(HIGH, 50)
+    expect(await r.changeSetting(LOW, 90, admin)).toMatchObject({ ok: false, status: 400 })
+    expect(h.audit).not.toHaveBeenCalled()
+    expect((await r.changeSetting(LOW, 40, admin)).ok).toBe(true)
+    expect(h.audit).toHaveBeenLastCalledWith(expect.objectContaining({ detail: expect.objectContaining({ before: 60, after: 40 }) }))
   })
   it('reset repairs a broken stored pair', async () => {
     await store(LOW, 90); await store(HIGH, 50)
