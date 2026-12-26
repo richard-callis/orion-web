@@ -490,7 +490,7 @@ The backup script covers all three persistent data stores:
 
 ### Retention Policy
 
-Backup files older than **30 days** are automatically pruned (`backups/factory-logs` is never pruned):
+PostgreSQL dumps and Vault snapshots older than **30 days** are automatically pruned (`backups/factory-logs` and the timestamped MinIO copies `backups/minio_<timestamp>` are never pruned):
 ```bash
 ( cd "${BACKUP_DIR:?}" && find . ! -path './factory-logs/*' -name "postgres_*.sql.gz" -mtime +30 -delete )
 ( cd "${BACKUP_DIR:?}" && find . ! -path './factory-logs/*' -name "vault_*.snap"      -mtime +30 -delete )
