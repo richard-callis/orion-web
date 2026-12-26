@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS "FactoryTranscript" (
     "storedSha256" TEXT,
     "wrappedKey" TEXT,
     "redactionCount" INTEGER NOT NULL DEFAULT 0,
-    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "firstSeenAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "FactoryTranscript_pkey" PRIMARY KEY ("id")
 );
@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS "FactoryBuildLog" (
     "storedSha256" TEXT,
     "wrappedKey" TEXT,
     "redactionCount" INTEGER NOT NULL DEFAULT 0,
-    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "firstSeenAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "FactoryBuildLog_pkey" PRIMARY KEY ("buildId")
 );

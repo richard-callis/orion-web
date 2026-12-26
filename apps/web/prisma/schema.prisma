@@ -2670,9 +2670,12 @@ model FactoryFinding {
   @@unique([taskId, round, findingId])
 }
 
-// An attempt's transcript: the row for an encrypted object in the log store. The object's
-// columns are null until it is stored. The row holds the only copy of the data key, so
-// deleting an attempt (or its task) is refused while a transcript row refers to it.
+// An attempt's transcript: the row for an encrypted object in the log store. bytes, gzBytes
+// and sourceSha256 come from the dispatcher's manifest and can be set before the object is
+// stored; objectKey, storedBytes, storedSha256 and wrappedKey are null until it is stored.
+// The row holds the live copy of the data key (a re-scrub's deletion-list entry also carries
+// the replacement's), so deleting an attempt (or its task) is refused while a transcript row
+// refers to it.
 model FactoryTranscript {
   id             String         @id // the dispatcher's transcript id
   taskId         String
@@ -2688,13 +2691,14 @@ model FactoryTranscript {
   storedSha256   String? // of the stored object
   wrappedKey     String?        @db.Text // the object's data key, wrapped with ORION_ENCRYPTION_KEY
   redactionCount Int            @default(0)
-  createdAt      DateTime       @default(now())
+  firstSeenAt    DateTime       @default(now())
 
   @@index([taskId, attemptN])
   @@index([status])
 }
 
-// A build's log in the log store; columns as in FactoryTranscript. No relation:
+// A build's log in the log store; columns as in FactoryTranscript, but the dispatcher
+// announces no sizes or hash, so they are null until the log is fetched. No relation:
 // FactoryBuild is a later slice.
 model FactoryBuildLog {
   buildId        String   @id // the dispatcher's build id
@@ -2707,7 +2711,7 @@ model FactoryBuildLog {
   storedSha256   String?
   wrappedKey     String?  @db.Text
   redactionCount Int      @default(0)
-  createdAt      DateTime @default(now())
+  firstSeenAt    DateTime @default(now())
 
   @@index([status])
 }

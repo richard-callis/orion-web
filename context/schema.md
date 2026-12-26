@@ -2399,7 +2399,7 @@
 | storedSha256 | String? |  | of the stored object |
 | wrappedKey | String? | `@db.Text` | the object's data key, wrapped with ORION_ENCRYPTION_KEY |
 | redactionCount | Int | `@default(0)` |  |
-| createdAt | DateTime | `@default(now())` |  |
+| firstSeenAt | DateTime | `@default(now())` |  |
 
 `@@index([taskId, attemptN])` · `@@index([status])`
 
@@ -2417,7 +2417,7 @@
 | storedSha256 | String? |  |  |
 | wrappedKey | String? | `@db.Text` |  |
 | redactionCount | Int | `@default(0)` |  |
-| createdAt | DateTime | `@default(now())` |  |
+| firstSeenAt | DateTime | `@default(now())` |  |
 
 `@@index([status])`
 
