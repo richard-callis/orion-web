@@ -41,10 +41,10 @@ export class GiteaGitProvider extends RestGitLists implements GitProvider {
       name: 'Gitea',
       api: `${url}/api/v1`,
       headers: { Authorization: `token ${opts.token}` },
-      // stat, verification and files make commit lists lighter; other endpoints ignore them
+      // verification and files make both commit lists lighter, stat only the branch one; other endpoints ignore them
       size: { limit: '50', stat: 'false', verification: 'false', files: 'false' },
       prSort: { sort: 'recentupdate' },
-      link: htmlUrl => htmlUrl.replace(url, publicUrl),
+      link: htmlUrl => (publicUrl ? htmlUrl.replace(url, publicUrl) : htmlUrl),
     })
     this.url = url
     this.publicUrl = publicUrl

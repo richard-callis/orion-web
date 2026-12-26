@@ -1,6 +1,6 @@
 /** HTTP error from a git provider API, carrying the response status. */
 export class GitProviderHttpError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly retryAt?: Date) {
     super(message)
     this.name = 'GitProviderHttpError'
   }

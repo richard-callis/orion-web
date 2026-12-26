@@ -224,6 +224,8 @@ export class GitLabGitProvider implements GitProvider {
   // ── Lists (the factory does not use GitLab) ────────────────────────────────
 
   listPRs = () => unsupported('listPRs')
+  listReviews = () => unsupported('listReviews')
+  listCommitStatuses = () => unsupported('listCommitStatuses')
   listCommits = () => unsupported('listCommits')
   listPRCommits = () => unsupported('listPRCommits')
 
