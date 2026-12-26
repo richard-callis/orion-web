@@ -2272,7 +2272,7 @@
 | repo | String |  |  |
 | branch | String? |  |  |
 | profile | String? |  |  |
-| state | String |  |  |
+| state | String | `@default("unknown")` | the dispatcher's state; unknown when only events name the task |
 | summary | String? | `@db.Text` |  |
 | brief | String? | `@db.Text` |  |
 | prUrl | String? |  |  |
@@ -2322,7 +2322,7 @@
 
 | Field | Type | Attributes | Notes |
 |---|---|---|---|
-| id | String | `@id @default(cuid())` |  |
+| id | String | `@id @default(cuid())` | Orion's own id, new if the row is recreated; the dispatcher's key, also for the deletion list, is (taskId, n) |
 | taskId | String |  |  |
 | task | → FactoryTask | `@relation(fields: [taskId], references: [id], onDelete: Cascade)` |  |
 | n | Int |  | the dispatcher's attempt number within the task |

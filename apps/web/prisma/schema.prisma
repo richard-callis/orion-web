@@ -2550,7 +2550,9 @@ model DispatcherGap {
 }
 
 // Factory task records (docs/design/factory-logging.md). Dispatcher text in them is
-// untrusted data, scrubbed before it is stored. Usage columns are null when not reported.
+// untrusted data, scrubbed before it is stored. Usage columns of FactoryTask and
+// FactoryAttempt are null when not reported; those of FactoryTaskUsage and FactoryUsageDay
+// default to 0.
 
 model FactoryTask {
   id                  String           @id // the dispatcher's task id
@@ -2558,7 +2560,7 @@ model FactoryTask {
   repo                String
   branch              String?
   profile             String?
-  state               String
+  state               String           @default("unknown") // the dispatcher's state; unknown when only events name the task
   summary             String?          @db.Text
   brief               String?          @db.Text
   prUrl               String?
@@ -2609,7 +2611,7 @@ model FactoryUsageDay {
 
 // One build, fix or review run of a task.
 model FactoryAttempt {
-  id                  String      @id @default(cuid())
+  id                  String      @id @default(cuid()) // Orion's own id, new if the row is recreated; the dispatcher's key, also for the deletion list, is (taskId, n)
   taskId              String
   task                FactoryTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
   n                   Int // the dispatcher's attempt number within the task

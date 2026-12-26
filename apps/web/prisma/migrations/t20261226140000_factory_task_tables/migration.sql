@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS "FactoryTask" (
     "repo" TEXT NOT NULL,
     "branch" TEXT,
     "profile" TEXT,
-    "state" TEXT NOT NULL,
+    "state" TEXT NOT NULL DEFAULT 'unknown',
     "summary" TEXT,
     "brief" TEXT,
     "prUrl" TEXT,
