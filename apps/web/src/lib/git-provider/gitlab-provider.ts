@@ -12,7 +12,7 @@
  */
 
 import { timingSafeEqual } from 'crypto'
-import { GitProviderHttpError } from './errors'
+import { GitProviderHttpError, GitListUnsupportedError } from './errors'
 import type {
   GitProvider,
   GitRepo,
@@ -221,6 +221,14 @@ export class GitLabGitProvider implements GitProvider {
     )
   }
 
+  // ── Lists (the factory does not use GitLab) ────────────────────────────────
+
+  listPRs = () => unsupported('listPRs')
+  listReviews = () => unsupported('listReviews')
+  listCommitStatuses = () => unsupported('listCommitStatuses')
+  listCommits = () => unsupported('listCommits')
+  listPRCommits = () => unsupported('listPRCommits')
+
   // ── Webhooks ───────────────────────────────────────────────────────────────
 
   async ensureWebhook(owner: string, repo: string, callbackUrl: string, secret: string): Promise<void> {
@@ -315,6 +323,10 @@ function toGitPR(mr: GLMR): GitPR {
     merged: mr.state === 'merged',
     mergedAt: mr.merged_at ?? undefined,
   }
+}
+
+function unsupported(method: string): Promise<never> {
+  return Promise.reject(new GitListUnsupportedError(`GitLab does not support ${method}; use Gitea or GitHub`))
 }
 
 function isNotFound(err: unknown): boolean {

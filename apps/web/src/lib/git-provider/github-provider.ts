@@ -7,6 +7,7 @@
 
 import { createHmac, timingSafeEqual } from 'crypto'
 import { GitProviderHttpError } from './errors'
+import { RestGitLists } from './list'
 import type {
   GitProvider,
   GitRepo,
@@ -21,13 +22,24 @@ interface GitHubProviderOptions {
   webhookSecret?: string
 }
 
-export class GitHubGitProvider implements GitProvider {
+export class GitHubGitProvider extends RestGitLists implements GitProvider {
   readonly type = 'github' as const
   private readonly token: string
   private readonly webhookSecret?: string
   private readonly apiBase = 'https://api.github.com'
 
   constructor(opts: GitHubProviderOptions) {
+    super({
+      name: 'GitHub',
+      api: 'https://api.github.com',
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${opts.token}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+      },
+      size: { per_page: '100' },
+      prSort: { sort: 'updated', direction: 'desc' },
+    })
     this.token = opts.token
     this.webhookSecret = opts.webhookSecret
   }
