@@ -7,6 +7,7 @@
 
 import { createHmac, timingSafeEqual } from 'crypto'
 import { GitProviderHttpError } from './errors'
+import { RestGitLists } from './list'
 import type {
   GitProvider,
   GitRepo,
@@ -26,7 +27,7 @@ interface GiteaProviderOptions {
   publicUrl?: string
 }
 
-export class GiteaGitProvider implements GitProvider {
+export class GiteaGitProvider extends RestGitLists implements GitProvider {
   readonly type = 'gitea' as const
   private readonly url: string
   private readonly publicUrl: string
@@ -34,8 +35,19 @@ export class GiteaGitProvider implements GitProvider {
   private readonly webhookSecret?: string
 
   constructor(opts: GiteaProviderOptions) {
-    this.url = opts.url.replace(/\/$/, '')
-    this.publicUrl = (opts.publicUrl ?? opts.url).replace(/\/$/, '')
+    const url = opts.url.replace(/\/$/, '')
+    const publicUrl = (opts.publicUrl ?? opts.url).replace(/\/$/, '')
+    super({
+      name: 'Gitea',
+      api: `${url}/api/v1`,
+      headers: { Authorization: `token ${opts.token}` },
+      // stat, verification and files make commit lists lighter; other endpoints ignore them
+      size: { limit: '50', stat: 'false', verification: 'false', files: 'false' },
+      prSort: { sort: 'recentupdate' },
+      link: htmlUrl => htmlUrl.replace(url, publicUrl),
+    })
+    this.url = url
+    this.publicUrl = publicUrl
     this.token = opts.token
     this.webhookSecret = opts.webhookSecret
   }

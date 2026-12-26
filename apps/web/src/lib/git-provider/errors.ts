@@ -6,6 +6,14 @@ export class GitProviderHttpError extends Error {
   }
 }
 
+/** The provider has no implementation of the requested list method. */
+export class GitListUnsupportedError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'GitListUnsupportedError'
+  }
+}
+
 export function isNotFound(e: unknown): boolean {
   return e instanceof GitProviderHttpError && e.status === 404
 }
