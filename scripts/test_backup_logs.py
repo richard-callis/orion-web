@@ -2,6 +2,7 @@
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -176,6 +177,24 @@ class BackupLogs(unittest.TestCase):
         self.assertIn("deletions incomplete", out)
         self.assertNotIn("nothing deleted", out)
         self.assertEqual(self.files(self.logs), ["deletions.jsonl", "ro/x"])
+
+    def test_list_is_not_kept_when_the_check_cannot_run(self):
+        good = '{"key":"a.gz","reason":"purge"}\n'
+        self.put(self.bucket, "deletions.jsonl", good)
+        self.run_script("backup.sh")
+        self.put(self.bucket, "deletions.jsonl", good + "bad")
+        # Fails only the list check ("python3 -I"), not the stub mc.
+        stub = self.tmp / "bin" / "python3"
+        stub.write_text(f'#!/bin/sh\n[ "$1" = -I ] && exit 1\nexec "{sys.executable}" "$@"\n')
+        stub.chmod(0o755)
+        self.assertIn("deletions incomplete", self.run_script("backup.sh"))
+        self.assertEqual((self.logs / "deletions.jsonl").read_text(), good)
+
+    def test_failed_upload_still_leaves_the_list_in_a_lost_bucket(self):
+        self.put(self.logs, "a.gz")
+        self.put(self.logs, "deletions.jsonl", '{"key":"b.gz","reason":"purge"}')
+        self.assertIn("NOT restored", self.restore(MIRROR_FAILS="1"))
+        self.assertIn("deletions.jsonl", self.files(self.bucket))
 
     def test_missing_bucket_with_an_earlier_copy_warns_and_keeps_it(self):
         self.put(self.logs, "a.gz")

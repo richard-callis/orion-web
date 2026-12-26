@@ -117,7 +117,7 @@ factory_logs_backup() {  # <mc alias>
       if (( rc == 2 )); then
         echo "  WARNING: factory log deletion list is unreadable or malformed — nothing deleted"
       # A checked list is kept even if a copy could not be removed.
-      elif ! { factory_logs_keep "$new" && (( rc == 0 )); }; then
+      elif ! { (( rc == 0 || rc == 3 )) && factory_logs_keep "$new" && (( rc == 0 )); }; then
         echo "  WARNING: factory log deletions incomplete"
       fi
     fi
@@ -144,11 +144,11 @@ factory_logs_upload() {  # <mc alias>
   if [[ -f "$new" ]]; then
     factory_logs_keep "$new" && rm -f "$new" || return 1
   fi
+  [[ ! -f "$FACTORY_LOGS_KEPT" ]] || mc cp "$FACTORY_LOGS_KEPT" "$remote/$FACTORY_LOGS_LIST" || return 1
   # Keys are never reused, so an object already there is left alone; mc reports
   # each as an error. The list does change, so it is copied on its own.
   mc mirror --exclude "$FACTORY_LOGS_LIST" "$FACTORY_LOGS_DIR/" "$remote" 2>&1 |
     { grep -v 'Overwrite not allowed' || true; } || return 1
-  [[ ! -f "$FACTORY_LOGS_KEPT" ]] || mc cp "$FACTORY_LOGS_KEPT" "$remote/$FACTORY_LOGS_LIST" || return 1
   factory_logs_complete "$FACTORY_LOGS_DIR/" "$remote" ||
     { echo "  WARNING: factory logs incomplete" >&2; return 1; }
 }

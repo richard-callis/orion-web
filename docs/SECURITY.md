@@ -492,9 +492,8 @@ The backup script covers all three persistent data stores:
 
 Backup files older than **30 days** are automatically pruned (`backups/factory-logs` is never pruned):
 ```bash
-cd "$BACKUP_DIR"
-find . ! -path './factory-logs/*' -name "postgres_*.sql.gz" -mtime +30 -delete
-find . ! -path './factory-logs/*' -name "vault_*.snap"      -mtime +30 -delete
+( cd "${BACKUP_DIR:?}" && find . ! -path './factory-logs/*' -name "postgres_*.sql.gz" -mtime +30 -delete )
+( cd "${BACKUP_DIR:?}" && find . ! -path './factory-logs/*' -name "vault_*.snap"      -mtime +30 -delete )
 ```
 
 **Recommended RPO**: Run daily via cron:
@@ -505,7 +504,7 @@ find . ! -path './factory-logs/*' -name "vault_*.snap"      -mtime +30 -delete
 ### Recovery Script (`deploy/restore.sh`)
 
 The restore script restores from any backup set:
-1. Stops running containers
+1. Asks for confirmation. It does not stop any containers: stop `orion` and `orion-worker` first, or factory log deletions made during the restore can be lost
 2. Restores PostgreSQL from the `.sql.gz` dump
 3. Restores Vault from the raft snapshot
 4. Restores factory logs from `backups/factory-logs`, skipping keys on the deletion list
