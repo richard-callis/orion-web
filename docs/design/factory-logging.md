@@ -153,7 +153,7 @@ Capture does not depend on `factory.enabled`. Turning `logs.enabled` off also st
 | C. OpenTelemetry | Claude Code's exporter to a collector | official, good for tokens and cost | prompt and tool content are off by default; needs a collector; not a transcript |
 | D. Git only | nothing new; PRs and commits are captured | no work, no privacy risk | no record of how the work was done |
 
-B uploads only sessions whose working directory is a repo on the allow-list, because a personal machine holds unrelated and possibly confidential work. It uses a per-machine token that can only append sessions, revocable in the admin UI. Uploaded usage counts in token accounting. Disposable desktops need a short timer. Nothing is installed by an agent; the owner installs it. A session is uploaded in numbered parts, each stored once, and shown as one transcript. Before each upload the script asks the API for the last consecutive part it has of that session and the file position where it ends, and continues from there, so parts lost in a database restore are sent again while the file is still on disk. The API refuses a part that would leave a gap. The deletion list (§3) names a session part by its session and file range; a part that overlaps a range listed with reason purge or retention is recorded as `purged` without its content and counts as present.
+B uploads only sessions whose working directory is a repo on the allow-list, because a personal machine holds unrelated and possibly confidential work. It uses a per-machine token that can only append sessions, revocable in the admin UI. Uploaded usage counts in token accounting. Disposable desktops need a short timer. Nothing is installed by an agent; the owner installs it. A session is uploaded in numbered parts, each stored once, and shown as one transcript. A session can have several files (Claude Code writes each subagent's transcript to its own file), so each part names its file, and parts are numbered per file. Before each upload the script asks the API, for each file of the session, for the last consecutive part it has and the position in that file where it ends, and continues from there, so parts lost in a database restore are sent again while the file is still on disk. The API refuses a part that would leave a gap in its file. The deletion list (§3) names a session part by its session, file and range in that file; a part that overlaps a range listed with reason purge or retention is recorded as `purged` without its content and counts as present.
 
 ## 11. Slices (each under about 300 added lines, in order)
 
@@ -195,10 +195,10 @@ E1a is PR #72. "Owner" marks paths only the owner merges, each in its own PR.
 | L14c | orion-web | UI after an approved mock: transcript viewer with purge button | L13b, L9c |
 | L14d | orion-web | UI: changes, builds, costs; purge button on build detail | L13c, L14b2 |
 | L15a | orion-web | Migration: `FactorySession`, `FactorySessionPart`, `FactoryMachineToken` (owner), if B | L3b |
-| L15 | orion-web | Machine tokens and the session upload API: reports the last stored part and its end position, scrubs, encrypts and holds the parts in Postgres (owner: security), if B | L2, L4, L9a, L15a |
+| L15 | orion-web | Machine tokens and the session upload API: reports the last stored part of each file and its end position, scrubs, encrypts and holds the parts in Postgres (owner: security), if B | L2, L4, L9a, L15a |
 | L15b | orion-web | Worker job that moves session parts to the bucket and clears the held bytes; adds session parts to rotation, retention, purge, re-scrub and reconcile (owner: security), if B | L9d, L15 |
 | L15c | orion-web | Session usage: read each stored part once, add its tokens to `FactorySession` and record them in `AgentTokenUsage` under the interactive system agent, if B | L7, L15b |
-| L16 | orion-web | Uploader script, continuing from the position the API reports, if B | L15b |
+| L16 | orion-web | Uploader script, continuing each file from the position the API reports, if B | L15b |
 | L17 | orion-web | Session read API, Sessions screen with purge button, sessions in the Costs screen and machine-token admin UI after an approved mock, if B | L13b, L14d, L15c |
 
 ## 12. Open questions, with proposed answers
