@@ -61,7 +61,10 @@ export function parseClarifications(text: string): Parsed<{ markers: { line: num
 
 function parseHeader(line: string): ParsedSlice | { error: string; key?: string } {
   const m = HEADER.exec(line)
-  if (!m) return { error: 'malformed slice header (expected "## Slice S1: <title> depends: ... est: +N lines")' }
+  if (!m) {
+    const n = /^ {0,3}#{1,6}\s*slice\s+s?([1-9]\d{0,2})\b/i.exec(line)?.[1]
+    return { key: n ? `S${n}` : undefined, error: 'malformed slice header (expected "## Slice S1: <title> depends: ... est: +N lines")' }
+  }
   const [, key, rest] = m
   const bad = (why: string) => ({ key, error: `${key}: ${why}` })
   const at = rest.lastIndexOf('depends:')
@@ -85,7 +88,7 @@ function parsePaths(list: string): string[] | string {
   if (!list.trim() || /^none$/i.test(list.trim())) return []
   const paths = list.split(',').map(p => p.trim().replace(/^`|`$/g, ''))
   const valid = (p: string) =>
-    p.length <= LIMITS.path && !/[\s\\*`\p{Cc}\p{Cf}]/u.test(p) && p.split('/').every(s => s !== '' && s !== '.' && s !== '..')
+    p.length <= LIMITS.path && !/[\s\\*?{}`\p{Cc}\p{Cf}]/u.test(p) && p.split('/').every(s => s !== '' && s !== '.' && s !== '..')
   if (paths.length > LIMITS.files) return `more than ${LIMITS.files} paths`
   const bad = paths.findIndex(p => !valid(p))
   if (bad < 0) return [...new Set(paths)]

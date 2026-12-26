@@ -106,6 +106,20 @@ describe('parseTasks', () => {
     expect(errorsOf(bad)).toEqual([`line 1: S1: ${BAD_ESTIMATE}`])
   })
 
+  it.each(['### Slice S1: a', '## Slice 1: a', '## Slice s1 - a'])('knows the key of the unmatched header %s', header => {
+    const next = slice('S2: b depends: S1 est: +1 lines', 'b.ts', '- [ ] T002 x')
+    expect(errorsOf(`${header}\n${next}`)).toEqual([`line 1: ${BAD_HEADER}`])
+  })
+
+  it('judges lines again after the next heading, and skips blocks by their own end', () => {
+    const bad = slice('S1: a depends: none est: 10 lines')
+    expect(errorsOf(`${bad}\n## Phase 2: x\n- [ ] T002 x\n- [ ] T003 x\n### Slice S2 x`)).toEqual([
+      `line 1: S1: ${BAD_ESTIMATE}`, 'line 5: task line outside a slice (2 in total)', `line 7: ${BAD_HEADER}`,
+    ])
+    const good = slice('S1: a depends: none est: +1 lines', 'a.ts\n\n  indented note', '- [ ] T001 x')
+    expect(slicesOf(`<!-- one line -->\n${good}\n\`\`\`\`\n\`\`\`\n\`\`\`\`js\n- [ ] T999 x\n\`\`\`\`\n- [ ] T002 x`)[0].tasksTotal).toBe(2)
+  })
+
   it('says the stock Spec Kit template has no slices', () => {
     const stock = read('../../../../../.specify/templates/tasks-template.md')
     expect(errorsOf(stock)).toEqual([NO_SLICES, expect.stringMatching(/^line \d+: task line outside a slice \(\d+ in total\)$/)])
@@ -124,6 +138,12 @@ describe('parseTasks', () => {
     expect(errorsOf(slice(header, list(LIMITS.files + 1)))).toEqual([`line 2: invalid Files: line, more than ${LIMITS.files} paths`])
     expect(slicesOf(slice(header, 'x'.repeat(LIMITS.path)))[0].files).toHaveLength(1)
     expect(errorsOf(slice(header, 'x'.repeat(LIMITS.path + 1)))).toEqual([badPath(2, 1)])
+  })
+
+  it('rejects glob syntax in a path, but not route segments', () => {
+    const header = 'S1: a depends: none est: +1 lines'
+    for (const glob of ['src/{a,b}.ts', 'src/?.ts']) expect(errorsOf(slice(header, glob))).toEqual([badPath(2, 1)])
+    expect(slicesOf(slice(header, 'app/(x)/[...slug]/@m/page.tsx'))[0].files).toEqual(['app/(x)/[...slug]/@m/page.tsx'])
   })
 
   it('cleans control and bidi characters from titles and caps them by code point', () => {
