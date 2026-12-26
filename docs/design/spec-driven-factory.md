@@ -515,7 +515,7 @@ Not changed: the review gate's merge rules, the owner-merge rule for owner-only 
 13. **Owner-authored work.** "All software development in the factory": does that include changes you make by hand in a terminal (they would need a spec too), or only dispatched work? Proposed: dispatched work only; your hand-written specs are accepted when present.
 14. **Constitution wording.** Are Articles I–XI of §2.1 the right set and strength? In particular Article II (installer parity) and Article VI (GitOps): any exception you want written in, such as a break-glass procedure?
 15. **Spec Kit pinning.** Pin one version and upgrade by owner-merged PR (proposed), or track the latest automatically?
-16. **Read credential storage.** The per-repo read-only deploy key for `spec-sync` (§4.1 item 6, SK-W6a): in Vault, or in an encrypted table like the existing environment git credentials? Proposed: whichever the existing scoped-credentials code already uses, so no new storage path is added.
+16. **Read credential storage.** The per-repo read-only deploy key for `spec-sync` (§4.1 item 6, SK-W6b): in Vault, or in an encrypted table like the existing environment git credentials? Proposed: whichever the existing scoped-credentials code already uses, so no new storage path is added.
 
 ### Owner decisions (2026-12-01)
 

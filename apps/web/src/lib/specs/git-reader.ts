@@ -144,6 +144,7 @@ export function gitReader(dir: string, remote: GitRemote, overrides: Partial<typ
       return (await git(['rev-parse', '--verify', '--quiet', `${rev}^{commit}`])).toString().trim()
     } catch (err) {
       if ((err as GitReadError).exitCode !== 1) throw err
+      if (!(await lstat(join(dir, 'orion-fetched')).catch(() => null))) throw new GitReadError('repo not fetched yet', 'not-fetched')
       throw new GitReadError(`branch or commit not found: ${JSON.stringify(ref)}`, 'ref-not-found')
     }
   }
@@ -169,7 +170,8 @@ export function gitReader(dir: string, remote: GitRemote, overrides: Partial<typ
 
   /** After a failed fetch, whose processes are all dead: keep the last good state. */
   async function recover(created: boolean): Promise<void> {
-    const corrupt = () => git(['rev-parse', '--git-dir']).then(() => false, (e: GitReadError) => e.code === 'not-fetched')
+    const corrupt = () => git(['fsck', '--connectivity-only', '--no-dangling', '--no-progress'], { timeout: limits.fetchMs })
+      .then(() => false, (e: GitReadError) => e.exitCode !== undefined)
     if (created || await corrupt()) return rm(dir, { recursive: true, force: true })
     for (const file of await readdir(dir, { recursive: true })) {
       // Stale locks would block the next fetch; partial packs would pile up.
@@ -199,6 +201,7 @@ export function gitReader(dir: string, remote: GitRemote, overrides: Partial<typ
       }
       const args = ['fetch', '--quiet', '--prune', '--no-tags', '--no-recurse-submodules', '--', remote.url, '+refs/heads/*:refs/heads/*']
       await git(args, { env: fetchEnv, timeout: limits.fetchMs })
+      await writeFile(join(dir, 'orion-fetched'), '')
       // Gone before compaction, so a key dir never outlives the sweep's age limit while in use.
       if (keyDir) await rm(keyDir, { recursive: true, force: true })
       await boundCache()
