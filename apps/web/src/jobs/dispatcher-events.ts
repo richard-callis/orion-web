@@ -19,6 +19,7 @@ const CURSOR = /^(.{1,200}):\d{1,18}$/
 
 let notBefore = 0
 let failures = 0
+let warnedNotConfigured = false
 
 // Postgres text takes no NUL and Prisma no lone surrogate: either would block the batch for good.
 function clean(v: unknown, max = 500): string {
@@ -89,7 +90,7 @@ async function step(url: string, token: string): Promise<boolean> {
     prisma.dispatcherGap.createMany({ data: gaps.map(reason => ({ reason, after: cursor, before: next })), skipDuplicates: true }),
     prisma.dispatcherCursor.upsert({ where: { id: 'events' }, create: { id: 'events', cursor: next }, update: { cursor: next } }),
   ])
-  if (gaps.length) console.warn(`[dispatcher-events] events may be missing (${gaps.join(', ')}); recorded in DispatcherGap`)
+  if (gaps.length) console.warn(`[dispatcher-events] events may be missing between ${cursor || 'the start'} and ${next} (${gaps.join(', ')}); recorded in DispatcherGap`)
   if (body.busy) notBefore = Date.now() + (retryMs || 10_000)
   return !body.busy && next !== cursor
 }
@@ -97,8 +98,21 @@ async function step(url: string, token: string): Promise<boolean> {
 export async function runDispatcherEvents(): Promise<void> {
   const url = process.env.DISPATCHER_EVENTS_URL?.trim().replace(/\/+$/, '')
   const token = process.env.DISPATCHER_EVENTS_TOKEN?.trim()
-  if (!url || !token || Date.now() < notBefore) return
+  if (!url || !token) {
+    if ((url || token) && !warnedNotConfigured) {
+      warnedNotConfigured = true
+      console.warn('[dispatcher-events] off: DISPATCHER_EVENTS_URL and DISPATCHER_EVENTS_TOKEN must both be set')
+    }
+    return
+  }
+  if (Date.now() < notBefore) return
   try {
+    // Checked here because fetch's own error quotes the URL, password included.
+    let parsed: URL | undefined
+    try { parsed = new URL(url) } catch { /* reported below, without the value */ }
+    if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+      throw new Error('DISPATCHER_EVENTS_URL must be an http(s) URL without credentials')
+    }
     for (let i = 0; i < MAX_BATCHES && !isStopping(); i++) {
       const more = await step(url, token)
       failures = 0
@@ -106,7 +120,7 @@ export async function runDispatcherEvents(): Promise<void> {
     }
   } catch (e) {
     notBefore = Math.max(notBefore, Date.now() + Math.min(5000 * 2 ** failures++, MAX_BACKOFF_MS))
-    const cause = e instanceof Error && e.cause instanceof Error ? ` (${e.cause.message})` : ''
+    const cause = e instanceof Error && e.cause instanceof Error ? ` (${(e.cause as { code?: string }).code ?? ''} ${e.cause.message})` : ''
     // Scrub the token before capping, so a cut can't leave part of it.
     console.error(`[dispatcher-events] failed: ${`${e}${cause}`.split(token).join('[REDACTED]').slice(0, 1000)}`)
   }

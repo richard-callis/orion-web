@@ -108,6 +108,7 @@ describe('workerJobs table', () => {
     expect(jobs.find(j => j.name === 'Watcher poll')?.allowOverlap).toBe(true)
     expect(jobs.find(j => j.name === 'Self-diagnosis')?.intervalMs).toBe(10 * 60_000)
     expect(jobs.find(j => j.name === 'Self-improvement')?.intervalMs).toBe(15 * 60_000)
+    expect(jobs.find(j => j.name === 'Dispatcher events')?.intervalMs).toBe(5_000)
     expect(jobs.filter(j => j.allowOverlap).map(j => j.name)).toEqual(['Watcher poll'])
   })
 })
