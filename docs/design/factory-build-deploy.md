@@ -110,7 +110,7 @@ The builder clones over SSH with a read-only deploy key. `create_repo` adds it t
 
 - **Trigger:** manual (`build_images`) as today, plus a per-repo setting "build on default-branch merge" (default off; on when a `FactoryApp` has auto-restart on). The dispatcher sees its own merges (GATE_MERGED), and a poll catches the owner's (setting, default every 5 minutes).
 - **Events:** `images_queued`, `images_building`, `images_published` (with the digest per image) and `images_failed`, as today. "Published" now means pushed under the sha tag; `latest` moves only through §5.3.
-- **Ingester:** Orion has one (§7, slice E1a). It follows `/api/v1/events` with a stored cursor, reconnects, and dedupes by `(stream, seq)`. Still to come (slice E1b): recording published builds (repo, sha, digests) in a `FactoryBuild` table, which rollback (§5.4) checks against.
+- **Ingester:** Orion has one (§7, slice E1a). It follows `/api/v1/events` with a stored cursor, reconnects, and dedupes by `(stream, seq)`. For each `images_published` or `images_failed` event it reads `/api/v1/builds/<build_id>` and records the build (repo, sha, digests) in the `FactoryBuild` table, which rollback (§5.4) checks against. A read that fails is logged and not retried (slice E1b).
 
 ## 4. Deploy: Orion makes the manifests
 

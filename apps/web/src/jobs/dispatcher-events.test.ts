@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { Prisma } from '@prisma/client'
 
-const h = vi.hoisted(() => ({ cursor: null as string | null, events: new Map<string, any>(), gaps: [] as any[], stopping: false, failInsert: false }))
+const h = vi.hoisted(() => ({ cursor: null as string | null, events: new Map<string, any>(), gaps: [] as any[], stopping: false, failInsert: false, builds: new Map<string, any>(), failUpsert: false }))
 vi.mock('@/worker/state', () => ({ isStopping: () => h.stopping }))
 // Writes are lazy, like Prisma's: nothing happens until $transaction runs them, and a throw rolls all of them back.
 vi.mock('@/lib/db', () => ({ prisma: {
@@ -15,6 +16,11 @@ vi.mock('@/lib/db', () => ({ prisma: {
       if (!h.events.has(k)) h.events.set(k, r)
       else if (!skipDuplicates) throw new Error('unique constraint (stream, seq)')
     }
+  } },
+  factoryBuild: { upsert: async ({ where, create, update }: any) => {
+    if (h.failUpsert) { h.failUpsert = false; throw new Error('upsert failed') }
+    const old = h.builds.get(where.buildId)
+    h.builds.set(where.buildId, old ? { ...old, ...update } : { seq: h.builds.size + 1, ...create })
   } },
   dispatcherGap: { createMany: ({ data }: any) => () => { h.gaps.push(...data) } },
   $transaction: async (ops: (() => void)[]) => {
@@ -35,7 +41,7 @@ const asked = () => fetchMock.mock.calls.map(c => new URL(c[0]).searchParams.get
 const errors = () => vi.mocked(console.error).mock.calls.join('\n')
 
 beforeEach(async () => {
-  h.cursor = null; h.events.clear(); h.gaps = []; h.stopping = false; h.failInsert = false
+  h.cursor = null; h.events.clear(); h.gaps = []; h.stopping = false; h.failInsert = false; h.builds.clear(); h.failUpsert = false
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.stubGlobal('fetch', fetchMock.mockReset())
   vi.stubEnv('DISPATCHER_EVENTS_URL', 'https://dispatcher.example.com/')
@@ -229,5 +235,73 @@ describe('dispatcher event ingester', () => {
     expect(h.events.get('s1:1').text).toBe(`${'y'.repeat(64_000)}…[truncated]`)
     expect(h.events.get('s1:1').at).toEqual(new Date(1_780_000_000_000))
     expect(h.gaps).toEqual([{ reason: 'malformed_event', after: 's1:0', before: 's1:2' }])
+  })
+})
+
+describe('factory build records', () => {
+  const sha = 'a'.repeat(40)
+  const images = { web: `registry.example.com/factory/o/r@sha256:${'b'.repeat(64)}` }
+  const build = (id: string, extra: object = {}) =>
+    ({ build_id: id, repo: 'o/r', sha, state: 'succeeded', error: null, created: '2026-11-30T23:00:00Z', images, ...extra })
+  const published = (seq: number, id: string, kind = 'images_published') => ev(seq, { kind, task_id: id })
+  const batch = (...events: ReturnType<typeof ev>[]) => reply({ cursor: `s1:${events.at(-1)!.seq}`, events })
+  const idle = (seq: number) => reply({ cursor: `s1:${seq}`, events: [] })
+
+  beforeEach(() => { h.cursor = 's1:0' })
+
+  it('records a published build from the builds endpoint', async () => {
+    replies(batch(ev(1), published(2, 'b1')), reply(build('b1')), idle(2))
+    await run()
+    expect(fetchMock.mock.calls[1][0]).toBe('https://dispatcher.example.com/api/v1/builds/b1')
+    expect(fetchMock.mock.calls[1][1].headers.Authorization).toBe(`Bearer ${TOKEN}`)
+    expect(fetchMock.mock.calls[1][1].redirect).toBe('error')
+    expect([...h.builds.values()]).toEqual([{ seq: 1, buildId: 'b1', repo: 'o/r', sha, builtAt: new Date('2026-11-30T23:00:00Z'), state: 'succeeded', images, error: null }])
+  })
+
+  it('records a failed build with its error', async () => {
+    replies(batch(published(1, 'b1', 'images_failed')), reply(build('b1', { state: 'failed', error: 'compile\0 error', images: null })), idle(1))
+    await run()
+    expect(h.builds.get('b1')).toMatchObject({ state: 'failed', error: 'compile error', images: Prisma.DbNull })
+  })
+
+  it.each([
+    ['a 404', () => reply({}, 404), 'HTTP 404'],
+    ['a network error', () => Promise.reject(new TypeError(`fetch failed ${TOKEN}`)), '[REDACTED]'],
+    ['an unfinished build', () => reply(build('b1', { state: 'running', images: null })), 'unfinished or malformed'],
+    ['another build', () => reply(build('b9')), 'unfinished or malformed'],
+    ['a short sha', () => reply(build('b1', { sha: 'abc' })), 'unfinished or malformed'],
+    ['a tag for a digest', () => reply(build('b1', { images: { web: 'registry.example.com/x:latest' } })), 'unfinished or malformed'],
+  ])('carries on after %s', async (_name, answer, message) => {
+    fetchMock.mockResolvedValueOnce(batch(published(1, 'b1'), published(2, 'b2'))).mockImplementationOnce(async () => answer())
+    replies(reply(build('b2')), idle(2))
+    await run()
+    expect([...h.builds.keys()]).toEqual(['b2'])
+    expect(h.events.size).toBe(2)
+    expect(h.cursor).toBe('s1:2')
+    expect(errors()).toContain(message)
+    expect(errors()).not.toContain(TOKEN)
+  })
+
+  it('carries on after a database error', async () => {
+    h.failUpsert = true
+    replies(batch(published(1, 'b1'), published(2, 'b2')), reply(build('b1')), reply(build('b2')), idle(2))
+    await run()
+    expect([...h.builds.keys()]).toEqual(['b2'])
+    expect(h.cursor).toBe('s1:2')
+    expect(errors()).toContain('upsert failed')
+  })
+
+  it('never puts a task id with path characters in the URL', async () => {
+    replies(batch(published(1, '..')), idle(1))
+    await run()
+    expect(fetchMock.mock.calls.map(c => new URL(c[0]).pathname)).toEqual(['/api/v1/events', '/api/v1/events'])
+    expect(errors()).toContain('not a build id')
+  })
+
+  it('keeps one row, with its first seq, when the event repeats', async () => {
+    replies(batch(published(1, 'b1'), published(2, 'b2')), reply(build('b1')), reply(build('b2')), batch(published(1, 'b1')), reply(build('b1')), idle(1))
+    await run()
+    expect(h.builds.size).toBe(2)
+    expect(h.builds.get('b1').seq).toBe(1)
   })
 })

@@ -5,10 +5,15 @@
  *   GET {DISPATCHER_EVENTS_URL}/api/v1/events?cursor=<stream:seq>&wait=<0..25>   Authorization: Bearer <observer token>
  *     { cursor, events: [{seq, at, task_id, repo, branch, profile, kind, text, agent_text?}], reset?, missed_events?, busy? }
  *
+ * An images_published or images_failed event also records its build in FactoryBuild
+ * (GET /api/v1/builds/<task_id>), after the batch is committed and without retry.
+ *
  * Off unless DISPATCHER_EVENTS_URL and DISPATCHER_EVENTS_TOKEN are set (worker only).
  * `agent_text` is written by agents: untrusted data, stored and never acted on.
  */
+import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
+import { getBuild } from '@/lib/dispatcher-requests'
 import { isStopping } from '@/worker/state'
 
 const WAIT_S = 25
@@ -57,6 +62,18 @@ async function readJson(res: Response): Promise<unknown> {
   try { return JSON.parse(Buffer.concat(chunks).toString()) } catch { throw new Error('response is not JSON') }
 }
 
+/** Upsert: a repeated event leaves one row, with its first seq. Failures are logged, not thrown. */
+async function recordBuild(url: string, token: string, buildId: string): Promise<void> {
+  const build = await getBuild({ url, token }, buildId)
+  if (!build) return
+  const data = { ...build, images: build.images ?? Prisma.DbNull }
+  try {
+    await prisma.factoryBuild.upsert({ where: { buildId }, create: data, update: data })
+  } catch (e) {
+    console.error(`[dispatcher-events] build ${buildId} not recorded: ${e instanceof Error ? e.message.slice(0, 500) : 'unknown error'}`)
+  }
+}
+
 /** One request and its commit. True when the cursor moved, so more may be waiting. */
 async function step(url: string, token: string): Promise<boolean> {
   const cursor = (await prisma.dispatcherCursor.findUnique({ where: { id: 'events' } }))?.cursor ?? ''
@@ -91,6 +108,9 @@ async function step(url: string, token: string): Promise<boolean> {
     prisma.dispatcherCursor.upsert({ where: { id: 'events' }, create: { id: 'events', cursor: next }, update: { cursor: next } }),
   ])
   if (gaps.length) console.warn(`[dispatcher-events] events may be missing between ${cursor || 'the start'} and ${next} (${gaps.join(', ')}); recorded in DispatcherGap`)
+  // In event order, so FactoryBuild.seq follows it. The task id of an image event is its build id.
+  const builds = new Set(data.filter(e => e.kind === 'images_published' || e.kind === 'images_failed').map(e => e.taskId))
+  for (const buildId of builds) await recordBuild(url, token, buildId)
   if (body.busy) notBefore = Date.now() + (retryMs || 10_000)
   return !body.busy && next !== cursor
 }
