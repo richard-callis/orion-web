@@ -8,7 +8,7 @@
  * An images_published or images_failed event also records its build in FactoryBuild
  * (GET /api/v1/builds/<task_id>), after the batch is committed. A build that isn't
  * recorded then (failed read, restart, busy dispatcher, time budget) is picked up by a
- * catch-up over the stored events of the last 30 days: at the first run, then hourly.
+ * catch-up over the stored events of the last 30 days: at the first run, then hourly, at most 20 builds a pass.
  *
  * Off unless DISPATCHER_EVENTS_URL and DISPATCHER_EVENTS_TOKEN are set (worker only).
  * `agent_text` is written by agents: untrusted data, stored and never acted on.
@@ -59,7 +59,7 @@ function toRow(stream: string, raw: unknown) {
   }
 }
 
-// A Prisma message ends with the reason, after a code excerpt; an unreachable database gives only a code.
+// A Prisma message ends with the reason, after a code excerpt; for an unreachable database it can be missing, leaving only the code.
 function describeDbError(e: unknown): string {
   if (!(e instanceof Error)) return 'unknown error'
   const code = (e as { code?: string }).code ?? ''
@@ -146,7 +146,7 @@ async function step(url: string, token: string): Promise<boolean> {
     prisma.dispatcherCursor.upsert({ where: { id: 'events' }, create: { id: 'events', cursor: next }, update: { cursor: next } }),
   ])
   if (gaps.length) console.warn(`[dispatcher-events] events may be missing between ${cursor || 'the start'} and ${next} (${gaps.join(', ')}); recorded in DispatcherGap`)
-  // In event order, so FactoryBuild.seq follows it. The task id of an image event is its build id.
+  // In event order, so FactoryBuild.seq follows it, except for builds the catch-up records later. The task id of an image event is its build id.
   const builds = [...new Set(data.filter(e => IMAGE_KINDS.includes(e.kind)).map(e => e.taskId))]
   if (!body.busy) await recordBuilds(url, token, builds)
   else if (builds.length) console.warn(`[dispatcher-events] ${builds.length} builds left unrecorded`)
