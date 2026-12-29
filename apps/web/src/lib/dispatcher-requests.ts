@@ -15,8 +15,10 @@
  * getBuild() reads GET /api/v1/builds/<build_id> with the observer URL and token instead,
  * which the caller (jobs/dispatcher-events.ts) passes in.
  */
+import { readJson } from '@/lib/dispatcher-http'
 
 const TIMEOUT_MS = 15_000
+const MAX_BUILD_BYTES = 1024 * 1024
 
 export interface DispatcherUsage {
   cost_usd: number
@@ -148,26 +150,33 @@ export interface DispatcherBuild {
 // Rollback will trust what is recorded from this, so anything unexpected is refused.
 function parseBuild(buildId: string, json: unknown): DispatcherBuild | null {
   const b = (json ?? {}) as Record<string, unknown>
-  const builtAt = new Date(typeof b.created === 'string' ? b.created : NaN)
+  // RFC3339 with a zone: anything looser is read in local time, or as a far-future year.
+  const rfc3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/i
+  const builtAt = new Date(typeof b.created === 'string' && rfc3339.test(b.created) ? b.created : NaN)
   if (b.build_id !== buildId || typeof b.repo !== 'string' || !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(b.repo)) return null
   if (typeof b.sha !== 'string' || !/^[0-9a-f]{40}$/.test(b.sha) || Number.isNaN(builtAt.getTime())) return null
   if (b.state !== 'succeeded' && b.state !== 'failed') return null
   let images: DispatcherBuild['images'] = null
   if (b.state === 'succeeded') {
-    const entries = Object.entries(b.images && typeof b.images === 'object' ? b.images : {})
+    const entries = Object.entries(b.images && typeof b.images === 'object' && !Array.isArray(b.images) ? b.images : {})
     const valid = entries.every(([service, image]) =>
       /^[\w.-]{1,100}$/.test(service) && typeof image === 'string' && /^[^\s\0]{1,400}@sha256:[0-9a-f]{64}$/.test(image))
     if (!entries.length || !valid) return null
     images = Object.fromEntries(entries) as Record<string, string>
   }
+  // A long error keeps both ends: a build log's cause is usually at the end.
   // Postgres text takes no NUL or lone surrogate.
-  const error = typeof b.error === 'string' ? Buffer.from(b.error.slice(0, 4000)).toString().replaceAll('\0', '') : null
+  let error: string | null = null
+  if (typeof b.error === 'string') {
+    const cut = b.error.length > 4000 ? `${b.error.slice(0, 1000)}\n…[truncated]…\n${b.error.slice(-3000)}` : b.error
+    error = Buffer.from(cut).toString().replaceAll('\0', '')
+  }
   return { buildId, repo: b.repo, sha: b.sha, builtAt, state: b.state, images, error }
 }
 
 /** One finished build. Null, with the reason logged, when it can't be read; never throws. */
 export async function getBuild(cfg: { url: string; token: string }, buildId: string): Promise<DispatcherBuild | null> {
-  const what = `build ${JSON.stringify(buildId.slice(0, 64))}`
+  const what = JSON.stringify(buildId.slice(0, 64))
   try {
     // The id goes into the path: no dots or slashes.
     if (!/^[\w-]{1,64}$/.test(buildId)) throw new Error('not a build id')
@@ -180,11 +189,14 @@ export async function getBuild(cfg: { url: string; token: string }, buildId: str
       await res.body?.cancel()
       throw new Error(`HTTP ${res.status}`)
     }
-    const build = parseBuild(buildId, await res.json().catch(() => null))
+    const json = await readJson(res, MAX_BUILD_BYTES)
+    const state = (json as { state?: unknown } | null)?.state
+    if (state === 'queued' || state === 'running') throw new Error(`build is ${state}`)
+    const build = parseBuild(buildId, json)
     if (!build) throw new Error('unfinished or malformed build')
     return build
   } catch (e) {
-    console.error(`[dispatcher-requests] ${what} failed: ${describeError(cfg, e)}`)
+    console.error(`[dispatcher-requests] could not read build ${what}, not recorded: ${describeError(cfg, e)}`)
     return null
   }
 }

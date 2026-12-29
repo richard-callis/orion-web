@@ -110,7 +110,7 @@ The builder clones over SSH with a read-only deploy key. `create_repo` adds it t
 
 - **Trigger:** manual (`build_images`) as today, plus a per-repo setting "build on default-branch merge" (default off; on when a `FactoryApp` has auto-restart on). The dispatcher sees its own merges (GATE_MERGED), and a poll catches the owner's (setting, default every 5 minutes).
 - **Events:** `images_queued`, `images_building`, `images_published` (with the digest per image) and `images_failed`, as today. "Published" now means pushed under the sha tag; `latest` moves only through §5.3.
-- **Ingester:** Orion has one (§7, slice E1a). It follows `/api/v1/events` with a stored cursor, reconnects, and dedupes by `(stream, seq)`. For each `images_published` or `images_failed` event it reads `/api/v1/builds/<build_id>` and records the build (repo, sha, digests) in the `FactoryBuild` table, which rollback (§5.4) checks against. A read that fails is logged and not retried (slice E1b).
+- **Ingester:** Orion has one (§7, slice E1a). It follows `/api/v1/events` with a stored cursor, reconnects, and dedupes by `(stream, seq)`. For each `images_published` or `images_failed` event it reads `/api/v1/builds/<build_id>` and records the build (repo, sha, digests) in the `FactoryBuild` table, which rollback (§5.4) checks against. A read that fails is logged. An hourly catch-up (and one at worker start) reads the builds of stored image events from the last 30 days that have no record yet, including events stored before this table existed (slice E1b).
 
 ## 4. Deploy: Orion makes the manifests
 
@@ -187,7 +187,7 @@ When `images_published` arrives for a factory app's repo, Orion:
 4. **Restarts** only the Deployments that run built images (when auto-restart is on).
 5. **Verifies:** as in §5.2. A failed rollout raises an incident, and the build isn't retried. The owner can roll back (§5.4).
 
-**Order.** "Newer" means a later build record: its creation time with a row sequence as the tie-break, carried in the dispatcher's events and stored in `FactoryBuild` (build ids are random UUIDs and can't be ordered). Never commit time or scan time. A queued build moved to a newer head keeps its creation time, which is fine, because a repo has one queued build at a time.
+**Order.** "Newer" means a later build record: its creation time (from the dispatcher's build record) with Orion's own insert sequence as the tie-break, stored in `FactoryBuild` (build ids are random UUIDs and can't be ordered). Never commit time or scan time. A queued build moved to a newer head keeps its creation time, which is fine, because a repo has one queued build at a time.
 - Builds are evaluated independently. A newer build never waits for an older one's scan, and an older build that's pending or failing never blocks a newer one.
 - A build is promoted only if it's newer than the build `latest` points at. Otherwise it's "superseded", and so are pending approvals older than a promoted build. Approving a superseded build is refused; going back is a rollback (§5.4).
 - After "release hold" (for instance after a rollback), Orion promotes the newest published build that passes the policy, if any. Otherwise it waits for the next build.
@@ -265,7 +265,7 @@ Harbor's robots come from its config job.
 | A0 | talos-cluster + orion-web | AppProject `factory` under `deployments/` (`sourceRepos`, destinations, whitelist); factory base path setting; the root app's exclude (`factory/*/app/*`, verified by a test render); Orion's bootstrap and scaffold carry it; namespace conventions | – · then an owner step: apply the root Application once |
 | O1a | talos-cluster | Argo CD `orion-restart` and minter accounts and RBAC (`factory/*`); token CronJob with rotation; Vault write role; External Secrets to the gateway | A0, owner decision §9.10, owner step: the minter's password |
 | E1a | orion-web | Dispatcher event ingester (done) | – |
-| E1b | orion-web | `FactoryBuild` | E1a |
+| E1b | orion-web | `FactoryBuild` (done) | E1a |
 | O1b | orion-web | Gateway restart command (approval flow), `rollout_restart` tool and button; old tool refused for factory namespaces | O1a |
 | O2 | orion-web | `FactoryApp`, templates, rendering (per-app Application, pull-secret ExternalSecret), forced review, drift view | A0 |
 | O3 | orion-web | Watcher collects pod image digests; promotion (scan wait, per-build mode from merge history, build order, all-or-nothing multi-service), restart, verification | O1b, E1b, O2 |
