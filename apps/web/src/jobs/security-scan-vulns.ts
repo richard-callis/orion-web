@@ -36,6 +36,8 @@ import {
   computeVulnSeverity,
 } from '@/lib/security/cve-enrichment'
 import { parseAcasOutput } from '@/lib/security/normalize/acas'
+import { registryScansConfig } from '@/lib/security/registry-scans'
+import { scanFromRegistry } from './registry-findings'
 
 const EVENT_TRIGGERED_LOOKBACK_HOURS = 6
 
@@ -46,6 +48,28 @@ export interface ScanResult {
   findingsEscalated: number
   findingsFixed: number
   errors: string[]
+}
+
+const MAX_ERROR_TEXT = 4000
+
+/** What a VulnerabilityScan row records of a pass: a scan that couldn't look isn't a clean one. */
+export function summarizeScan(results: ScanResult[]) {
+  const sum = (k: 'findingsCreated' | 'findingsEscalated' | 'findingsFixed') => results.reduce((n, r) => n + r[k], 0)
+  const errors = [...new Set(results.flatMap(r => r.errors))]
+  const failed = results.length === 0 || results.every(r => r.errors.length > 0)
+  const text = results.length === 0 ? 'nothing was scanned' : errors.join('\n')
+  return {
+    status: failed ? 'failed' : errors.length ? 'completed_with_errors' : 'completed',
+    errorMessage: text ? text.slice(0, MAX_ERROR_TEXT) : null,
+    findingsCreated: sum('findingsCreated'), findingsEscalated: sum('findingsEscalated'), findingsFixed: sum('findingsFixed'),
+  }
+}
+
+/** Trivy's tools answer an error as text: anything but a JSON report means it didn't scan. */
+function assertReport(out: string) {
+  let parsed: { error?: unknown } | null = null
+  try { parsed = JSON.parse(out) } catch { /* not a report */ }
+  if (!parsed || typeof parsed !== 'object' || parsed.error) throw new Error(out.trim().slice(0, 300) || 'no output')
 }
 
 /**
@@ -77,6 +101,23 @@ export async function runDailyScan(
     if (driver === 'acas') {
       results.push(await scanAcasHost(client, env.id, env.gatewayUrl!, kev, isInternetFacing, scanId))
     } else {
+      if (env.type === 'cluster') {
+        // The registry has scanned the images already; only without it does the gateway scan.
+        try {
+          const registry = await registryScansConfig()
+          if (registry) {
+            results.push(...await scanFromRegistry(client, registry, { id: env.id, isInternetFacing, scanId }, kev))
+            continue
+          }
+        } catch (e) {
+          results.push({
+            environmentId: env.id, target: 'registry', findingsCreated: 0, findingsEscalated: 0, findingsFixed: 0,
+            errors: [`registry scans: ${e instanceof Error ? e.message : String(e)}`],
+          })
+          continue
+        }
+      }
+
       // List running images via the existing kubectl/docker tools.
       let images: string[]
       try {
@@ -207,6 +248,7 @@ async function scanImage(
   let trivyOutput: string
   try {
     trivyOutput = await client.executeTool('trivy_scan_image', { image })
+    assertReport(trivyOutput)
   } catch (e) {
     result.errors.push(`trivy_scan_image: ${e instanceof Error ? e.message : String(e)}`)
     return result
@@ -266,6 +308,7 @@ async function scanHost(
   let out: string
   try {
     out = await client.executeTool('trivy_scan_host', {})
+    assertReport(out)
   } catch (e) {
     result.errors.push(`trivy_scan_host: ${e instanceof Error ? e.message : String(e)}`)
     return result
@@ -291,6 +334,7 @@ async function scanK8sMisconfigs(
   let out: string
   try {
     out = await client.executeTool('trivy_scan_k8s', {})
+    assertReport(out)
   } catch (e) {
     result.errors.push(`trivy_scan_k8s: ${e instanceof Error ? e.message : String(e)}`)
     return result
@@ -584,20 +628,16 @@ async function listRunningImages(
   kind: 'cluster' | 'docker'
 ): Promise<string[]> {
   if (kind === 'cluster') {
-    const out = await client.executeTool('kubectl_get_pods', {})
-    try {
-      const data = JSON.parse(out)
-      const items = Array.isArray(data?.items) ? data.items : []
-      const set = new Set<string>()
-      for (const pod of items) {
-        for (const c of pod?.spec?.containers ?? []) {
-          if (typeof c?.image === 'string') set.add(c.image)
-        }
+    // Not kubectl_get_pods: that is a table. A reply that doesn't parse is an error, not no images.
+    const data = JSON.parse(await client.executeTool('kubectl_get', { resource: 'pods', output: 'json' }))
+    if (!Array.isArray(data?.items)) throw new Error('the pod list has an unexpected shape')
+    const set = new Set<string>()
+    for (const pod of data.items) {
+      for (const c of pod?.spec?.containers ?? []) {
+        if (typeof c?.image === 'string') set.add(c.image)
       }
-      return Array.from(set)
-    } catch {
-      return []
     }
+    return Array.from(set)
   } else {
     const out = await client.executeTool('docker_ps', {})
     // docker_ps tool returns one line per container. Extract IMAGE column.

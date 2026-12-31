@@ -86,6 +86,7 @@ x-orion-env: &orion-env
     ORION_MCP_TOKEN: ${ORION_MCP_TOKEN:-}
     # Vault KV path of the shared Claude token (`claude setup-token`); also read by the agent dispatcher
     CLAUDE_TOKEN_VAULT_PATH: ${CLAUDE_TOKEN_VAULT_PATH:-claude/oauth-token}
+    REGISTRY_SCANS_VAULT_PATH: ${REGISTRY_SCANS_VAULT_PATH:-orion/registry-scans}
     # Host-agent webhook secret — must match the value passed to the vector service
     HOST_AGENT_WEBHOOK_SECRET: ${HOST_AGENT_WEBHOOK_SECRET:-}
     # DCO flow webhook secret (Vector → /api/monitoring/security/webhooks/dco)
