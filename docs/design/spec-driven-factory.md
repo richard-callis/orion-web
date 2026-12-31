@@ -185,7 +185,7 @@ SpecSlice       specId, key ("S2"), title, dependsOn[], parallel (bool), paths[]
 FactoryRepo     slug (owner/name), enabled, specKitVersion, constitutionSha, onboardedAt, prUrl
 ```
 
-- Approvals are **bound to file blob shas**: `approvedShas` holds the git blob shas of the stage's bound files (`{path: blobSha}`); the stage becomes `stale` only when one of those blobs changes; commits to other files do not affect it. This is what stops an approved spec being edited into something else (§7.3). The binding applies until the docs PR merges; after that the post-merge check of §3.7 applies.
+- Approvals are **bound to file blob shas**: `approvedShas` holds the git blob shas of the stage's bound files (`{path: blobSha}`); the stage becomes `stale` only when one of those blobs changes; commits to other files do not affect it. This is what stops an approved spec being edited into something else (§7.3). `spec-sync` compares the approved shas with `main` until the first slice is sent; after that the check of §3.7 applies. An edit on the docs branch is caught when the docs PR merges, before any dispatch.
 - `Spec.status` is derived, not typed in: `draft` (spec stage ready, not approved) → `clarified` (no `[NEEDS CLARIFICATION]` marker left in `spec.md` at the approved sha, spec approved) → `planned` (plan approved) → `tasked` (tasks approved, docs PR merged) → `in progress` (≥ 1 slice requested) → `done` (at least one slice, and all slices merged or skipped by the owner). Before `draft`: `requested` (the spec stage is requested or running). Side states: `paused` (the owner paused this spec; no new dispatch), `blocked` (a slice stuck or closed), `superseded`, `abandoned`. A stage whose file fails the parser is `invalid` (parse error shown, Approve disabled); a tasks stage with zero slices cannot be approved.
 - Precedence when several statuses apply (`deriveSpecStatus`, `lib/specs/status.ts`); the first match wins:
   1. `abandoned`: the spec was abandoned (including a docs PR closed unmerged and not reopened, §3.7), or the `spec` stage is `rejected`. A rejected `plan` or `tasks` stage does not abandon by itself; the spec stays at the last approved step.
@@ -242,8 +242,8 @@ Each `SpecRequest` becomes a dispatcher request of kind `spec` whose brief is on
 | Point | Default | Who | What is bound | May it be skipped? |
 |---|---|---|---|---|
 | Spec approved (before plan) | on | admin | blob sha of `spec.md`; no `[NEEDS CLARIFICATION]` left | Setting `factory.approval.spec`. Never for sources `bug`/`discord`/`unknown`, never for a UI change, never when the spec touches owner-only paths |
-| Plan approved (before tasks) | on | admin | blob shas of `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `contracts/**` | Setting `factory.approval.plan`. Never when the plan adds a table, a container, a secret, a dependency or any owner-only path |
-| Tasks approved (before dispatch) | on | admin | blob sha of `tasks.md` | Setting `factory.approval.tasks`. Never when any slice's declared paths include an owner-only path |
+| Plan approved (before tasks) | on | admin | blob shas of `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `contracts/**` | Setting `factory.approval.plan`. Never for source `unknown`, never when the plan adds a table, a container, a secret, a dependency or any owner-only path |
+| Tasks approved (before dispatch) | on | admin | blob sha of `tasks.md` | Setting `factory.approval.tasks`. Never for source `unknown`, never when any slice's declared paths include an owner-only path |
 | Small fix, no spec | on (path enabled) | system, by threshold | the assess report | Defined in §3.5; the gate and the owner merge still apply |
 | Docs PR merge | owner, or the dispatcher gate (owner decision 5) | dispatcher gate (docs-only) or owner | the three approved blob-sha sets | After the three approvals a docs-only spec PR may be merged by the dispatcher gate; any PR with a non-docs path is the owner's |
 | Slice PR merge | owner or the existing rules | owner | | Unchanged: the gate's `owner_merges` flag and the owner-only paths decide |
@@ -288,7 +288,7 @@ Files: apps/web/src/lib/foo.ts, apps/web/src/lib/foo.test.ts
 - A slice is built from `main` at the time its dependencies merged, so the build agent sees merged code and a ticked `tasks.md`.
 - A slice whose declared estimate is over `factory.slice.maxAddedLines` (300) is not dispatched; the spec goes back to the tasks stage with "split S2".
 - `specs/<feature>/tasks.md` (this slice's ticks only) and, under Article XI, `spec.md` and `plan.md` are implicitly in scope and excluded from the disjoint-path check.
-- After the docs PR merges, Orion checks before each dispatch that every change to `specs/<feature>/` on `main` since that merge came from a gate-reviewed slice PR of this spec (only checkbox ticks in `tasks.md`; an Article XI edit to `spec.md` or `plan.md` sets that stage back to `ready` and needs the owner's re-approval in Orion, bound to the new blob shas, before the next slice is dispatched); anything else marks the spec `blocked`.
+- After the docs PR merges, Orion checks before each dispatch that every change to `specs/<feature>/` on `main` since that merge came from a gate-reviewed slice PR of this spec (only checkbox ticks in `tasks.md`; an Article XI edit to `spec.md` or `plan.md` sets that stage to `stale` and needs the owner's re-approval in Orion, bound to the new blob shas, before the next slice is dispatched); anything else marks the spec `blocked`.
 
 **The brief cites paths, it does not restate them.** The dispatcher request (fields of today's API: `repo`, `ref`, `title` ≤ 120, `problem` ≤ 8,000, `evidence` ≤ 20,000, plus the new fields of §10):
 
@@ -404,7 +404,7 @@ An `adopt` request (kind `spec`, with `source: owner`) asks the agent to produce
 
 ### 7.1 Overhead on tiny fixes
 
-The three planning stages and three approvals are a lot for a typo. Mitigation: the small-fix path (§3.5) with an admin-set threshold, estimated by the assess step and measured again by the gate; docs-only and comment-only changes by the owner by hand never enter the flow; approvals can be turned off per stage (never for bug/discord/unknown sources, §3.4). Watch metric: median time from request to merged PR, and share of requests taking the small path, shown on the Specs page; if the share of small fixes taking the full path rises above half, raise the threshold.
+The three planning stages and three approvals are a lot for a typo. Mitigation: the small-fix path (§3.5) with an admin-set threshold, estimated by the assess step and measured again by the gate; docs-only and comment-only changes by the owner by hand never enter the flow; approvals can be turned off per stage (never the spec approval for bug/discord sources, never any for unknown, §3.4). Watch metric: median time from request to merged PR, and share of requests taking the small path, shown on the Specs page; if the share of small fixes taking the full path rises above half, raise the threshold.
 
 ### 7.2 Spec drift
 
@@ -417,7 +417,7 @@ Specs are built from untrusted text (bug evidence, Discord text, chat) and then 
 - **Owner approval is the barrier**, and it is bound to a sha. The build agent reads the spec files on `main` at its base commit, never from a branch someone else can push to; Orion's post-merge check of §3.7 ensures that, since the approved docs merge, only `tasks.md` ticks changed them or the owner re-approved the change. Orion runs the post-merge check of §3.7 before every dispatch and the dispatcher repeats the ancestor check (SK-T2).
 - The brief carries ids and paths only (§3.7); no spec text is interpolated into a prompt by Orion. A spec cannot change the brief, the repo, the base, the gate, or which paths are owner-only.
 - The gate checks scope against `Files:`: a task smuggled into a spec ("also edit the CI workflow") shows up as a diff outside the declared files and as an owner-only path.
-- Sources `bug` and `discord` never skip approval (§3.4). Discord can request, never approve.
+- Sources `bug` and `discord` never skip the spec approval (§3.4). Discord can request, never approve.
 - Rendering in Orion uses the restricted markdown renderer of §3.2 (no HTML, no images, links only to the git-host origin).
 - A spec may not instruct a change to Spec Kit files, hooks, CI, the constitution or secrets handling without an owner-only slice (Article X).
 
