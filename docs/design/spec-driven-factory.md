@@ -359,6 +359,7 @@ All keys are seeded by the installer; defaults are data, not code. Ranges are va
 | `factory.intake.minRole` | `admin` | `admin` only (owner decision 9) |
 | `factory.intake.maxPerDay` | 5 | 0–100. New `SpecRequest` rows per day, all sources |
 | `factory.sync.minutes` | 2 | 1–30. The job is registered on a 1-minute tick and skips until this many minutes have passed since its last run |
+| `factory.deploy.basePath` | `deployments/factory` | A folder under `deployments/`, at most 200 characters (letters, digits, `. _ -`), no `..`, leading or trailing slash, or glob characters, no folder named `app`. The root Argo CD Application excludes `<folder>/<app>/app/` (factory-build-deploy.md §4.2) |
 
 Not settings: the never-skippable approvals, the sha binding, the untrusted-text rules, the owner-only-paths rule, the ban on Orion writing git.
 

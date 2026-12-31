@@ -25,6 +25,8 @@ import {
   type PolicyConfig,
   type ChangeClassification,
 } from './gitops-policy'
+import { FACTORY_BASE_PATH_KEY, ROOT_SOURCE_PATH, SCAFFOLD_SOURCE_PATH, factoryExclude } from './factory-layout'
+import { getSetting } from './settings-registry'
 import path from 'node:path'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -218,7 +220,13 @@ export async function bootstrapEnvironmentRepoWithProvider(
   // when the provider resolves the authenticated user's login)
   const actualOwner = repo.fullName.split('/')[0]
 
-  const files = buildScaffoldFiles(opts)
+  const basePath = await getSetting<string>(FACTORY_BASE_PATH_KEY, { cached: false })
+  let files = buildScaffoldFiles(opts, basePath)
+  // The commit overwrites, and argocd/ files are filled in by hand: keep any that exists, and add none beside a root Application.
+  const argocd = files.filter(f => f.path.startsWith('argocd/'))
+  const present = await Promise.all(argocd.map(f => mayExist(provider, actualOwner, opts.repoName, f.path)))
+  const hasRoot = argocd.some((f, i) => f.path === ROOT_APP_FILE && present[i])
+  files = files.filter(f => !argocd.includes(f) || !(hasRoot || present[argocd.indexOf(f)]))
 
   try {
     await provider.commitFiles({
@@ -239,12 +247,26 @@ export async function bootstrapEnvironmentRepoWithProvider(
   return repo
 }
 
+const ROOT_APP_FILE = 'argocd/root-application.yaml'
+
+/** False only when the provider answers 404. Any other failure counts as present, so nothing is overwritten. */
+async function mayExist(provider: GitProvider, owner: string, repo: string, file: string): Promise<boolean> {
+  try {
+    await provider.readFile(owner, repo, file, 'main')
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('→ 404:')) return false
+    console.warn(`[gitops] Could not check for ${file} in ${owner}/${repo}; leaving argocd/ as it is: ${err}`)
+  }
+  return true
+}
+
 /** Build the scaffold file list based on environment type. */
-function buildScaffoldFiles(opts: BootstrapRepoOptions): { path: string; content: string }[] {
+function buildScaffoldFiles(opts: BootstrapRepoOptions, basePath: string): { path: string; content: string }[] {
   const envName = opts.repoName
+  const exclude = factoryExclude(basePath, SCAFFOLD_SOURCE_PATH)
 
   if (opts.envType === 'cluster') {
-    const readme = `# ${envName}\n\nThis repo is managed by ORION. Do not edit manifests directly — propose changes via ORION.\n\n## Directory Layout\n\n\`\`\`\nclusters/<cluster-name>/\n├── namespaces/\n│   └── <namespace>.yaml\n├── deployments/\n│   └── <namespace>/\n│       └── <service>/\n│           ├── deployment.yaml\n│           ├── service.yaml\n│           ├── ingress.yaml\n│           └── pvc.yaml\n├── configs/\n│   └── <namespace>/\n│       └── <name>-configmap.yaml\n├── rbac/\n│   └── <name>-clusterrole.yaml\n├── network-policies/\n│   └── <namespace>-netpol.yaml\n└── argocd/\n    ├── appproject.yaml\n    └── root-application.yaml\n\`\`\`\n\nSee [ORION env-scaffold docs](https://github.com/richard-callis/orion-web) for the full auto-merge policy.\n`
+    const readme = `# ${envName}\n\nThis repo is managed by ORION. Do not edit manifests directly — propose changes via ORION.\n\n## Directory Layout\n\n\`\`\`\n./\n├── namespaces/\n│   └── <namespace>.yaml\n├── deployments/\n│   ├── ${basePath.slice('deployments/'.length)}/<app>/   (factory apps; <app>/app/ is synced by the app's own Application)\n│   └── <namespace>/\n│       └── <service>/\n│           ├── deployment.yaml\n│           ├── service.yaml\n│           ├── ingress.yaml\n│           └── pvc.yaml\n├── configs/\n│   └── <namespace>/\n│       └── <name>-configmap.yaml\n├── rbac/\n│   └── <name>-clusterrole.yaml\n├── network-policies/\n│   └── <namespace>-netpol.yaml\n└── argocd/\n    ├── appproject.yaml\n    └── root-application.yaml\n\`\`\`\n\nSee [ORION env-scaffold docs](https://github.com/richard-callis/orion-web) for the full auto-merge policy.\n`
 
     const appProject = `apiVersion: argoproj.io/v1alpha1
 kind: AppProject
@@ -266,7 +288,9 @@ spec:
       kind: '*'
 `
 
-    const rootApplication = `apiVersion: argoproj.io/v1alpha1
+    const rootApplication = `# Apply this only if ORION's bootstrap did not create this environment's Application (named after the environment, path ${ROOT_SOURCE_PATH}) in its Argo CD hub:
+# both sync deployments/, and two Applications must not manage the same resources.
+apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
   name: ${envName}-root
@@ -278,9 +302,10 @@ spec:
   source:
     repoURL: '<GIT_REPO_URL>'
     targetRevision: main
-    path: .
+    path: ${SCAFFOLD_SOURCE_PATH}
     directory:
       recurse: true
+      exclude: '${exclude}'
   destination:
     server: https://kubernetes.default.svc
     namespace: argocd
@@ -296,7 +321,7 @@ spec:
     return [
       { path: 'README.md', content: readme },
       { path: 'argocd/appproject.yaml', content: appProject },
-      { path: 'argocd/root-application.yaml', content: rootApplication },
+      { path: ROOT_APP_FILE, content: rootApplication },
     ]
   }
 

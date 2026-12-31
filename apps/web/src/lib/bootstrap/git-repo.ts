@@ -12,7 +12,7 @@ export interface GitRepoInfo {
 }
 
 /** Ensure a git repo exists for this environment. Returns repo info or null. */
-export async function ensureGitRepo(env: { name: string; gitOwner: string | null; gitRepo: string | null; id: string }, emit: (event: BootstrapEvent) => void): Promise<GitRepoInfo | null> {
+export async function ensureGitRepo(env: { name: string; gitOwner: string | null; gitRepo: string | null; id: string }, emit: (event: BootstrapEvent) => void, envType: 'cluster' | 'docker'): Promise<GitRepoInfo | null> {
   const gitOwner = env.gitOwner ?? 'orion'
   const gitRepo  = env.gitRepo  ?? env.name.toLowerCase().replace(/[^a-z0-9-]/g, '-')
   const orionUrl = ORION_URL.replace(/\/$/, '')
@@ -30,6 +30,7 @@ export async function ensureGitRepo(env: { name: string; gitOwner: string | null
     const createdRepo = await bootstrapEnvironmentRepo({
       owner: gitOwner,
       repoName: gitRepo,
+      envType,
       description: `ORION-managed environment: ${env.name}`,
       webhookUrl: `${orionUrl}/api/webhooks/gitea`,
       webhookSecret: randomBytes(32).toString('hex'),

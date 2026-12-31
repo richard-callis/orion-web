@@ -23,7 +23,9 @@ clone over SSH. ArgoCD ships github.com's SSH host key, but **the in-cluster
 Applications for a GitHub environment must use the SSH URL**
 (`git@github.com:<owner>/<repo>.git`). The scaffolded `argocd/root-application.yaml`
 leaves `repoURL` as the `<GIT_REPO_URL>` placeholder; set it to the URL the
-gateway logs (`Registered git repo <url> in ArgoCD`).
+gateway logs (`Registered git repo <url> in ArgoCD`). Apply this only if ORION's
+bootstrap did not create the Application `<env>` in its Argo CD hub: both sync
+`deployments/`, and two Applications must not manage the same resources.
 
 The bundled Gitea serves plain HTTP on the LAN, so with the SystemSetting
 `git.gateway.bundledGiteaSsh` on, its environments clone over SSH instead

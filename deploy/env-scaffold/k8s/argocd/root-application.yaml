@@ -1,3 +1,5 @@
+# Apply this only if ORION's bootstrap did not create this environment's Application (named after the environment, path deployments) in its Argo CD hub:
+# both sync deployments/, and two Applications must not manage the same resources.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -13,6 +15,7 @@ spec:
     path: .
     directory:
       recurse: true
+      exclude: 'deployments/factory/*/app/*'
   destination:
     server: https://kubernetes.default.svc
     namespace: argocd

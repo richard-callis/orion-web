@@ -197,7 +197,7 @@ export async function bootstrapSwarmEnvironment(
 
   try {
     // 1. Create git repo
-    const gitInfo = await ensureGitRepo(env, emit)
+    const gitInfo = await ensureGitRepo(env, emit, 'docker')
     if (!gitInfo) return
 
     // 2. Initialize Swarm

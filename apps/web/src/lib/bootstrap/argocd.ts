@@ -1,3 +1,5 @@
+import { FACTORY_BASE_PATH_KEY, ROOT_SOURCE_PATH, factoryExclude, mergeExclude } from '../factory-layout'
+import { getSetting } from '../settings-registry'
 import { ARGOCD_SERVER, ARGOCD_PASSWORD } from './config'
 
 export async function argocdLogin(): Promise<string> {
@@ -15,9 +17,9 @@ export async function argocdLogin(): Promise<string> {
   return data.token ?? ''
 }
 
-async function argocdPut(token: string, path: string, body: unknown): Promise<void> {
+async function argocdPut(token: string, path: string, body: unknown, method: 'PUT' | 'POST' = 'PUT'): Promise<boolean> {
   const res = await fetch(`${ARGOCD_SERVER}${path}`, {
-    method: 'PUT',
+    method,
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -26,8 +28,22 @@ async function argocdPut(token: string, path: string, body: unknown): Promise<vo
   })
   if (!res.ok) {
     const body = await res.text().catch(() => '')
-    console.warn(`[bootstrap] ArgoCD PUT ${path} failed: ${res.status} ${body.slice(0, 200)}`)
+    console.warn(`[bootstrap] ArgoCD ${method} ${path} failed: ${res.status} ${body.slice(0, 200)}`)
   }
+  return res.ok
+}
+
+/** Whether an Application exists, in any project, and its exclude ('' for none); null when that can't be read. */
+async function argocdCurrentExclude(token: string, name: string): Promise<{ exists: boolean; exclude: string } | null> {
+  // The list, because a GET by name answers 403 for a missing Application, or with `project` 404 for one in another project.
+  const res = await fetch(`${ARGOCD_SERVER}/api/v1/applications?name=${encodeURIComponent(name)}&appNamespace=argocd`, { headers: { Authorization: `Bearer ${token}` } })
+  if (!res.ok) {
+    console.warn(`[bootstrap] ArgoCD list application ${name} failed: ${res.status}; leaving it unchanged`)
+    return null
+  }
+  const list: { items?: { metadata: { name: string }; spec?: { source?: { directory?: { exclude?: string } } } }[] | null } = await res.json()
+  const app = list.items?.find(a => a.metadata.name === name)
+  return { exists: !!app, exclude: app?.spec?.source?.directory?.exclude ?? '' }
 }
 
 /** Extract API server URL from kubeconfig YAML string. */
@@ -66,27 +82,34 @@ export async function argocdRegisterCluster(token: string, envName: string, kube
   console.log(`[bootstrap] Registered cluster "${clusterName}" (API: ${clusterServer})`)
 }
 
-/** Create the root Application and AppProject in ArgoCD. */
-export async function argocdConfigureApp(token: string, envName: string, repoUrl: string, clusterServer: string): Promise<void> {
-  if (!token) return
+/** Create the root Application and AppProject in ArgoCD. Returns whether the Application was written. */
+export async function argocdConfigureApp(token: string, envName: string, repoUrl: string, clusterServer: string): Promise<boolean> {
+  if (!token) return false
   const slug = envName.toLowerCase().replace(/[^a-z0-9-]/g, '-')
 
-  // AppProject
-  await argocdPut(token, `/api/v1/appprojects/${slug}`, {
-    metadata: {
-      name: slug,
-      namespace: 'argocd',
+  // AppProject. No upsert: an existing one with another spec is left as it is.
+  await argocdPut(token, '/api/v1/projects', {
+    project: {
+      metadata: {
+        name: slug,
+        namespace: 'argocd',
+      },
+      spec: {
+        description: `ORION-managed cluster: ${envName}`,
+        sourceRepos: [repoUrl],
+        destinations: [{ namespace: '*', server: clusterServer }],
+        clusterResourceWhitelist: [{ group: '*', kind: '*' }],
+      },
     },
-    spec: {
-      description: `ORION-managed cluster: ${envName}`,
-      sourceRepos: [repoUrl],
-      destinations: [{ namespace: '*', server: clusterServer }],
-      clusterResourceWhitelist: [{ group: '*', kind: '*' }],
-    },
-  })
+  }, 'POST')
 
-  // Application
-  await argocdPut(token, `/api/v1/applications/${slug}`, {
+  // Application. The PUT replaces the spec, so carry over any exclude it already has. PUT only updates; POST creates.
+  const current = await argocdCurrentExclude(token, slug)
+  if (current === null) return false
+  const basePath = await getSetting<string>(FACTORY_BASE_PATH_KEY, { cached: false })
+  const exclude = mergeExclude(current.exclude, factoryExclude(basePath, ROOT_SOURCE_PATH))
+  const path = current.exists ? `/api/v1/applications/${slug}` : '/api/v1/applications'
+  const written = await argocdPut(token, path, {
     metadata: {
       name: slug,
       namespace: 'argocd',
@@ -99,8 +122,8 @@ export async function argocdConfigureApp(token: string, envName: string, repoUrl
       source: {
         repoURL: repoUrl,
         targetRevision: 'main',
-        path: 'deployments',
-        directory: { recurse: true },
+        path: ROOT_SOURCE_PATH,
+        directory: { recurse: true, exclude },
       },
       destination: {
         server: clusterServer,
@@ -111,6 +134,7 @@ export async function argocdConfigureApp(token: string, envName: string, repoUrl
         syncOptions: ['CreateNamespace=true'],
       },
     },
-  })
-  console.log(`[bootstrap] Configured ArgoCD app "${slug}" → ${repoUrl}/deployments`)
+  }, current.exists ? 'PUT' : 'POST')
+  if (written) console.log(`[bootstrap] Configured ArgoCD app "${slug}" → ${repoUrl}/${ROOT_SOURCE_PATH}`)
+  return written
 }
