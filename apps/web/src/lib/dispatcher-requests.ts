@@ -16,6 +16,7 @@
  * which the caller (jobs/dispatcher-events.ts) passes in.
  */
 import { readJson } from '@/lib/dispatcher-http'
+import { scrubSecrets } from '@/lib/redact'
 
 const TIMEOUT_MS = 15_000
 const MAX_BUILD_BYTES = 1024 * 1024
@@ -165,11 +166,11 @@ function parseBuild(buildId: string, json: unknown): DispatcherBuild | null {
     images = Object.fromEntries(entries) as Record<string, string>
   }
   // A long error keeps both ends: a build log's cause is usually at the end.
-  // Postgres text takes no NUL or lone surrogate.
+  // Postgres text takes no NUL or lone surrogate. Cleaned and scrubbed before the cut, which could hide a secret, and cleaned after it.
   let error: string | null = null
   if (typeof b.error === 'string') {
-    const cut = b.error.length > 4000 ? `${b.error.slice(0, 1000)}\n…[truncated]…\n${b.error.slice(-3000)}` : b.error
-    error = Buffer.from(cut).toString().replaceAll('\0', '')
+    const { text } = scrubSecrets(Buffer.from(b.error).toString().replaceAll('\0', ''))
+    error = Buffer.from(text.length > 4000 ? `${text.slice(0, 1000)}\n…[truncated]…\n${text.slice(-3000)}` : text).toString()
   }
   return { buildId, repo: b.repo, sha: b.sha, builtAt, state: b.state, images, error }
 }

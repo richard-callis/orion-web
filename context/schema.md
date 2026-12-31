@@ -2266,7 +2266,7 @@
 | Field | Type | Attributes | Notes |
 |---|---|---|---|
 | id | String | `@id` |  |
-| cursor | String |  | "<stream>:<seq>" |
+| cursor | String |  | "<stream>:<seq>" for "events"; an event id or "done" for "scrub-v1" |
 | updatedAt | DateTime | `@updatedAt` |  |
 
 ### DispatcherGap

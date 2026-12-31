@@ -10,13 +10,17 @@
  * recorded then (failed read, restart, busy dispatcher, time budget) is picked up by a
  * catch-up over the stored events of the last 30 days: at the first run, then hourly, at most 20 builds a pass.
  *
- * Off unless DISPATCHER_EVENTS_URL and DISPATCHER_EVENTS_TOKEN are set (worker only).
+ * Ingest is off unless DISPATCHER_EVENTS_URL and DISPATCHER_EVENTS_TOKEN are set; the one-time rewrite
+ * of stored events and build errors always runs (worker only).
  * `agent_text` is written by agents: untrusted data, stored and never acted on.
+ * Text is scrubbed of secrets before it is stored; rows stored before that are rewritten once.
+ * The cursor and stream name are protocol values and are kept as sent.
  */
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { readJson } from '@/lib/dispatcher-http'
 import { getBuild } from '@/lib/dispatcher-requests'
+import { ownSecrets, scrubSecrets } from '@/lib/redact'
 import { isStopping } from '@/worker/state'
 
 const WAIT_S = 25
@@ -30,6 +34,12 @@ const CATCH_UP_MS = 60 * 60_000
 const CATCH_UP_WINDOW_MS = 30 * 24 * 60 * 60_000
 const CATCH_UP_MAX = 20 // builds per pass
 
+const SCRUB_ID = 'scrub-v1' // DispatcherCursor row holding the last rewritten event id, then 'done'
+const SCRUB_BATCH = 50
+const SCRUB_FIELDS = ['taskId', 'repo', 'branch', 'profile', 'kind', 'text', 'agentText'] as const
+
+let scrubDone = false
+let scrubNotBefore = 0
 let notBefore = 0
 let failures = 0
 let warnedNotConfigured = false
@@ -37,9 +47,8 @@ let nextCatchUp = 0
 const lastTried = new Map<string, number>() // build id -> when it was last asked for
 
 // Postgres text takes no NUL and Prisma no lone surrogate: either would block the batch for good.
-function clean(v: unknown, max = 500): string {
-  const s = typeof v === 'string' ? v : typeof v === 'number' ? String(v) : ''
-  return Buffer.from(s.length > max ? `${s.slice(0, max)}…[truncated]` : s).toString().replaceAll('\0', '')
+function clean(v: unknown): string {
+  return Buffer.from(typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '').toString().replaceAll('\0', '')
 }
 
 /** ISO string or epoch (seconds or ms); null rather than a made-up time. */
@@ -48,14 +57,20 @@ function parseTime(v: unknown): Date | null {
   return d.getUTCFullYear() >= 1970 && d.getUTCFullYear() <= 9999 ? d : null
 }
 
-function toRow(stream: string, raw: unknown) {
+function toRow(stream: string, raw: unknown, secrets: string[], found: { count: number }) {
   const e = (raw ?? {}) as Record<string, unknown>
   if (typeof e.seq !== 'number' || !Number.isSafeInteger(e.seq) || e.seq < 0) return null
+  // Cleaned, then scrubbed, then capped: dropping a NUL or cutting first could hide a secret from the patterns.
+  const scrubbed = (v: unknown, max = 500) => {
+    const { text, count } = scrubSecrets(clean(v), secrets)
+    found.count += count
+    return text.length > max ? clean(`${text.slice(0, max)}…[truncated]`) : text
+  }
   return {
     stream, seq: BigInt(e.seq), at: parseTime(e.at),
-    taskId: clean(e.task_id), repo: clean(e.repo), branch: clean(e.branch), profile: clean(e.profile), kind: clean(e.kind),
-    text: clean(e.text, 64_000),
-    agentText: typeof e.agent_text === 'string' ? clean(e.agent_text, 256_000) : null,
+    taskId: scrubbed(e.task_id), repo: scrubbed(e.repo), branch: scrubbed(e.branch), profile: scrubbed(e.profile), kind: scrubbed(e.kind),
+    text: scrubbed(e.text, 64_000),
+    agentText: typeof e.agent_text === 'string' ? scrubbed(e.agent_text, 256_000) : null,
   }
 }
 
@@ -132,7 +147,9 @@ async function step(url: string, token: string): Promise<boolean> {
 
   // A reset (first run, or a new stream) carries no events: ask again from the stream's start.
   const next = body.reset ? `${stream}:0` : (body.cursor as string)
-  const rows = body.reset ? [] : body.events.map(e => toRow(stream, e))
+  const secrets = ownSecrets()
+  const found = { count: 0 }
+  const rows = body.reset ? [] : body.events.map(e => toRow(stream, e, secrets, found))
   const data = rows.filter(r => r !== null)
   const oldStream = CURSOR.exec(cursor)?.[1]
   const gaps: string[] = []
@@ -146,6 +163,8 @@ async function step(url: string, token: string): Promise<boolean> {
     prisma.dispatcherCursor.upsert({ where: { id: 'events' }, create: { id: 'events', cursor: next }, update: { cursor: next } }),
   ])
   if (gaps.length) console.warn(`[dispatcher-events] events may be missing between ${cursor || 'the start'} and ${next} (${gaps.join(', ')}); recorded in DispatcherGap`)
+  // The number and the place only, never what was found.
+  if (found.count) console.warn(`[dispatcher-events] scrubbed ${found.count} secret(s) from events between ${cursor || 'the start'} and ${next}`)
   // In event order, so FactoryBuild.seq follows it, except for builds the catch-up records later. The task id of an image event is its build id.
   const builds = [...new Set(data.filter(e => IMAGE_KINDS.includes(e.kind)).map(e => e.taskId))]
   if (!body.busy) await recordBuilds(url, token, builds)
@@ -154,7 +173,49 @@ async function step(url: string, token: string): Promise<boolean> {
   return !body.busy && next !== cursor
 }
 
+/**
+ * Rewrites events and build errors stored before scrubbing. Each batch commits together with its
+ * position, so it can be stopped anywhere and carries on from there. Build errors are few and
+ * short (one per failed build, about 4,000 characters), so they go in one step, with 'done'.
+ */
+async function scrubStoredEvents(): Promise<void> {
+  const secrets = ownSecrets()
+  for (let i = 0; i < MAX_BATCHES && !scrubDone && !isStopping(); i++) {
+    const after = (await prisma.dispatcherCursor.findUnique({ where: { id: SCRUB_ID } }))?.cursor ?? ''
+    if (after === 'done') { scrubDone = true; return }
+    const rows = await prisma.dispatcherEvent.findMany({ where: { id: { gt: after } }, orderBy: { id: 'asc' }, take: SCRUB_BATCH })
+    let found = 0
+    const updates: Prisma.PrismaPromise<unknown>[] = rows.flatMap(row => {
+      const data: Partial<Record<(typeof SCRUB_FIELDS)[number], string>> = {}
+      for (const field of SCRUB_FIELDS) {
+        const { text, count } = scrubSecrets(row[field] ?? '', secrets)
+        if (count) { data[field] = text; found += count }
+      }
+      return Object.keys(data).length ? [prisma.dispatcherEvent.update({ where: { id: row.id }, data })] : []
+    })
+    if (!rows.length) {
+      const builds = await prisma.factoryBuild.findMany({ where: { error: { not: null } }, select: { id: true, error: true } })
+      for (const build of builds) {
+        const { text, count } = scrubSecrets(build.error ?? '', secrets)
+        if (count) { updates.push(prisma.factoryBuild.update({ where: { id: build.id }, data: { error: text } })); found += count }
+      }
+    }
+    const position = rows.at(-1)?.id ?? 'done'
+    await prisma.$transaction([
+      ...updates,
+      prisma.dispatcherCursor.upsert({ where: { id: SCRUB_ID }, create: { id: SCRUB_ID, cursor: position }, update: { cursor: position } }),
+    ])
+    if (!rows.length) console.log('[dispatcher-events] rewrite of stored events and build errors finished')
+    if (found) console.warn(`[dispatcher-events] scrubbed ${found} secret(s) from ${rows.length ? `stored events up to id ${position}` : 'stored build errors'}`)
+  }
+}
+
 export async function runDispatcherEvents(): Promise<void> {
+  // Also when ingest is off: what is already stored still needs it. A failure does not stop ingest.
+  if (Date.now() >= scrubNotBefore) await scrubStoredEvents().catch(e => {
+    scrubNotBefore = Date.now() + MAX_BACKOFF_MS
+    console.error(`[dispatcher-events] rewrite of stored events and build errors failed: ${scrubSecrets(String(e)).text.slice(0, 1000)}`)
+  })
   const url = process.env.DISPATCHER_EVENTS_URL?.trim().replace(/\/+$/, '')
   const token = process.env.DISPATCHER_EVENTS_TOKEN?.trim()
   if (!url || !token) {

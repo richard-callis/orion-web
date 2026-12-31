@@ -2549,10 +2549,10 @@ model FactoryBuild {
   @@index([repo])
 }
 
-// Where the ingester is up to (one row, id "events").
+// id "events": where the ingester is up to; id "scrub-v1": last rewritten event id, then "done".
 model DispatcherCursor {
   id        String   @id
-  cursor    String // "<stream>:<seq>"
+  cursor    String // "<stream>:<seq>" for "events"; an event id or "done" for "scrub-v1"
   updatedAt DateTime @updatedAt
 }
 
