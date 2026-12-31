@@ -8,7 +8,9 @@ export async function GET() {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const [critical, high, medium, low, byEnv, recentScans] = await Promise.all([
+  const scanFields = { status: true, triggeredBy: true, startedAt: true, completedAt: true, errorMessage: true } as const
+
+  const [critical, high, medium, low, byEnv, recentScans, envs, dailyScan] = await Promise.all([
     prisma.vulnerabilityFinding.count({ where: { status: 'open', severity: { gte: 90 } } }),
     prisma.vulnerabilityFinding.count({ where: { status: 'open', severity: { gte: 70, lt: 90 } } }),
     prisma.vulnerabilityFinding.count({ where: { status: 'open', severity: { gte: 40, lt: 70 } } }),
@@ -24,14 +26,36 @@ export async function GET() {
       take: 10,
       include: { environment: { select: { name: true } } },
     }),
+    prisma.environment.findMany({
+      select: { id: true, name: true, status: true, gatewayUrl: true, createdAt: true },
+      orderBy: { name: 'asc' },
+    }),
+    prisma.vulnerabilityScan.findFirst({ where: { triggeredBy: 'schedule' }, orderBy: { startedAt: 'desc' }, select: scanFields }),
   ])
 
-  const envIds = byEnv.map(r => r.environmentId)
-  const envs = await prisma.environment.findMany({
-    where: { id: { in: envIds } },
-    select: { id: true, name: true },
-  })
   const envMap = Object.fromEntries(envs.map(e => [e.id, e.name]))
+  const open = new Map(byEnv.map(r => [r.environmentId, r]))
+
+  // As runDailyScan selects: connected environments with a gateway, plus the localhost host scan.
+  // Environments that only have findings stay listed.
+  const listed = envs.filter(e => open.has(e.id) || (e.gatewayUrl && (e.status === 'connected' || e.name === 'localhost')))
+  const environments = await Promise.all(listed.map(async e => {
+    // The scans route refuses an environment that isn't connected.
+    const scannable = e.status === 'connected' && !!e.gatewayUrl
+    const own = await prisma.vulnerabilityScan.findFirst({
+      where: { environmentId: e.id }, orderBy: { startedAt: 'desc' }, select: scanFields,
+    })
+    // The daily scan covers every scannable environment but is recorded once, under localhost.
+    const daily = scannable && dailyScan && dailyScan.startedAt >= e.createdAt ? dailyScan : null
+    return {
+      environmentId: e.id,
+      environmentName: e.name,
+      openCount: open.get(e.id)?._count.id ?? 0,
+      maxSeverity: open.get(e.id)?._max.severity ?? null,
+      scannable,
+      lastScan: daily && (!own || daily.startedAt > own.startedAt) ? daily : own,
+    }
+  }))
 
   return NextResponse.json({
     critical, high, medium, low,
@@ -44,5 +68,6 @@ export async function GET() {
       maxSeverity: r._max.severity,
     })),
     recentScans,
+    environments,
   })
 }

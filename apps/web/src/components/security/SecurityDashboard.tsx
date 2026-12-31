@@ -14,6 +14,7 @@ import SourceHealthPanel from './SourceHealthPanel'
 import DcoSourcesForm from './DcoSourcesForm'
 import SecuritySettings from './SecuritySettings'
 import LogExplorer from './LogExplorer'
+import VulnerabilityDashboard from './VulnerabilityDashboard'
 
 function RiskScoreGauge({ score }: { score: number }) {
   const getColor = (s: number) => {
@@ -82,9 +83,9 @@ interface Overview {
   pendingApprovalsList?: OverviewApproval[]
 }
 
-type Tab = 'incidents' | 'investigations' | 'alerts' | 'approvals' | 'flows' | 'sources' | 'logs' | 'settings'
+type Tab = 'incidents' | 'investigations' | 'alerts' | 'vulnerabilities' | 'approvals' | 'flows' | 'sources' | 'logs' | 'settings'
 
-const TABS: Tab[] = ['incidents', 'investigations', 'alerts', 'approvals', 'flows', 'sources', 'logs', 'settings']
+const TABS: Tab[] = ['incidents', 'investigations', 'alerts', 'vulnerabilities', 'approvals', 'flows', 'sources', 'logs', 'settings']
 
 export default function SecurityDashboard() {
   const sp = useSearchParams()
@@ -128,6 +129,7 @@ export default function SecurityDashboard() {
     { key: 'incidents', label: 'Incidents', badge: data?.activeIncidents, href: '/security/incidents' },
     { key: 'investigations', label: 'Investigations', href: '/security/investigations' },
     { key: 'alerts', label: 'Alerts' },
+    { key: 'vulnerabilities', label: 'Vulnerabilities' },
     { key: 'approvals', label: 'Approvals', badge: data?.pendingApprovals, href: '/security/approvals' },
     { key: 'flows', label: 'Flows' },
     { key: 'sources', label: 'Sources' },
@@ -137,12 +139,12 @@ export default function SecurityDashboard() {
 
   return (
     <div className="space-y-4 p-4 lg:p-6">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between flex-wrap gap-2">
         <h1 className="text-lg font-semibold text-text-primary flex items-center gap-2">
           <Shield size={20} className="text-accent" />
           Security Dashboard
         </h1>
-        <div className="flex gap-1 bg-bg-raised rounded-lg p-0.5">
+        <div className="flex flex-wrap gap-1 bg-bg-raised rounded-lg p-0.5">
           {tabs.map(t => (
             <button
               key={t.key}
@@ -291,6 +293,8 @@ export default function SecurityDashboard() {
           <AlertFeed initialAlerts={data?.recentAlerts} compact />
         </div>
       )}
+
+      {tab === 'vulnerabilities' && <VulnerabilityDashboard embedded />}
 
       {tab === 'approvals' && (
         <div className="bg-bg-surface border border-border-subtle rounded-xl">
