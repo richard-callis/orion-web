@@ -2716,8 +2716,8 @@ model FactoryTranscript {
 }
 
 // A build's log in the log store; columns as in FactoryTranscript, but the dispatcher
-// announces no sizes or hash, so they are null until the log is fetched. No relation:
-// FactoryBuild is a later slice.
+// announces no sizes or hash, so they are null until the log is fetched. No relation to
+// FactoryBuild: the two match on buildId.
 model FactoryBuildLog {
   buildId        String   @id // the dispatcher's build id
   status         String   @default("pending") // captured | pending | too large | purged | off | lost | not available
