@@ -8,6 +8,11 @@
  *   projects  JSON {"docker.io": "<proxy-cache project>", ...}: where images of other
  *             registries are cached (the registry's own images need no entry)
  * No secret there = off.
+ *
+ * A proxy-cache project stores a multi-platform index trimmed to the platforms it holds, under
+ * another digest than the one a node reports, so the platform's own digest (which it keeps) is
+ * read from the index. Only ever ask /v2 for an index: asking the cache for a manifest it
+ * lacks makes it download the whole image.
  */
 import { readVaultSecret } from '@/lib/vault'
 
@@ -15,6 +20,12 @@ const TIMEOUT_MS = 30_000
 const REPORT_TYPES = 'application/vnd.security.vulnerability.report; version=1.1, ' +
   'application/vnd.scanner.adapter.vuln.report.harbor+json; version=1.0'
 const DIGEST = /^sha256:[0-9a-f]{64}$/
+const INDEX_TYPES = 'application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json'
+const IMAGE_TYPES = new Set(['application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.v2+json'])
+const REMEMBERED = 1000
+
+/** Index digest -> its linux/amd64 digest. A digest's content never changes; a tag's does. */
+const platforms = new Map<string, string>()
 
 export interface RegistryScansConfig { url: string; username: string; password: string; projects: Record<string, string> }
 
@@ -83,21 +94,35 @@ export type ImageReport =
 interface Artifact {
   digest?: string
   scan_overview?: Record<string, { scan_status?: string }>
-  references?: Array<{ child_digest?: string; platform?: { os?: string; architecture?: string } }> | null
+  references?: unknown
+  manifest_media_type?: string
 }
 
+/** The digest of the linux/amd64 entry of a list of platforms, if there is a usable one. */
+function amd64Digest(entries: unknown, key: 'child_digest' | 'digest'): string | null {
+  const hit = (Array.isArray(entries) ? entries : []).find(e => e?.platform?.os === 'linux' && e.platform.architecture === 'amd64')
+  const digest: unknown = hit?.[key]
+  return typeof digest === 'string' && DIGEST.test(digest) ? digest : null
+}
+
+/** One per scan: it remembers which projects hit the upstream's pull limit. */
 export class RegistryClient {
+  private limited = new Set<string>()
+
   constructor(private cfg: RegistryScansConfig, private fetchFn: typeof fetch = fetch) {}
+
+  private request(path: string, headers: Record<string, string>) {
+    return this.fetchFn(`${this.cfg.url}${path}`, { headers, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) })
+  }
+
+  private login() {
+    return `Basic ${Buffer.from(`${this.cfg.username}:${this.cfg.password}`).toString('base64')}`
+  }
 
   /** The JSON at an API path, or null for a 404. */
   private async get<T>(path: string): Promise<T | null> {
-    const res = await this.fetchFn(`${this.cfg.url}/api/v2.0${path}`, {
-      headers: {
-        Authorization: `Basic ${Buffer.from(`${this.cfg.username}:${this.cfg.password}`).toString('base64')}`,
-        Accept: 'application/json', 'X-Accept-Vulnerabilities': REPORT_TYPES,
-      },
-      redirect: 'error',
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+    const res = await this.request(`/api/v2.0${path}`, {
+      Authorization: this.login(), Accept: 'application/json', 'X-Accept-Vulnerabilities': REPORT_TYPES,
     })
     if (res.status === 404) return null
     if (!res.ok) throw new Error(`registry API: HTTP ${res.status}`)
@@ -114,6 +139,45 @@ export class RegistryClient {
     return project ? { project, repo: ref.repo } : null
   }
 
+  private checkLimit(project: string) {
+    if (this.limited.has(project)) throw new Error('registry: the upstream pull limit is reached (HTTP 429), platform not looked up')
+  }
+
+  /** The JSON of a token or manifest request; null when this image may not be read or is gone. */
+  private async pull(project: string, path: string, headers: Record<string, string>): Promise<Record<string, unknown> | null> {
+    this.checkLimit(project)
+    const res = await this.request(path, headers)
+    if (res.status === 429) {
+      this.limited.add(project)
+      this.checkLimit(project)
+    }
+    if ([401, 403, 404].includes(res.status)) return null
+    if (!res.ok) throw new Error(`registry: HTTP ${res.status} looking up the platform`)
+    // A parse error would quote the body, which may hold the token.
+    return await res.json().catch(() => { throw new Error('registry: unreadable reply looking up the platform') })
+  }
+
+  /** The linux/amd64 digest of a multi-platform image, read from its index in a proxy cache. */
+  private async platformDigest({ project, repo }: { project: string; repo: string }, ref: ImageRef): Promise<string | null> {
+    const known = ref.digest ? platforms.get(ref.digest) : undefined
+    if (known) return known
+    const scope = new URLSearchParams({ service: 'harbor-registry', scope: `repository:${project}/${repo}:pull` })
+    const auth = await this.pull(project, `/service/token?${scope}`, { Authorization: this.login() })
+    if (!auth) return null
+    const { token } = auth
+    // Checked because fetch quotes a header value it refuses.
+    if (typeof token !== 'string' || !/^[\w.~+/=-]+$/.test(token)) throw new Error('registry: unusable token')
+    const name = [project, ...repo.split('/')].map(encodeURIComponent).join('/')
+    const index = await this.pull(project, `/v2/${name}/manifests/${ref.digest ?? ref.tag ?? 'latest'}`,
+      { Authorization: `Bearer ${token}`, Accept: INDEX_TYPES })
+    const digest = amd64Digest(index?.manifests, 'digest')
+    if (digest && ref.digest) {
+      if (platforms.size >= REMEMBERED) platforms.delete(platforms.keys().next().value!)
+      platforms.set(ref.digest, digest)
+    }
+    return digest
+  }
+
   async report(ref: ImageRef): Promise<ImageReport> {
     const at = this.locate(ref)
     if (!at) return { ok: false, reason: 'not_in_registry' }
@@ -121,13 +185,18 @@ export class RegistryClient {
     const base = `/projects/${encodeURIComponent(at.project)}/repositories/${encodeURIComponent(encodeURIComponent(at.repo))}/artifacts/`
     const artifact = (r: string) => this.get<Artifact>(`${base}${encodeURIComponent(r)}?with_scan_overview=true`)
     let a = await artifact(ref.digest ?? ref.tag ?? 'latest')
-    if (!a) return { ok: false, reason: 'not_in_registry' }
     const scanned = (x: Artifact) => Object.values(x.scan_overview ?? {}).some(o => o?.scan_status === 'Success')
-    if (!scanned(a)) {
+    if (!a || !scanned(a)) {
+      const found = !!a
       // A multi-platform index may carry no report itself: use the platform that runs.
-      const child = a.references?.find(r => r.platform?.os === 'linux' && r.platform.architecture === 'amd64')?.child_digest
-      a = child && DIGEST.test(child) ? await artifact(child) : null
-      if (!a || !scanned(a)) return { ok: false, reason: 'not_scanned' }
+      let child = amd64Digest(a?.references, 'child_digest')
+      // A single image has no index, and is itself the manifest /v2 must not be asked for.
+      if (!child && Object.values(this.cfg.projects).includes(at.project) && !IMAGE_TYPES.has(a?.manifest_media_type ?? '')) {
+        child = await this.platformDigest(at, ref)
+      }
+      a = child ? await artifact(child) : null
+      if (!a) return { ok: false, reason: found ? 'not_scanned' : 'not_in_registry' }
+      if (!scanned(a)) return { ok: false, reason: 'not_scanned' }
     }
     if (!a.digest || !DIGEST.test(a.digest)) throw new Error('registry API: an artifact without a digest')
     const reports = await this.get<Record<string, { vulnerabilities?: unknown }>>(`${base}${a.digest}/additions/vulnerabilities`)
