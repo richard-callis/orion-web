@@ -4,7 +4,8 @@
  *
  * Configured by one Vault secret (REGISTRY_SCANS_VAULT_PATH, default orion/registry-scans):
  *   url       https://registry.example.com
- *   username, password   a read-only account
+ *   username, password   a read-only account that may also pull from the proxy-cache projects
+ *             (otherwise their multi-platform images show as not in the registry)
  *   projects  JSON {"docker.io": "<proxy-cache project>", ...}: where images of other
  *             registries are cached (the registry's own images need no entry)
  * No secret there = off.
@@ -105,7 +106,7 @@ function amd64Digest(entries: unknown, key: 'child_digest' | 'digest'): string |
   return typeof digest === 'string' && DIGEST.test(digest) ? digest : null
 }
 
-/** One per scan: it remembers which projects hit the upstream's pull limit. */
+/** One per cluster in a scan: it remembers which projects answered 429. */
 export class RegistryClient {
   private limited = new Set<string>()
 
@@ -140,7 +141,7 @@ export class RegistryClient {
   }
 
   private checkLimit(project: string) {
-    if (this.limited.has(project)) throw new Error('registry: the upstream pull limit is reached (HTTP 429), platform not looked up')
+    if (this.limited.has(project)) throw new Error('registry: pull limit reached (HTTP 429)')
   }
 
   /** The JSON of a token or manifest request; null when this image may not be read or is gone. */
@@ -154,7 +155,7 @@ export class RegistryClient {
     if ([401, 403, 404].includes(res.status)) return null
     if (!res.ok) throw new Error(`registry: HTTP ${res.status} looking up the platform`)
     // A parse error would quote the body, which may hold the token.
-    return await res.json().catch(() => { throw new Error('registry: unreadable reply looking up the platform') })
+    return (await res.json().catch(() => { throw new Error('registry: unreadable reply looking up the platform') })) ?? {}
   }
 
   /** The linux/amd64 digest of a multi-platform image, read from its index in a proxy cache. */
@@ -195,6 +196,7 @@ export class RegistryClient {
         child = await this.platformDigest(at, ref)
       }
       a = child ? await artifact(child) : null
+      // The registry holds the index itself, so it is "not scanned", even when its platform can't be read.
       if (!a) return { ok: false, reason: found ? 'not_scanned' : 'not_in_registry' }
       if (!scanned(a)) return { ok: false, reason: 'not_scanned' }
     }
