@@ -221,7 +221,7 @@ export async function bootstrapEnvironmentRepoWithProvider(
   const actualOwner = repo.fullName.split('/')[0]
 
   const basePath = await getSetting<string>(FACTORY_BASE_PATH_KEY, { cached: false })
-  let files = buildScaffoldFiles(opts, factoryExclude(basePath, SCAFFOLD_SOURCE_PATH))
+  let files = buildScaffoldFiles(opts, basePath)
   // The commit overwrites, and argocd/ files are filled in by hand: keep any that exists, and add none beside a root Application.
   const argocd = files.filter(f => f.path.startsWith('argocd/'))
   const present = await Promise.all(argocd.map(f => mayExist(provider, actualOwner, opts.repoName, f.path)))
@@ -261,11 +261,12 @@ async function mayExist(provider: GitProvider, owner: string, repo: string, file
 }
 
 /** Build the scaffold file list based on environment type. */
-function buildScaffoldFiles(opts: BootstrapRepoOptions, exclude: string): { path: string; content: string }[] {
+function buildScaffoldFiles(opts: BootstrapRepoOptions, basePath: string): { path: string; content: string }[] {
   const envName = opts.repoName
+  const exclude = factoryExclude(basePath, SCAFFOLD_SOURCE_PATH)
 
   if (opts.envType === 'cluster') {
-    const readme = `# ${envName}\n\nThis repo is managed by ORION. Do not edit manifests directly — propose changes via ORION.\n\n## Directory Layout\n\n\`\`\`\nclusters/<cluster-name>/\n├── namespaces/\n│   └── <namespace>.yaml\n├── deployments/\n│   └── <namespace>/\n│       └── <service>/\n│           ├── deployment.yaml\n│           ├── service.yaml\n│           ├── ingress.yaml\n│           └── pvc.yaml\n├── configs/\n│   └── <namespace>/\n│       └── <name>-configmap.yaml\n├── rbac/\n│   └── <name>-clusterrole.yaml\n├── network-policies/\n│   └── <namespace>-netpol.yaml\n└── argocd/\n    ├── appproject.yaml\n    └── root-application.yaml\n\`\`\`\n\nSee [ORION env-scaffold docs](https://github.com/richard-callis/orion-web) for the full auto-merge policy.\n`
+    const readme = `# ${envName}\n\nThis repo is managed by ORION. Do not edit manifests directly — propose changes via ORION.\n\n## Directory Layout\n\n\`\`\`\n./\n├── namespaces/\n│   └── <namespace>.yaml\n├── deployments/\n│   ├── ${basePath.slice('deployments/'.length)}/<app>/   (factory apps; <app>/app/ is synced by the app's own Application)\n│   └── <namespace>/\n│       └── <service>/\n│           ├── deployment.yaml\n│           ├── service.yaml\n│           ├── ingress.yaml\n│           └── pvc.yaml\n├── configs/\n│   └── <namespace>/\n│       └── <name>-configmap.yaml\n├── rbac/\n│   └── <name>-clusterrole.yaml\n├── network-policies/\n│   └── <namespace>-netpol.yaml\n└── argocd/\n    ├── appproject.yaml\n    └── root-application.yaml\n\`\`\`\n\nSee [ORION env-scaffold docs](https://github.com/richard-callis/orion-web) for the full auto-merge policy.\n`
 
     const appProject = `apiVersion: argoproj.io/v1alpha1
 kind: AppProject
@@ -287,7 +288,9 @@ spec:
       kind: '*'
 `
 
-    const rootApplication = `apiVersion: argoproj.io/v1alpha1
+    const rootApplication = `# Apply this only if ORION's bootstrap did not create the Application "${envName}" in its Argo CD hub:
+# both sync deployments/, and two Applications must not manage the same resources.
+apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
   name: ${envName}-root

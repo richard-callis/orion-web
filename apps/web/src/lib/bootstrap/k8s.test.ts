@@ -5,13 +5,14 @@ const m = vi.hoisted(() => ({
   calls: [] as string[],
   runCapture: vi.fn(), runQuiet: vi.fn(), runCommand: vi.fn(), ensure: vi.fn(), register: vi.fn(),
   tokenCreate: vi.fn(), tokenDelete: vi.fn(), envUpdate: vi.fn(), isPrivate: vi.fn(),
+  gitRepo: vi.fn(), argocdLogin: vi.fn(), server: vi.fn(), configureApp: vi.fn(),
 }))
 vi.mock('../db', () => ({ prisma: { environmentJoinToken: { create: m.tokenCreate, deleteMany: m.tokenDelete }, environment: { update: m.envUpdate } } }))
 vi.mock('../ssrf-guard', () => ({ isPrivateUrl: m.isPrivate }))
 vi.mock('./shell', () => ({ runCapture: m.runCapture, runQuiet: m.runQuiet, runCommand: m.runCommand }))
-vi.mock('./argocd', () => ({ argocdLogin: vi.fn(async () => null), argocdRegisterCluster: vi.fn(), argocdConfigureApp: vi.fn(), extractKubeconfigServer: vi.fn() }))
+vi.mock('./argocd', () => ({ argocdLogin: m.argocdLogin, argocdRegisterCluster: vi.fn(), argocdConfigureApp: m.configureApp, extractKubeconfigServer: m.server }))
 vi.mock('./argocd-install', () => ({ ensureInClusterArgoCD: m.ensure, registerArgoCDRepo: m.register }))
-vi.mock('./git-repo', () => ({ ensureGitRepo: vi.fn(async () => ({ owner: 'o', repo: 'r', url: 'u', healthy: true })) }))
+vi.mock('./git-repo', () => ({ ensureGitRepo: m.gitRepo }))
 vi.mock('./monitoring', () => ({ deployBootstrapMonitoring: vi.fn() }))
 vi.mock('./vault-eso', () => ({ bootstrapK8sVaultAndEso: vi.fn() }))
 
@@ -40,7 +41,8 @@ beforeEach(() => {
   events.length = 0
   m.calls.length = 0
   manifest = ''
-  for (const f of [m.runCapture, m.runQuiet, m.runCommand, m.ensure, m.register, m.tokenCreate, m.tokenDelete, m.envUpdate, m.isPrivate]) f.mockReset()
+  for (const f of [m.runCapture, m.runQuiet, m.runCommand, m.ensure, m.register, m.tokenCreate, m.tokenDelete, m.envUpdate, m.isPrivate, m.gitRepo, m.argocdLogin, m.server, m.configureApp]) f.mockReset()
+  m.gitRepo.mockResolvedValue({ owner: 'o', repo: 'r', url: 'u', healthy: true })
   m.runQuiet.mockResolvedValue({ ok: true, out: '' })
   m.runCommand.mockImplementation(async (_c: string, a: string[]) => {
     m.calls.push(a.slice(0, 3).join(' ').replace(/ \/.*/, ''))
@@ -84,6 +86,21 @@ describe('bootstrapK8sCluster', () => {
     cluster({ gatewayFail: true })
     await expect(run()).rejects.toThrow('timeout')
     expect(m.calls).not.toContain('apply -f')
+  })
+
+  it('has the cluster scaffold committed to the git repo', async () => {
+    cluster({})
+    await run()
+    expect(m.gitRepo).toHaveBeenCalledWith(ENV, emit, 'cluster')
+  })
+  it.each([[false, true], [true, false]])('root Application written: %s, warns: %s', async (written, warns) => {
+    cluster({})
+    m.argocdLogin.mockResolvedValue('token')
+    m.server.mockReturnValue('https://10.0.0.1:6443')
+    m.configureApp.mockResolvedValue(written)
+    await run()
+    expect(m.configureApp).toHaveBeenCalled()
+    expect(events.some(e => /root Application not updated/.test(e))).toBe(warns)
   })
 
   describe('cluster-admin', () => {

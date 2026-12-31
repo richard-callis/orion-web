@@ -48,7 +48,7 @@ describe('factory exclude', () => {
     expect(() => factoryExclude('deployments/factory', 'clusters')).toThrow('not a folder inside')
   })
   it.each(['', 'factory', 'deployments', 'deployments/', '/deployments/factory', 'deployments/factory/', 'deployments//factory', 'deployments/../factory',
-    'deployments/./factory', 'deployments/*', 'deployments/a?', 'deployments/[a]', 'deployments/{a,b}', "deployments/a'b", 'deployments/a b', 'deploymentsx/factory'])('rejects base path %j', v => {
+    'deployments/./factory', 'deployments/*', 'deployments/a?', 'deployments/[a]', 'deployments/{a,b}', "deployments/a'b", 'deployments/a b', 'deploymentsx/factory', 'deployments/apps/app'])('rejects base path %j', v => {
     expect(isFactoryBasePath(v)).toBe(false)
   })
   it('merges with an existing exclude, once', () => {
@@ -75,7 +75,7 @@ describe('factory namespace', () => {
 
 describe('bootstrap root Application', () => {
   /** Runs the bootstrap step against a fake Argo CD. `app` is the root Application it has, if any. */
-  async function configure(app?: { exclude?: string }, getStatus?: number) {
+  async function configure(app?: { exclude?: string; project?: string }, getStatus?: number) {
     const gets: string[] = []
     const writes: { method: string; path: string; body: any }[] = []
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -87,9 +87,10 @@ describe('bootstrap root Application', () => {
       }
       gets.push(pathname + search)
       if (getStatus) return new Response('', { status: getStatus })
-      // A missing Application is only admitted to when the request names its project.
-      if (!app) return new Response('', { status: searchParams.has('project') ? 404 : 403 })
-      return new Response(JSON.stringify({ spec: { source: { directory: { exclude: app.exclude } } } }))
+      // Only the list is answered: a GET by name hides a missing Application, or one in another project.
+      if (pathname !== '/api/v1/applications' || searchParams.has('project')) return new Response('', { status: 403 })
+      const items = app && [{ metadata: { name: 'demo' }, spec: { project: app.project ?? 'demo', source: { directory: { exclude: app.exclude } } } }]
+      return new Response(JSON.stringify({ items: items ?? null }))
     }))
     const { argocdConfigureApp } = await import('./bootstrap/argocd')
     const ok = await argocdConfigureApp('token', 'Demo', 'http://git.example.com/orion/demo.git', 'https://10.0.0.1:6443')
@@ -100,7 +101,7 @@ describe('bootstrap root Application', () => {
   it('creates a missing Application with the app folders excluded, from the base path setting', async () => {
     const { ok, gets, writes, write, source } = await configure()
     expect(ok).toBe(true)
-    expect(gets).toEqual(['/api/v1/applications/demo?project=demo'])
+    expect(gets).toEqual(['/api/v1/applications?name=demo&appNamespace=argocd'])
     expect(writes[0]).toMatchObject({ method: 'POST', path: '/api/v1/projects', body: { project: { metadata: { name: 'demo' } } } })
     expect(write).toMatchObject({ method: 'POST', path: '/api/v1/applications' })
     expect(source).toMatchObject({ path: 'deployments', directory: { recurse: true, exclude: 'factory/*/app/*' } })
@@ -113,6 +114,11 @@ describe('bootstrap root Application', () => {
     const { exclude } = first.source.directory
     expect(exclude).toBe('{old/*,factory/*/app/*}')
     expect((await configure({ exclude })).source.directory.exclude).toBe(exclude)
+  })
+  it('updates one that is in another project', async () => {
+    const { write, source } = await configure({ project: 'default', exclude: 'old/*' })
+    expect(write).toMatchObject({ method: 'PUT', path: '/api/v1/applications/demo' })
+    expect(source.directory.exclude).toBe('{old/*,factory/*/app/*}')
   })
   it('keeps the old folder excluded after the base path changes', async () => {
     h.basePath = 'deployments/apps'
@@ -136,6 +142,9 @@ describe('environment repo scaffold', () => {
     const { files, provider } = fakeRepo()
     await scaffold(provider)
     expect(files.get(ROOT_APP)).toContain(source(`${basePath}/*/app/*`))
+    expect(files.get(ROOT_APP)).toContain('Apply this only if')
+    expect(files.get('README.md')).toContain(`${basePath.slice('deployments/'.length)}/<app>/`)
+    expect(files.get('README.md')).not.toContain('clusters/')
   })
   it('leaves argocd/ out of the commit when the repo already has a root Application', async () => {
     const edited = "source:\n  repoURL: 'http://git.example.com/orion/demo.git'\n  directory:\n    exclude: 'secrets/*'\n"

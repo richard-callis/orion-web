@@ -11,7 +11,8 @@ export const SCAFFOLD_SOURCE_PATH = '.'
 const SEGMENT = /^[A-Za-z0-9_.-]+$/ // no glob characters
 
 export function isFactoryBasePath(v: string): boolean {
-  return v.startsWith(`${ROOT_SOURCE_PATH}/`) && v.split('/').every(s => SEGMENT.test(s) && s !== '.' && s !== '..')
+  // Not ending in /app: gobwas/glob v0.2.3 (older Argo CD) lets a `{...,x/app/*/app/*}` exclude match x/app/<app>/*.yaml.
+  return v.startsWith(`${ROOT_SOURCE_PATH}/`) && !v.endsWith('/app') && v.split('/').every(s => SEGMENT.test(s) && s !== '.' && s !== '..')
 }
 
 /**

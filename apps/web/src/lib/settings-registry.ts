@@ -79,7 +79,7 @@ export function describeSetting(d: SettingDef): string {
     case 'enum': return `${d.key} must be one of: ${(d.values ?? []).join(', ')}`
     case 'string': return `${d.key} must be empty or a name of at most ${d.max ?? 253} characters (letters, digits, . _ / -)`
     case 'stringList': return `${d.key} must be a list of names (${d.values ? `from: ${d.values.join(', ')}` : 'letters, digits, . _ / -'})`
-    case 'factoryBasePath': return `${d.key} must be a folder under deployments/ of at most ${d.max ?? 200} characters (letters, digits, . _ -), with no '..', leading or trailing slash, or glob characters`
+    case 'factoryBasePath': return `${d.key} must be a folder under deployments/ of at most ${d.max ?? 200} characters (letters, digits, . _ -), with no '..', leading or trailing slash, or glob characters, and not ending in /app`
     case 'quietHours': return `${d.key}: expected {"start":"HH:MM","end":"HH:MM","enabled":true|false}`
     case 'severityBands': return `${d.key}: expected lower bounds {"Critical":n,"High":n,"Medium":n,"Low":n}, whole numbers 1 to 100, strictly descending`
     case 'routeTemplate': return `${d.key}: expected {"routes":{<Critical|High|Medium|Low|Info>:<purpose>},"purposes":{<purpose>:{"pingMinSeverity":<band>|null,"pingRole":"orion-admins"|null}}} (every route names a purpose)`

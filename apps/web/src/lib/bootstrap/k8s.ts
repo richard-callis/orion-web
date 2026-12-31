@@ -98,7 +98,7 @@ export async function bootstrapK8sCluster(
         await argocdRegisterCluster(argocdToken, env.name, kubeconfigYaml)
         if (gitInfo.healthy && argocdToken) {
           if (!await argocdConfigureApp(argocdToken, env.name, gitInfo.url, clusterServer)) {
-            emit({ type: 'log', message: 'Argo CD root Application not updated: the factory exclude may be missing (will retry on next bootstrap)' })
+            emit({ type: 'log', message: 'Argo CD root Application not updated: the factory exclude may be missing (see the server log; retried on the next bootstrap)' })
           }
         }
       } else {

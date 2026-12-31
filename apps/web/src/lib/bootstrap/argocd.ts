@@ -33,17 +33,17 @@ async function argocdPut(token: string, path: string, body: unknown, method: 'PU
   return res.ok
 }
 
-/** Whether an Application (in the project of the same name) exists, and its exclude ('' for none); null when that can't be read. */
+/** Whether an Application exists, in any project, and its exclude ('' for none); null when that can't be read. */
 async function argocdCurrentExclude(token: string, name: string): Promise<{ exists: boolean; exclude: string } | null> {
-  // Without `project`, Argo CD answers 403 rather than 404 for an Application that doesn't exist.
-  const res = await fetch(`${ARGOCD_SERVER}/api/v1/applications/${name}?project=${encodeURIComponent(name)}`, { headers: { Authorization: `Bearer ${token}` } })
-  if (res.status === 404) return { exists: false, exclude: '' }
+  // The list, because a GET by name answers 403 for a missing Application, or with `project` 404 for one in another project.
+  const res = await fetch(`${ARGOCD_SERVER}/api/v1/applications?name=${encodeURIComponent(name)}&appNamespace=argocd`, { headers: { Authorization: `Bearer ${token}` } })
   if (!res.ok) {
-    console.warn(`[bootstrap] ArgoCD GET application ${name} failed: ${res.status}; leaving it unchanged`)
+    console.warn(`[bootstrap] ArgoCD list application ${name} failed: ${res.status}; leaving it unchanged`)
     return null
   }
-  const app = await res.json()
-  return { exists: true, exclude: app.spec?.source?.directory?.exclude ?? '' }
+  const list: { items?: { metadata: { name: string }; spec?: { source?: { directory?: { exclude?: string } } } }[] | null } = await res.json()
+  const app = list.items?.find(a => a.metadata.name === name)
+  return { exists: !!app, exclude: app?.spec?.source?.directory?.exclude ?? '' }
 }
 
 /** Extract API server URL from kubeconfig YAML string. */
