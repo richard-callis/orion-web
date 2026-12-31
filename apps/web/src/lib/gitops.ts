@@ -25,7 +25,7 @@ import {
   type PolicyConfig,
   type ChangeClassification,
 } from './gitops-policy'
-import { FACTORY_BASE_PATH_KEY, SCAFFOLD_SOURCE_PATH, factoryExclude } from './factory-layout'
+import { FACTORY_BASE_PATH_KEY, ROOT_SOURCE_PATH, SCAFFOLD_SOURCE_PATH, factoryExclude } from './factory-layout'
 import { getSetting } from './settings-registry'
 import path from 'node:path'
 
@@ -288,7 +288,7 @@ spec:
       kind: '*'
 `
 
-    const rootApplication = `# Apply this only if ORION's bootstrap did not create the Application "${envName}" in its Argo CD hub:
+    const rootApplication = `# Apply this only if ORION's bootstrap did not create this environment's Application (named after the environment, path ${ROOT_SOURCE_PATH}) in its Argo CD hub:
 # both sync deployments/, and two Applications must not manage the same resources.
 apiVersion: argoproj.io/v1alpha1
 kind: Application

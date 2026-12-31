@@ -4,10 +4,11 @@ This repo is managed by ORION. Do not edit manifests directly — propose change
 
 ## Directory Layout
 
-clusters/<cluster-name>/
+./
 ├── namespaces/
 │   └── <namespace>.yaml          # Namespace definitions
 ├── deployments/
+│   ├── factory/<app>/           # Factory apps; <app>/app/ is synced by the app's own Application
 │   └── <namespace>/
 │       └── <service>/
 │           ├── deployment.yaml
@@ -28,8 +29,7 @@ clusters/<cluster-name>/
 ## How ArgoCD is configured
 
 ArgoCD watches the root path of this repo.
-The root-application.yaml uses `path: clusters/<cluster-name>` and syncs
-all subdirectories recursively with `recurse: true`.
+The root-application.yaml uses `path: .` and syncs all subdirectories recursively with `recurse: true`, except `deployments/factory/<app>/app/`.
 
 ## Auto-merge policy
 

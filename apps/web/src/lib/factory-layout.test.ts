@@ -48,7 +48,7 @@ describe('factory exclude', () => {
     expect(() => factoryExclude('deployments/factory', 'clusters')).toThrow('not a folder inside')
   })
   it.each(['', 'factory', 'deployments', 'deployments/', '/deployments/factory', 'deployments/factory/', 'deployments//factory', 'deployments/../factory',
-    'deployments/./factory', 'deployments/*', 'deployments/a?', 'deployments/[a]', 'deployments/{a,b}', "deployments/a'b", 'deployments/a b', 'deploymentsx/factory', 'deployments/apps/app'])('rejects base path %j', v => {
+    'deployments/./factory', 'deployments/*', 'deployments/a?', 'deployments/[a]', 'deployments/{a,b}', "deployments/a'b", 'deployments/a b', 'deploymentsx/factory', 'deployments/apps/app', 'deployments/team/app/prod'])('rejects base path %j', v => {
     expect(isFactoryBasePath(v)).toBe(false)
   })
   it('merges with an existing exclude, once', () => {
