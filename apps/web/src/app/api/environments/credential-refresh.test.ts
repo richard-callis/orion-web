@@ -1,5 +1,6 @@
 /** Revoking an environment's git credential must be followed by re-registering it with ArgoCD. */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { createHash } from 'crypto'
 
 const m = vi.hoisted(() => ({ calls: [] as string[], tx: vi.fn(), token: vi.fn(), env: vi.fn() }))
 vi.mock('@/lib/db', () => ({ prisma: {
@@ -22,7 +23,10 @@ const post = (body: object) => new Request('http://x', { method: 'POST', body: J
 beforeEach(() => {
   m.calls.length = 0
   m.env.mockReset().mockResolvedValue(env)
-  m.tx.mockReset().mockResolvedValue([{ count: 1 }, env])
+  m.tx.mockReset().mockImplementation(async (run: (tx: unknown) => unknown) => run({
+    environmentJoinToken: { updateMany: async () => ({ count: 1 }) },
+    environment: { update: async () => env },
+  }))
   m.token.mockReset()
   vi.spyOn(console, 'log').mockImplementation(() => {})
 })
@@ -34,8 +38,9 @@ describe('git credential re-registration', () => {
     expect(m.calls).toEqual(['revoke env-1', 'refresh env-1'])
   })
   it('does not follow an idempotent re-join, which revokes nothing', async () => {
-    m.token.mockResolvedValue({ id: 't', environmentId: 'env-1', environment: env, usedAt: new Date(), fingerprint: null, expiresAt: new Date(Date.now() + 1e6) })
-    expect((await join(post({ joinToken: 'tok' }))).status).toBe(200)
+    const fingerprint = createHash('sha256').update('m').digest('hex')
+    m.token.mockResolvedValue({ id: 't', environmentId: 'env-1', environment: env, usedAt: new Date(), fingerprint, expiresAt: new Date(Date.now() + 1e6) })
+    expect((await join(post({ joinToken: 'tok', machineId: 'm' }))).status).toBe(200)
     expect(m.calls).toEqual([])
   })
   it('follows a token rotation', async () => {

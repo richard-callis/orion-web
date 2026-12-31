@@ -5,10 +5,13 @@
  * Returns { environmentId, apiToken } — no auth required (token IS the auth).
  *
  * Security model:
- * - First join:   token is one-time; gateway sends a machineId (stable UUID persisted on disk).
+ * - First join:   token is one-time; gateway must send a machineId (stable UUID it persists).
  *                 ORION stores SHA-256(machineId) as a fingerprint on the join token record.
- * - Re-join:      token already used → ORION verifies fingerprint matches before returning
- *                 existing credentials. A stolen token without the original machineId is rejected.
+ *                 Without a machineId the request is refused and the token stays unused.
+ *                 Only the request that consumes the token changes the environment.
+ * - Re-join:      token already used → ORION returns the existing credentials only if the
+ *                 machineId matches the recorded fingerprint. A used token with no recorded
+ *                 fingerprint is rejected: generate a new join token.
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
@@ -78,17 +81,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Token already used and no credentials found' }, { status: 401 })
     }
 
-    // Verify fingerprint if one was recorded at first join
-    if (record.fingerprint) {
-      if (!machineId) {
-        console.warn(`[join] Re-join rejected for "${env.name}": fingerprint required but machineId not provided`)
-        return NextResponse.json({ error: 'Fingerprint required for re-join' }, { status: 401 })
-      }
-      const presented = hashFingerprint(machineId)
-      if (presented !== record.fingerprint) {
-        console.warn(`[join] Re-join REJECTED for "${env.name}": fingerprint mismatch (possible token theft)`)
-        return NextResponse.json({ error: 'Fingerprint mismatch' }, { status: 401 })
-      }
+    // With no recorded fingerprint the caller can't be told apart from anyone holding the token
+    if (!record.fingerprint) {
+      console.warn(`[join] Re-join rejected for "${env.name}": token already used and no fingerprint recorded`)
+      return NextResponse.json({ error: 'Join token already used. Generate a new join token.' }, { status: 401 })
+    }
+    if (!machineId) {
+      console.warn(`[join] Re-join rejected for "${env.name}": fingerprint required but machineId not provided`)
+      return NextResponse.json({ error: 'Fingerprint required for re-join' }, { status: 401 })
+    }
+    if (hashFingerprint(machineId) !== record.fingerprint) {
+      console.warn(`[join] Re-join REJECTED for "${env.name}": fingerprint mismatch (possible token theft)`)
+      return NextResponse.json({ error: 'Fingerprint mismatch' }, { status: 401 })
     }
 
     console.log(`[join] Idempotent re-join for environment "${env.name}" (${env.id})`)
@@ -107,15 +111,21 @@ export async function POST(req: NextRequest) {
   }
 
   // ── First join ─────────────────────────────────────────────────────────────
+  // Checked before the token is consumed, so a corrected request can still use it
+  if (!machineId) {
+    return NextResponse.json({ error: 'machineId is required' }, { status: 400 })
+  }
   const apiToken    = 'mcga_' + randomBytes(32).toString('hex')
-  const fingerprint = machineId ? hashFingerprint(machineId) : null
+  const fingerprint = hashFingerprint(machineId)
 
-  const [tokenUpdate, env] = await prisma.$transaction([
-    prisma.environmentJoinToken.updateMany({
+  const env = await prisma.$transaction(async tx => {
+    const consumed = await tx.environmentJoinToken.updateMany({
       where: { id: record.id, usedAt: null },  // conditional: only if not yet used
       data: { usedAt: new Date(), fingerprint },
-    }),
-    prisma.environment.update({
+    })
+    // Lost the race: the environment now belongs to the winner, so write nothing
+    if (consumed.count === 0) return null
+    return tx.environment.update({
       where: { id: record.environmentId },
       data: {
         status:       'connected',
@@ -124,9 +134,9 @@ export async function POST(req: NextRequest) {
         type:         gatewayType ?? record.environment.type,
         lastSeen:     new Date(),
       },
-    }),
-  ])
-  if (tokenUpdate.count === 0) {
+    })
+  })
+  if (!env) {
     // Another concurrent request already consumed this token
     return NextResponse.json({ error: 'Join token already used' }, { status: 409 })
   }
@@ -139,7 +149,7 @@ export async function POST(req: NextRequest) {
   // A read-only gateway can't give ArgoCD the new one; with a stored admin kubeconfig ORION does.
   void refreshArgoCDRepo(env.id)
 
-  console.log(`[join] Gateway registered for environment "${env.name}" (${env.id})${fingerprint ? ' with fingerprint' : ' (no fingerprint)'}`)
+  console.log(`[join] Gateway registered for environment "${env.name}" (${env.id})`)
 
   void logAudit({
     userId: 'system',
