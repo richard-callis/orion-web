@@ -26,6 +26,9 @@ async function helm(args: string[], timeoutMs = 300_000): Promise<string> {
   return runOut('helm', args, { timeoutMs })
 }
 
+/** The actor id ORION's own pages and jobs send (apps/web/src/lib/gateway-headers.ts, SYSTEM_ACTOR). */
+const ORION_SYSTEM_ACTOR = 'orion-system'
+
 const ROLLOUT_KINDS = ['deployment', 'statefulset', 'daemonset'] as const
 const GET_OUTPUTS = ['wide', 'json', 'yaml', 'name'] as const
 const MANIFEST_MAX_BYTES = 10 * 1024 * 1024
@@ -165,7 +168,7 @@ export const kubernetesTools = ([
       },
       required: ['resource'],
     },
-    async execute(args: Record<string, unknown>) {
+    async execute(args: Record<string, unknown>, ctx?: { agentId?: string }) {
       return withValidation(async () => {
         const resource = k8sResource('resource', args.resource)
         refuseSecrets(resource)
@@ -184,10 +187,13 @@ export const kubernetesTools = ([
             cmdArgs.push('-A')
           }
         }
-        cmdArgs.push('-o', oneOf('output', args.output ?? 'wide', GET_OUTPUTS))
+        const output = oneOf('output', args.output ?? 'wide', GET_OUTPUTS)
+        cmdArgs.push('-o', output)
         cmdArgs.push('--', resource)
         if (name) cmdArgs.push(name)
-        return kubectl(cmdArgs)
+        // The output cap protects an agent's context. ORION itself parses the JSON, and a list
+        // cut in the middle doesn't parse, so it gets all of it; maxBuffer still bounds it, with an error.
+        return output === 'json' && ctx?.agentId === ORION_SYSTEM_ACTOR ? kubectlJson(cmdArgs) : kubectl(cmdArgs)
       })
     },
   },
