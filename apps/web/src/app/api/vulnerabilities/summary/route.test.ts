@@ -9,10 +9,11 @@ vi.mock('@/lib/db', () => ({
     vulnerabilityScan: {
       findMany: async () => h.scans.slice(0, 10),
       findFirst: async ({ where, orderBy, select }: {
-        where: Record<string, string>; orderBy: { startedAt: 'asc' | 'desc' }; select: Record<string, boolean>
+        where: Record<string, unknown>; orderBy: { startedAt: 'asc' | 'desc' }; select: Record<string, boolean>
       }) => {
+        const { OR, ...eq } = where
         const [row] = h.scans
-          .filter(s => Object.entries(where).every(([k, v]) => s[k] === v))
+          .filter(s => Object.entries(eq).every(([k, v]) => s[k] === v) && (!OR || s.triggeredBy !== 'schedule'))
           .sort((a, b) => (a.startedAt - b.startedAt) * (orderBy.startedAt === 'asc' ? 1 : -1))
         return row ? Object.fromEntries(Object.keys(select).map(k => [k, row[k]])) : null
       },
@@ -69,7 +70,7 @@ describe('GET /api/vulnerabilities/summary environments', () => {
     expect((await rows()).a.lastScan).toMatchObject({ status: 'failed', errorMessage: 'line one\nline two' })
   })
 
-  it('counts the daily scan, filed under localhost, for the environments it covered', async () => {
+  it('shows the daily scan, filed under localhost, for every environment with a gateway that existed when it ran', async () => {
     h.envs = [
       env('localhost'), env('a'), env('b'), env('new', { createdAt: new Date('2026-07-01') }),
       env('down', { status: 'error' }), env('no-gateway', { gatewayUrl: null }),
@@ -84,15 +85,31 @@ describe('GET /api/vulnerabilities/summary environments', () => {
     expect(r['no-gateway'].lastScan).toBeNull()
   })
 
-  it('reports a scan still open after 6 hours as interrupted', async () => {
+  it('shows no daily scan for a localhost without a gateway', async () => {
+    h.envs = [env('localhost', { gatewayUrl: null })]
+    h.byEnv = [{ environmentId: 'localhost', _count: { id: 1 }, _max: { severity: 50 } }]
+    h.scans = [scan('localhost', 5, { triggeredBy: 'schedule' })]
+    expect((await rows()).localhost.lastScan).toBeNull()
+  })
+
+  const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000)
+
+  it('reports a scan cut off by a restart, or open for a day, as interrupted', async () => {
     h.envs = [env('old'), env('recent'), env('queued')]
-    const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000)
     h.scans = [
-      scan('old', 1, { status: 'running', startedAt: ago(7) }),
-      scan('recent', 1, { status: 'running', startedAt: ago(5) }),
+      scan('old', 1, { status: 'running', startedAt: ago(5) }),
+      scan('recent', 1, { status: 'running', startedAt: new Date() }),
       scan('queued', 1, { status: 'pending', startedAt: ago(7) }),
     ]
     const r = await rows()
     expect([r.old, r.recent, r.queued].map(e => e.lastScan.status)).toEqual(['interrupted', 'running', 'interrupted'])
+  })
+
+  it('keeps a daily scan, which runs in the worker, running for up to a day', async () => {
+    h.envs = [env('localhost')]
+    h.scans = [scan('localhost', 1, { status: 'running', triggeredBy: 'schedule', startedAt: ago(7) })]
+    expect((await rows()).localhost.lastScan.status).toBe('running')
+    h.scans = [scan('localhost', 1, { status: 'running', triggeredBy: 'schedule', startedAt: ago(25) })]
+    expect((await rows()).localhost.lastScan.status).toBe('interrupted')
   })
 })

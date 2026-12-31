@@ -3,8 +3,9 @@ import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
 
-// A scan runs inside the process that started it, so a restart leaves its row open for good.
-const STALE_SCAN_MS = 6 * 60 * 60 * 1000
+// A scan runs inside the process that started it, so a restart leaves its row open for good. A user's scan runs in this process;
+// the daily one runs in the worker, which starts a new one after a restart.
+const STALE_SCAN_MS = 24 * 60 * 60 * 1000
 
 export async function GET() {
   try { await requireAuth() } catch {
@@ -46,12 +47,14 @@ export async function GET() {
     // The scans route refuses an environment that isn't connected.
     const scannable = e.status === 'connected' && !!e.gatewayUrl
     const own = await prisma.vulnerabilityScan.findFirst({
-      where: { environmentId: e.id }, orderBy: { startedAt: 'desc' }, select: scanFields,
+      where: { environmentId: e.id, OR: [{ triggeredBy: null }, { triggeredBy: { not: 'schedule' } }] }, orderBy: { startedAt: 'desc' }, select: scanFields,
     })
     // The daily scan covers the environments connected when it ran and is recorded once, under localhost; which ones isn't recorded.
     const daily = e.gatewayUrl && dailyScan && dailyScan.startedAt >= e.createdAt ? dailyScan : null
     const last = daily && (!own || daily.startedAt > own.startedAt) ? daily : own
-    const interrupted = !!last && ['pending', 'running'].includes(last.status) && Date.now() - last.startedAt.getTime() > STALE_SCAN_MS
+    const openSince = last && ['pending', 'running'].includes(last.status) ? last.startedAt.getTime() : null
+    const interrupted = openSince !== null && (Date.now() - openSince > STALE_SCAN_MS
+      || (last?.triggeredBy !== 'schedule' && openSince < Date.now() - process.uptime() * 1000))
     return {
       environmentId: e.id,
       environmentName: e.name,

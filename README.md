@@ -83,7 +83,7 @@ GitHub
 - **Cluster bootstrap** — register a cluster and ORION automatically deploys ArgoCD, ESO, and the ORION Gateway
 - **MCP gateway** — ORION Gateway exposes kubectl/Docker tools to AI agents via the Model Context Protocol
 - **Built-in SIEM** — Falco, CrowdSec, Wazuh, and Vector ship events to a normalised pipeline; incidents are correlated automatically and surfaced in the security dashboard
-- **Vulnerability scanning** — Trivy scans container images on pull and on a daily schedule; CVE findings are enriched and linked to environments
+- **Vulnerability scanning** — Trivy, or the registry's own scans where configured, checks container images on a daily schedule, and Trivy also on pull; CVE findings are enriched, linked to environments and shown under Security → Vulnerabilities
 - **Warden agent** — AI security operator that reviews incidents, proposes remediations, and queues actions for human approval
 
 ---
