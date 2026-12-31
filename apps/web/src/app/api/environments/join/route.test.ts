@@ -62,6 +62,15 @@ describe('used token with no recorded fingerprint', () => {
     expect(JSON.stringify(warn.mock.calls)).not.toContain('join-tok')
     expectRefused(res.text)
   })
+  it('says to generate a new token when the environment has no gateway token', async () => {
+    m.token.mockResolvedValue({ ...used, fingerprint: null })
+    m.env.mockResolvedValue({ ...env, gatewayToken: null })
+    const res = await join({ machineId: 'machine-a' })
+    expect(res.status).toBe(401)
+    expect(res.text).toContain('Generate a new join token')
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('"lab"'))
+    expectRefused(res.text)
+  })
 })
 
 describe('used token with a fingerprint', () => {
@@ -71,6 +80,8 @@ describe('used token with a fingerprint', () => {
     const res = await join({ machineId: 'machine-a' })
     expect(res.status).toBe(200)
     expect(JSON.parse(res.text).apiToken).toBe(env.gatewayToken)
+    expect(m.update).toHaveBeenCalledOnce()
+    expect(m.update.mock.calls[0][0].data).not.toHaveProperty('gatewayToken')
     expect(m.audit).toHaveBeenCalledOnce()
   })
   it('does not hide an error status', async () => {
@@ -92,12 +103,14 @@ describe('first join', () => {
     const res = await join(body)
     expect(res.status).toBe(400)
     expect(m.consume).not.toHaveBeenCalled()
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('"lab"'))
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('join-tok')
     expectRefused(res.text)
   })
   it('records the fingerprint and returns a new token', async () => {
     const res = await join({ machineId: 'machine-a' })
     expect(res.status).toBe(200)
-    expect(m.consume).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ fingerprint }) }))
+    expect(m.consume).toHaveBeenCalledWith({ where: { id: 't', usedAt: null }, data: { usedAt: expect.any(Date), fingerprint } })
     expect(JSON.parse(res.text).apiToken).toBe(m.update.mock.calls[0][0].data.gatewayToken)
     expect(m.audit).toHaveBeenCalledOnce()
   })

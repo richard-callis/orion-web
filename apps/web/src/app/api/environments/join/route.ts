@@ -5,7 +5,8 @@
  * Returns { environmentId, apiToken } — no auth required (token IS the auth).
  *
  * Security model:
- * - First join:   token is one-time; gateway must send a machineId (stable UUID it persists).
+ * - First join:   token is one-time; gateway must send a machineId (UUID it generates and saves
+ *                 with its credentials, where it has a creds file or Secret).
  *                 ORION stores SHA-256(machineId) as a fingerprint on the join token record.
  *                 Without a machineId the request is refused and the token stays unused.
  *                 Only the request that consumes the token changes the environment.
@@ -73,19 +74,19 @@ export async function POST(req: NextRequest) {
   }
 
   // ── Idempotent re-join ──────────────────────────────────────────────────────
-  // If the token was already used (e.g. gateway restarted before saving credentials),
+  // If the token was already used (e.g. the gateway retried after losing the response),
   // return the existing credentials — but only if the fingerprint matches.
   if (record.usedAt) {
-    const env = await prisma.environment.findUnique({ where: { id: record.environmentId } })
-    if (!env?.gatewayToken) {
-      return NextResponse.json({ error: 'Token already used and no credentials found' }, { status: 401 })
-    }
-
     // With no recorded fingerprint the caller can't be told apart from anyone holding the token
     if (!record.fingerprint) {
-      console.warn(`[join] Re-join rejected for "${env.name}": token already used and no fingerprint recorded`)
+      console.warn(`[join] Re-join rejected for "${record.environment.name}": token already used and no fingerprint recorded`)
       return NextResponse.json({ error: 'Join token already used. Generate a new join token.' }, { status: 401 })
     }
+    const env = await prisma.environment.findUnique({ where: { id: record.environmentId } })
+    if (!env?.gatewayToken) {
+      return NextResponse.json({ error: 'Token already used and no credentials found. Generate a new join token.' }, { status: 401 })
+    }
+
     if (!machineId) {
       console.warn(`[join] Re-join rejected for "${env.name}": fingerprint required but machineId not provided`)
       return NextResponse.json({ error: 'Fingerprint required for re-join' }, { status: 401 })
@@ -113,7 +114,8 @@ export async function POST(req: NextRequest) {
   // ── First join ─────────────────────────────────────────────────────────────
   // Checked before the token is consumed, so a corrected request can still use it
   if (!machineId) {
-    return NextResponse.json({ error: 'machineId is required' }, { status: 400 })
+    console.warn(`[join] First join rejected for "${record.environment.name}": machineId not provided`)
+    return NextResponse.json({ error: 'machineId is required. Update the gateway image, then retry with the same join token.' }, { status: 400 })
   }
   const apiToken    = 'mcga_' + randomBytes(32).toString('hex')
   const fingerprint = hashFingerprint(machineId)
