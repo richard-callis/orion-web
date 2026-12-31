@@ -9,7 +9,7 @@
  * (TOCTOU fix).
  */
 import { prisma } from '@/lib/db'
-import { runDailyScan } from '@/jobs/security-scan-vulns'
+import { runDailyScan, summarizeScan } from '@/jobs/security-scan-vulns'
 import { err } from './log'
 import { isStopping } from './state'
 
@@ -29,18 +29,12 @@ export async function runScheduledDailyScan(): Promise<void> {
       }).catch(() => null) : null
       try {
         const results = await runDailyScan(undefined, 'trivy', scan?.id)
-        const totals = results.reduce(
-          (acc, r) => ({
-            findingsCreated: acc.findingsCreated + r.findingsCreated,
-            findingsEscalated: acc.findingsEscalated + r.findingsEscalated,
-            findingsFixed: acc.findingsFixed + r.findingsFixed,
-          }),
-          { findingsCreated: 0, findingsEscalated: 0, findingsFixed: 0 }
-        )
+        const summary = summarizeScan(results)
+        if (summary.status !== 'completed') err(`Daily vuln scan ${summary.status}: ${summary.errorMessage?.slice(0, 500)}`)
         if (scan) {
           await prisma.vulnerabilityScan.update({
             where: { id: scan.id },
-            data: { status: 'completed', completedAt: new Date(), ...totals },
+            data: { completedAt: new Date(), ...summary },
           }).catch(() => {})
         }
         await prisma.systemSetting.upsert({

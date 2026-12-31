@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireAuth } from '@/lib/auth'
 import { z } from 'zod'
-import { runDailyScan } from '@/jobs/security-scan-vulns'
+import { runDailyScan, summarizeScan } from '@/jobs/security-scan-vulns'
 
 const TriggerSchema = z.object({
   environmentId: z.string().min(1).max(100),
@@ -60,22 +60,9 @@ export async function POST(req: NextRequest) {
         data: { status: 'running', startedAt: new Date() },
       })
       const results = await runDailyScan(parsed.data.environmentId, parsed.data.driver, scan.id)
-      const totals = results.reduce(
-        (acc, r) => ({
-          findingsCreated: acc.findingsCreated + r.findingsCreated,
-          findingsEscalated: acc.findingsEscalated + r.findingsEscalated,
-          findingsFixed: acc.findingsFixed + r.findingsFixed,
-          errors: [...acc.errors, ...r.errors],
-        }),
-        { findingsCreated: 0, findingsEscalated: 0, findingsFixed: 0, errors: [] as string[] }
-      )
-      const allErrored = results.length === 0 || results.every(r => r.errors.length > 0)
-      const someErrored = totals.errors.length > 0
-      const status = allErrored ? 'failed' : someErrored ? 'completed_with_errors' : 'completed'
-      const errorMessage = totals.errors.length > 0 ? totals.errors.join('\n') : undefined
       await prisma.vulnerabilityScan.update({
         where: { id: scan.id },
-        data: { status, completedAt: new Date(), findingsCreated: totals.findingsCreated, findingsEscalated: totals.findingsEscalated, findingsFixed: totals.findingsFixed, ...(errorMessage ? { errorMessage } : {}) },
+        data: { completedAt: new Date(), ...summarizeScan(results) },
       })
     } catch (e) {
       await prisma.vulnerabilityScan.update({
