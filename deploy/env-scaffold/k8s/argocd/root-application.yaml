@@ -13,6 +13,7 @@ spec:
     path: .
     directory:
       recurse: true
+      exclude: 'deployments/factory/*/app/*'
   destination:
     server: https://kubernetes.default.svc
     namespace: argocd

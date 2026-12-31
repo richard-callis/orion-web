@@ -57,7 +57,7 @@ export async function bootstrapDockerEnvironment(
 
   try {
     // 1. Create git repo
-    const gitInfo = await ensureGitRepo(env, emit)
+    const gitInfo = await ensureGitRepo(env, emit, 'docker')
     if (!gitInfo) return
 
     // 2. Sync deployment files to remote host

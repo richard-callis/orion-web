@@ -221,7 +221,12 @@ export async function bootstrapEnvironmentRepoWithProvider(
   const actualOwner = repo.fullName.split('/')[0]
 
   const basePath = await getSetting<string>(FACTORY_BASE_PATH_KEY, { cached: false })
-  const files = buildScaffoldFiles(opts, factoryExclude(basePath, SCAFFOLD_SOURCE_PATH))
+  let files = buildScaffoldFiles(opts, factoryExclude(basePath, SCAFFOLD_SOURCE_PATH))
+  // The commit overwrites, and argocd/ files are filled in by hand: keep any that exists, and add none beside a root Application.
+  const argocd = files.filter(f => f.path.startsWith('argocd/'))
+  const present = await Promise.all(argocd.map(f => mayExist(provider, actualOwner, opts.repoName, f.path)))
+  const hasRoot = argocd.some((f, i) => f.path === ROOT_APP_FILE && present[i])
+  files = files.filter(f => !argocd.includes(f) || !(hasRoot || present[argocd.indexOf(f)]))
 
   try {
     await provider.commitFiles({
@@ -240,6 +245,19 @@ export async function bootstrapEnvironmentRepoWithProvider(
   }
 
   return repo
+}
+
+const ROOT_APP_FILE = 'argocd/root-application.yaml'
+
+/** False only when the provider answers 404. Any other failure counts as present, so nothing is overwritten. */
+async function mayExist(provider: GitProvider, owner: string, repo: string, file: string): Promise<boolean> {
+  try {
+    await provider.readFile(owner, repo, file, 'main')
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('→ 404:')) return false
+    console.warn(`[gitops] Could not check for ${file} in ${owner}/${repo}; leaving argocd/ as it is: ${err}`)
+  }
+  return true
 }
 
 /** Build the scaffold file list based on environment type. */
@@ -300,7 +318,7 @@ spec:
     return [
       { path: 'README.md', content: readme },
       { path: 'argocd/appproject.yaml', content: appProject },
-      { path: 'argocd/root-application.yaml', content: rootApplication },
+      { path: ROOT_APP_FILE, content: rootApplication },
     ]
   }
 

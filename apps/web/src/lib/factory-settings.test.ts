@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { resolve } from 'node:path'
 import { NextRequest } from 'next/server'
 import { fakeDb } from '@/lib/security/dco-fake-db.testutil'
+import { FACTORY_BASE_PATH_KEY } from './factory-layout'
 
 const h = vi.hoisted(() => ({ db: null as any, audit: null as any }))
 vi.mock('@/lib/db', () => ({ get prisma() { return h.db.prisma } }))
@@ -46,6 +47,7 @@ describe('software factory settings', () => {
     const efforts = defs.filter(d => d.key.endsWith('.effort'))
     expect(efforts).toHaveLength(5)
     for (const d of efforts) expect([d.key, d.values]).toEqual([d.key, effort])
+    expect(r.getDef(FACTORY_BASE_PATH_KEY)).toBeDefined()
   })
   it('the app registry and the bootstrap script load the same seed files', async () => {
     const { loadSettings } = await import(/* @vite-ignore */ resolve(__dirname, '../../prisma/seed/seed-settings.mjs'))
@@ -59,7 +61,8 @@ describe('software factory settings', () => {
     expect(await read('factory.enabled')).toBe(true)
   })
   it.each([['factory.enabled', 'true'], ['factory.smallFix.maxFiles', 11], ['factory.smallFix.sources', ['chat']], ['factory.stage.spec.effort', 'huge'],
-    ['factory.intake.minRole', 'user'], ['factory.stage.spec.model', 'a b'], ['factory.stage.bug.model', 'm'.repeat(101)], ['factory.stage.plan.model', null]])('rejects %s = %j on write and ignores it on read', async (key, value) => {
+    ['factory.intake.minRole', 'user'], ['factory.stage.spec.model', 'a b'], ['factory.stage.bug.model', 'm'.repeat(101)], ['factory.stage.plan.model', null],
+    ['factory.deploy.basePath', 'deployments/../x'], ['factory.deploy.basePath', ''], ['factory.deploy.basePath', 'deployments/*']])('rejects %s = %j on write and ignores it on read', async (key, value) => {
     expect(await r.changeSetting(key, value, admin)).toMatchObject({ ok: false, status: 400 })
     expect(h.db.t.systemSetting).toHaveLength(0)
     await store(key, value)

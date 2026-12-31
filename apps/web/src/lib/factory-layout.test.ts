@@ -2,12 +2,36 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { factoryExclude, factoryNamespace, isFactoryBasePath, mergeExclude } from './factory-layout'
 
 const h = vi.hoisted(() => ({ basePath: 'deployments/factory' }))
-vi.mock('./settings-registry', () => ({ getSetting: async () => h.basePath }))
-vi.mock('./bootstrap/config', () => ({ ARGOCD_SERVER: 'http://argocd.example.com', ARGOCD_PASSWORD: 'test' }))
+vi.mock('./settings-registry', () => ({ getSetting: async (key: string) => {
+  if (key !== 'factory.deploy.basePath') throw new Error(`Unknown setting ${key}`)
+  return h.basePath
+} }))
+vi.mock('./bootstrap/config', () => ({ ARGOCD_SERVER: 'http://argocd.example.com', ARGOCD_PASSWORD: 'test', ORION_URL: 'http://orion.example.com', MANAGEMENT_IP: '10.0.0.2' }))
+const git = vi.hoisted(() => ({ provider: null as any }))
+vi.mock('./git-provider', () => ({ getGitProvider: async () => git.provider, getGitProviderConfig: async () => null }))
+
+const ROOT_APP = 'argocd/root-application.yaml'
+/** A git provider over one in-memory repo. */
+function fakeRepo(initial: Record<string, string> = {}) {
+  const files = new Map(Object.entries(initial))
+  const provider = {
+    isHealthy: async () => true,
+    ensureRepo: async () => ({ fullName: 'orion/demo', htmlUrl: 'http://git.example.com/orion/demo' }),
+    ensureWebhook: async () => {},
+    readFile: async (_o: string, _r: string, path: string) => {
+      const content = files.get(path)
+      if (content === undefined) throw new Error(`Gitea GET raw ${path} → 404: not found`)
+      return content
+    },
+    commitFiles: async (c: { files: { path: string; content: string }[] }) => { for (const f of c.files) files.set(f.path, f.content) },
+  }
+  return { files, provider }
+}
 
 /**
  * Argo CD's match for the syntax used here: gobwas/glob with no separators (util/glob/glob.go), so `*`
- * crosses `/`; `{a,b}` is either. The same cases were run against gobwas/glob v1.0.0 itself.
+ * crosses `/`; `{a,b}` is either. v1.0.0 (current stable) and v0.2.3 (Argo CD up to at least v3.4.0) agree on
+ * the single pattern; v0.2.3 wrongly matches app name 'app' inside a brace group.
  */
 const excluded = (glob: string, path: string) =>
   new RegExp(`^${glob.replace(/[.]/g, '\\.').replace(/\*/g, '.*').replace(/\{/g, '(').replace(/\}/g, ')').replace(/,/g, '|')}$`).test(path)
@@ -34,7 +58,10 @@ describe('factory exclude', () => {
     expect(mergeExclude('x.yaml', p)).toBe(`{x.yaml,${p}}`)
     expect(mergeExclude('{a.yaml,b/*}', p)).toBe(`{a.yaml,b/*,${p}}`)
     expect(mergeExclude('{a,b}/{c,d}', p)).toBe(`{{a,b}/{c,d},${p}}`)
-    for (const e of [p, `{x.yaml,${p}}`, `{{a,b}/{c,d},${p}}`]) expect(mergeExclude(e, p)).toBe(e)
+    const escaped = `{a.yaml\\,b.yaml,${p}}` // a comma outside braces is literal, and stays so
+    expect(mergeExclude('a.yaml,b.yaml', p)).toBe(escaped)
+    expect(mergeExclude('[a,b]\\,{c,d},e', p)).toBe(`{[a,b]\\,{c,d}\\,e,${p}}`)
+    for (const e of [p, `{x.yaml,${p}}`, `{{a,b}/{c,d},${p}}`, escaped]) expect(mergeExclude(e, p)).toBe(e)
   })
 })
 
@@ -42,46 +69,98 @@ describe('factory namespace', () => {
   it('is factory-<app> for a name Kubernetes accepts', () => {
     expect(factoryNamespace('demo-app2')).toBe('factory-demo-app2')
     expect(factoryNamespace('a'.repeat(55))).toHaveLength(63)
-    for (const bad of ['', 'Demo', 'a_b', 'a.b', '-a', 'a-', 'a/b', 'a'.repeat(56)]) expect(() => factoryNamespace(bad)).toThrow('Invalid factory app name')
+    for (const bad of ['', 'Demo', 'a_b', 'a.b', '-a', 'a-', 'a/b', 'a'.repeat(56), 'app']) expect(() => factoryNamespace(bad)).toThrow('Invalid factory app name')
   })
 })
 
 describe('bootstrap root Application', () => {
-  /** Runs the bootstrap step against a fake Argo CD and returns the Application it wrote, if any. */
-  async function configure(current: { status: number; exclude?: string }) {
-    let written: any
+  /** Runs the bootstrap step against a fake Argo CD. `app` is the root Application it has, if any. */
+  async function configure(app?: { exclude?: string }, getStatus?: number) {
+    const gets: string[] = []
+    const writes: { method: string; path: string; body: any }[] = []
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-      const isApp = url.includes('/api/v1/applications/')
-      if (init?.method === 'PUT') { if (isApp) written = JSON.parse(String(init.body)); return new Response('{}') }
-      return new Response(JSON.stringify({ spec: { source: { directory: { exclude: current.exclude } } } }), { status: current.status })
+      const { pathname, search, searchParams } = new URL(url)
+      if (init?.method) {
+        if (init.method === 'PUT' && !app) return new Response('', { status: 404 }) // update-only
+        writes.push({ method: init.method, path: pathname, body: JSON.parse(String(init.body)) })
+        return new Response('{}')
+      }
+      gets.push(pathname + search)
+      if (getStatus) return new Response('', { status: getStatus })
+      // A missing Application is only admitted to when the request names its project.
+      if (!app) return new Response('', { status: searchParams.has('project') ? 404 : 403 })
+      return new Response(JSON.stringify({ spec: { source: { directory: { exclude: app.exclude } } } }))
     }))
     const { argocdConfigureApp } = await import('./bootstrap/argocd')
-    await argocdConfigureApp('token', 'Demo', 'http://git.example.com/orion/demo.git', 'https://10.0.0.1:6443')
-    return written?.spec.source
+    const ok = await argocdConfigureApp('token', 'Demo', 'http://git.example.com/orion/demo.git', 'https://10.0.0.1:6443')
+    const write = writes.find(w => w.path.startsWith('/api/v1/applications'))
+    return { ok, gets, writes, write, source: write?.body.spec.source }
   }
 
-  it('excludes the app folders, from the base path setting', async () => {
-    expect(await configure({ status: 404 })).toMatchObject({ path: 'deployments', directory: { recurse: true, exclude: 'factory/*/app/*' } })
+  it('creates a missing Application with the app folders excluded, from the base path setting', async () => {
+    const { ok, gets, writes, write, source } = await configure()
+    expect(ok).toBe(true)
+    expect(gets).toEqual(['/api/v1/applications/demo?project=demo'])
+    expect(writes[0]).toMatchObject({ method: 'POST', path: '/api/v1/projects', body: { project: { metadata: { name: 'demo' } } } })
+    expect(write).toMatchObject({ method: 'POST', path: '/api/v1/applications' })
+    expect(source).toMatchObject({ path: 'deployments', directory: { recurse: true, exclude: 'factory/*/app/*' } })
     h.basePath = 'deployments/apps/factory'
-    expect((await configure({ status: 404 })).directory.exclude).toBe('apps/factory/*/app/*')
+    expect((await configure()).source.directory.exclude).toBe('apps/factory/*/app/*')
   })
-  it('keeps an existing exclude and writes the same thing on a re-run', async () => {
-    const first = (await configure({ status: 200, exclude: 'old/*' })).directory.exclude
-    expect(first).toBe('{old/*,factory/*/app/*}')
-    expect((await configure({ status: 200, exclude: first })).directory.exclude).toBe(first)
+  it('updates an existing one, keeping its exclude, and writes the same thing on a re-run', async () => {
+    const first = await configure({ exclude: 'old/*' })
+    expect(first.write).toMatchObject({ method: 'PUT', path: '/api/v1/applications/demo' })
+    const { exclude } = first.source.directory
+    expect(exclude).toBe('{old/*,factory/*/app/*}')
+    expect((await configure({ exclude })).source.directory.exclude).toBe(exclude)
+  })
+  it('keeps the old folder excluded after the base path changes', async () => {
+    h.basePath = 'deployments/apps'
+    expect((await configure({ exclude: 'factory/*/app/*' })).source.directory.exclude).toBe('{factory/*/app/*,apps/*/app/*}')
   })
   it('leaves the Application alone when its current exclude cannot be read', async () => {
-    expect(await configure({ status: 500 })).toBeUndefined()
+    const { ok, write } = await configure({}, 500)
+    expect([ok, write]).toEqual([false, undefined])
   })
 })
 
 describe('environment repo scaffold', () => {
-  it('excludes the app folders relative to the repo root', async () => {
+  const scaffold = async (provider: unknown) => {
     const { bootstrapEnvironmentRepoWithProvider } = await import('./gitops')
-    const commitFiles = vi.fn(async (_: { files: { path: string; content: string }[] }) => {})
-    const provider = { ensureRepo: async () => ({ fullName: 'orion/demo' }), commitFiles }
     await bootstrapEnvironmentRepoWithProvider(provider as never, { owner: 'orion', repoName: 'demo', envType: 'cluster' })
-    const root = commitFiles.mock.calls[0][0].files.find(f => f.path === 'argocd/root-application.yaml')!
-    expect(root.content).toContain("path: .\n    directory:\n      recurse: true\n      exclude: 'deployments/factory/*/app/*'\n")
+  }
+  const source = (exclude: string) => `path: .\n    directory:\n      recurse: true\n      exclude: '${exclude}'\n`
+
+  it.each(['deployments/factory', 'deployments/apps/factory'])('excludes the app folders under %s, relative to the repo root', async basePath => {
+    h.basePath = basePath
+    const { files, provider } = fakeRepo()
+    await scaffold(provider)
+    expect(files.get(ROOT_APP)).toContain(source(`${basePath}/*/app/*`))
+  })
+  it('leaves argocd/ out of the commit when the repo already has a root Application', async () => {
+    const edited = "source:\n  repoURL: 'http://git.example.com/orion/demo.git'\n  directory:\n    exclude: 'secrets/*'\n"
+    const { files, provider } = fakeRepo({ [ROOT_APP]: edited })
+    await scaffold(provider)
+    expect(files.get(ROOT_APP)).toBe(edited)
+    expect(files.has('argocd/appproject.yaml')).toBe(false)
+    expect(files.has('README.md')).toBe(true)
+  })
+  it('keeps an existing AppProject file in a repo with no root Application', async () => {
+    const { files, provider } = fakeRepo({ 'argocd/appproject.yaml': 'edited' })
+    await scaffold(provider)
+    expect(files.get('argocd/appproject.yaml')).toBe('edited')
+    expect(files.has(ROOT_APP)).toBe(true)
+  })
+  it('leaves argocd/ alone when it cannot tell whether the file is there', async () => {
+    const { files, provider } = fakeRepo()
+    await scaffold({ ...provider, readFile: async () => { throw new Error('Gitea GET raw x → 500: boom') } })
+    expect([...files.keys()]).toEqual(['README.md'])
+  })
+  it('is committed by the cluster bootstrap', async () => {
+    const { files, provider } = fakeRepo()
+    git.provider = provider
+    const { ensureGitRepo } = await import('./bootstrap/git-repo')
+    expect(await ensureGitRepo({ id: 'env-1', name: 'Demo', gitOwner: null, gitRepo: null }, () => {}, 'cluster')).toMatchObject({ healthy: true })
+    expect(files.get(ROOT_APP)).toContain(source('deployments/factory/*/app/*'))
   })
 })

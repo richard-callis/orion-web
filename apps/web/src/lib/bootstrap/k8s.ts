@@ -83,7 +83,7 @@ export async function bootstrapK8sCluster(
     await runCommand('kubectl', ['cluster-info'], kenv, msg => emit({ type: 'log', message: msg }))
 
     // 2. Ensure git repo
-    const gitInfo = await ensureGitRepo(env, emit)
+    const gitInfo = await ensureGitRepo(env, emit, 'cluster')
     if (!gitInfo) return
 
     // Stored now: the join re-registers the git credential from this record.
@@ -97,7 +97,9 @@ export async function bootstrapK8sCluster(
       if (clusterServer) {
         await argocdRegisterCluster(argocdToken, env.name, kubeconfigYaml)
         if (gitInfo.healthy && argocdToken) {
-          await argocdConfigureApp(argocdToken, env.name, gitInfo.url, clusterServer)
+          if (!await argocdConfigureApp(argocdToken, env.name, gitInfo.url, clusterServer)) {
+            emit({ type: 'log', message: 'Argo CD root Application not updated: the factory exclude may be missing (will retry on next bootstrap)' })
+          }
         }
       } else {
         emit({ type: 'log', message: 'Could not determine cluster API server — ArgoCD registration skipped' })

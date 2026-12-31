@@ -39,18 +39,32 @@ function alternatives(glob: string): string[] {
   return [glob]
 }
 
+/** Backslashes commas outside braces and `[...]`: literal there, they would separate alternatives once wrapped. */
+function escapeCommas(glob: string): string {
+  let depth = 0
+  return glob.replace(/\\.|\[[^\]]*\]|[{},]/g, t => {
+    if (t === '{') depth++
+    else if (t === '}') depth--
+    else if (t === ',' && depth === 0) return '\\,'
+    return t
+  })
+}
+
 /** `exclude` takes one glob, so several are written `{a,b}`. Adds `pattern` once and keeps what is there. */
 export function mergeExclude(existing: string | undefined, pattern: string): string {
   if (!existing) return pattern
   const parts = alternatives(existing)
-  return parts.includes(pattern) ? existing : `{${[...parts, pattern].join(',')}}`
+  if (parts.includes(pattern)) return existing
+  const kept = parts[0] === existing ? [escapeCommas(existing)] : parts // parts[0] is `existing`: not a brace group
+  return `{${[...kept, pattern].join(',')}}`
 }
 
 /** A factory app's namespace, `factory-<app>`. Throws rather than rewrite a name Kubernetes would refuse. */
 export function factoryNamespace(app: string): string {
   const name = `factory-${app}`
-  if (name.length > 63 || !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(app)) {
-    throw new Error(`Invalid factory app name '${app}': use lowercase letters, digits and inner hyphens, at most ${63 - 'factory-'.length} characters`)
+  // Not 'app': gobwas/glob v0.2.3 (older Argo CD) lets a `{...,factory/*/app/*}` exclude match factory/app/*.yaml.
+  if (app === 'app' || name.length > 63 || !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(app)) {
+    throw new Error(`Invalid factory app name '${app}': use lowercase letters, digits and inner hyphens, at most ${63 - 'factory-'.length} characters, and not 'app'`)
   }
   return name
 }
