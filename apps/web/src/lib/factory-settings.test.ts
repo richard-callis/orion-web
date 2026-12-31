@@ -35,7 +35,8 @@ describe('software factory settings', () => {
       ['usage.priorityAtPct', 60, { min: 10, max: 100 }], ['usage.pauseAtPct', 80, { min: 10, max: 100 }],
       ['usage.perSpecUsd', 20, { min: 1, max: 1000 }], ['usage.perSliceUsd', 5, { min: 1, max: 1000 }],
       ['gate.maxRounds', 5, { min: 1, max: 10 }], ['builder.selfConvergeRounds', 0, { min: 0, max: 2 }],
-      ['intake.minRole', 'admin', { values: ['admin'] }], ['intake.maxPerDay', 5, { min: 0, max: 100 }], ['sync.minutes', 2, { min: 1, max: 30 }]]
+      ['intake.minRole', 'admin', { values: ['admin'] }], ['intake.maxPerDay', 5, { min: 0, max: 100 }], ['sync.minutes', 2, { min: 1, max: 30 }],
+      ['deploy.basePath', 'deployments/factory', { max: 200 }]]
     const expected = Object.fromEntries(rows.map(([k, def, limits]) => [`factory.${k}`, { default: def, ...limits }]))
     const defs = r.SETTINGS.filter(d => d.key.startsWith('factory.'))
     expect(Object.fromEntries(defs.map(d => [d.key, { default: d.default, ...(d.min !== undefined && { min: d.min }), ...(d.max !== undefined && { max: d.max }), ...(d.values && { values: d.values }) }]))).toEqual(expected)

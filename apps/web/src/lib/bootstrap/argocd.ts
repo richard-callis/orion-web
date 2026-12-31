@@ -1,3 +1,5 @@
+import { FACTORY_BASE_PATH_KEY, ROOT_SOURCE_PATH, factoryExclude, mergeExclude } from '../factory-layout'
+import { getSetting } from '../settings-registry'
 import { ARGOCD_SERVER, ARGOCD_PASSWORD } from './config'
 
 export async function argocdLogin(): Promise<string> {
@@ -28,6 +30,18 @@ async function argocdPut(token: string, path: string, body: unknown): Promise<vo
     const body = await res.text().catch(() => '')
     console.warn(`[bootstrap] ArgoCD PUT ${path} failed: ${res.status} ${body.slice(0, 200)}`)
   }
+}
+
+/** The exclude an Application has now ('' for none, or no such Application); null when that can't be read. */
+async function argocdCurrentExclude(token: string, name: string): Promise<string | null> {
+  const res = await fetch(`${ARGOCD_SERVER}/api/v1/applications/${name}`, { headers: { Authorization: `Bearer ${token}` } })
+  if (res.status === 404) return ''
+  if (!res.ok) {
+    console.warn(`[bootstrap] ArgoCD GET application ${name} failed: ${res.status}; leaving it unchanged`)
+    return null
+  }
+  const app = await res.json()
+  return app.spec?.source?.directory?.exclude ?? ''
 }
 
 /** Extract API server URL from kubeconfig YAML string. */
@@ -85,7 +99,11 @@ export async function argocdConfigureApp(token: string, envName: string, repoUrl
     },
   })
 
-  // Application
+  // Application. The PUT replaces the spec, so carry over any exclude it already has.
+  const current = await argocdCurrentExclude(token, slug)
+  if (current === null) return
+  const basePath = await getSetting<string>(FACTORY_BASE_PATH_KEY, { cached: false })
+  const exclude = mergeExclude(current, factoryExclude(basePath, ROOT_SOURCE_PATH))
   await argocdPut(token, `/api/v1/applications/${slug}`, {
     metadata: {
       name: slug,
@@ -99,8 +117,8 @@ export async function argocdConfigureApp(token: string, envName: string, repoUrl
       source: {
         repoURL: repoUrl,
         targetRevision: 'main',
-        path: 'deployments',
-        directory: { recurse: true },
+        path: ROOT_SOURCE_PATH,
+        directory: { recurse: true, exclude },
       },
       destination: {
         server: clusterServer,
@@ -112,5 +130,5 @@ export async function argocdConfigureApp(token: string, envName: string, repoUrl
       },
     },
   })
-  console.log(`[bootstrap] Configured ArgoCD app "${slug}" → ${repoUrl}/deployments`)
+  console.log(`[bootstrap] Configured ArgoCD app "${slug}" → ${repoUrl}/${ROOT_SOURCE_PATH}`)
 }

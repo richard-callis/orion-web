@@ -25,6 +25,8 @@ import {
   type PolicyConfig,
   type ChangeClassification,
 } from './gitops-policy'
+import { FACTORY_BASE_PATH_KEY, SCAFFOLD_SOURCE_PATH, factoryExclude } from './factory-layout'
+import { getSetting } from './settings-registry'
 import path from 'node:path'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -218,7 +220,8 @@ export async function bootstrapEnvironmentRepoWithProvider(
   // when the provider resolves the authenticated user's login)
   const actualOwner = repo.fullName.split('/')[0]
 
-  const files = buildScaffoldFiles(opts)
+  const basePath = await getSetting<string>(FACTORY_BASE_PATH_KEY, { cached: false })
+  const files = buildScaffoldFiles(opts, factoryExclude(basePath, SCAFFOLD_SOURCE_PATH))
 
   try {
     await provider.commitFiles({
@@ -240,7 +243,7 @@ export async function bootstrapEnvironmentRepoWithProvider(
 }
 
 /** Build the scaffold file list based on environment type. */
-function buildScaffoldFiles(opts: BootstrapRepoOptions): { path: string; content: string }[] {
+function buildScaffoldFiles(opts: BootstrapRepoOptions, exclude: string): { path: string; content: string }[] {
   const envName = opts.repoName
 
   if (opts.envType === 'cluster') {
@@ -278,9 +281,10 @@ spec:
   source:
     repoURL: '<GIT_REPO_URL>'
     targetRevision: main
-    path: .
+    path: ${SCAFFOLD_SOURCE_PATH}
     directory:
       recurse: true
+      exclude: '${exclude}'
   destination:
     server: https://kubernetes.default.svc
     namespace: argocd
