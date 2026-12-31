@@ -11,9 +11,15 @@
  * Off (no network call) unless DISPATCHER_REQUESTS_URL, DISPATCHER_REQUESTS_TOKEN
  * and DISPATCHER_REQUESTS_REPO are all set. TLS is verified normally. The token
  * is only ever sent in the Authorization header, never logged.
+ *
+ * getBuild() reads GET /api/v1/builds/<build_id> with the observer URL and token instead,
+ * which the caller (jobs/dispatcher-events.ts) passes in.
  */
+import { readJson } from '@/lib/dispatcher-http'
+import { scrubSecrets } from '@/lib/redact'
 
 const TIMEOUT_MS = 15_000
+const MAX_BUILD_BYTES = 1024 * 1024
 
 export interface DispatcherUsage {
   cost_usd: number
@@ -87,7 +93,7 @@ async function call(cfg: Config, method: 'GET' | 'POST', body?: unknown): Promis
 
 // Log the error name, message and the network cause (fetch puts ECONNREFUSED, ENOTFOUND or a
 // certificate error there), with the token scrubbed in case a message echoes it.
-function describeError(cfg: Config, e: unknown): string {
+function describeError(cfg: { token: string }, e: unknown): string {
   if (!(e instanceof Error)) return 'unknown error'
   const cause = e.cause instanceof Error ? ` (${(e.cause as { code?: string }).code ?? ''} ${e.cause.message})` : ''
   return `${e.name}: ${e.message}${cause}`.split(cfg.token).join('[REDACTED]')
@@ -129,5 +135,69 @@ export async function createRequest(req: NewRequest): Promise<CreateResult> {
   } catch (e) {
     logFailure(cfg, 'create', e)
     return { ok: false, reason: 'error' }
+  }
+}
+
+export interface DispatcherBuild {
+  buildId: string
+  repo: string
+  sha: string
+  builtAt: Date // the dispatcher's creation time
+  state: 'succeeded' | 'failed'
+  images: Record<string, string> | null
+  error: string | null
+}
+
+// Rollback will trust what is recorded from this, so anything unexpected is refused.
+function parseBuild(buildId: string, json: unknown): DispatcherBuild | null {
+  const b = (json ?? {}) as Record<string, unknown>
+  // RFC3339 with a zone: anything looser is read in local time, or as a far-future year.
+  const rfc3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/i
+  const builtAt = new Date(typeof b.created === 'string' && rfc3339.test(b.created) ? b.created : NaN)
+  if (b.build_id !== buildId || typeof b.repo !== 'string' || !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(b.repo)) return null
+  if (typeof b.sha !== 'string' || !/^[0-9a-f]{40}$/.test(b.sha) || Number.isNaN(builtAt.getTime())) return null
+  if (b.state !== 'succeeded' && b.state !== 'failed') return null
+  let images: DispatcherBuild['images'] = null
+  if (b.state === 'succeeded') {
+    const entries = Object.entries(b.images && typeof b.images === 'object' && !Array.isArray(b.images) ? b.images : {})
+    const valid = entries.every(([service, image]) =>
+      /^[\w.-]{1,100}$/.test(service) && typeof image === 'string' && /^[^\s\0]{1,400}@sha256:[0-9a-f]{64}$/.test(image))
+    if (!entries.length || !valid) return null
+    images = Object.fromEntries(entries) as Record<string, string>
+  }
+  // A long error keeps both ends: a build log's cause is usually at the end.
+  // Postgres text takes no NUL or lone surrogate. Cleaned and scrubbed before the cut, which could hide a secret, and cleaned after it.
+  let error: string | null = null
+  if (typeof b.error === 'string') {
+    const { text } = scrubSecrets(Buffer.from(b.error).toString().replaceAll('\0', ''))
+    error = Buffer.from(text.length > 4000 ? `${text.slice(0, 1000)}\n…[truncated]…\n${text.slice(-3000)}` : text).toString()
+  }
+  return { buildId, repo: b.repo, sha: b.sha, builtAt, state: b.state, images, error }
+}
+
+/** One finished build. Null, with the reason logged, when it can't be read; never throws. */
+export async function getBuild(cfg: { url: string; token: string }, buildId: string): Promise<DispatcherBuild | null> {
+  const what = JSON.stringify(buildId.slice(0, 64))
+  try {
+    // The id goes into the path: no dots or slashes.
+    if (!/^[\w-]{1,64}$/.test(buildId)) throw new Error('not a build id')
+    const res = await fetch(`${cfg.url}/api/v1/builds/${buildId}`, {
+      headers: { Authorization: `Bearer ${cfg.token}`, Accept: 'application/json' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    })
+    if (res.status !== 200) {
+      await res.body?.cancel()
+      throw new Error(`HTTP ${res.status}`)
+    }
+    const json = await readJson(res, MAX_BUILD_BYTES)
+    const state = (json as { state?: unknown } | null)?.state
+    if (state === 'queued' || state === 'running') throw new Error(`build is ${state}`)
+    const build = parseBuild(buildId, json)
+    if (!build) throw new Error('unfinished or malformed build')
+    return build
+  } catch (e) {
+    console.error(`[dispatcher-requests] could not read build ${what}, not recorded: ${describeError(cfg, e)}`)
+    return null
   }
 }

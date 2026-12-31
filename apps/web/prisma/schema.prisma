@@ -2531,6 +2531,24 @@ model DispatcherEvent {
   @@index([at])
 }
 
+// Image builds the dispatcher published or failed (jobs/dispatcher-events.ts).
+// "Newer" is (builtAt, seq): build ids are random and can't be ordered.
+model FactoryBuild {
+  id        String   @id @default(cuid())
+  buildId   String   @unique // the dispatcher's build_id
+  repo      String
+  sha       String
+  builtAt   DateTime // the dispatcher's creation time, not ours
+  seq       Int      @default(autoincrement()) // insert order: the tie-break
+  state     String // succeeded | failed
+  images    Json? // service -> image@sha256 digest, when succeeded
+  error     String?  @db.Text
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([repo])
+}
+
 // id "events": where the ingester is up to; id "scrub-v1": last rewritten event id, then "done".
 model DispatcherCursor {
   id        String   @id
