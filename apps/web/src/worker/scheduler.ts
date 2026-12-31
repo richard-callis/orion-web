@@ -107,7 +107,7 @@ export function workerJobs(): ScheduledJob[] {
     // Ask the agent dispatcher to fix self-diagnosed Bugs; off unless ORION_SELF_IMPROVEMENT=on (see jobs/self-improvement.ts).
     { name: 'Self-improvement',             intervalMs: 15 * MINUTE, fn: runSelfImprovement },
     // Long-polls the agent dispatcher's events into the database. Ingest is off unless DISPATCHER_EVENTS_* are set;
-    // the one-time rewrite of stored events always runs.
+    // the one-time rewrite of stored events and build errors always runs.
     { name: 'Dispatcher events',            intervalMs: 5_000, fn: runDispatcherEvents },
     // Check in-flight federated tasks for completion.
     { name: 'Federation spoke polling',     intervalMs: MINUTE, fn: pollFederatedTasks },

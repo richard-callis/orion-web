@@ -11,7 +11,7 @@
  * catch-up over the stored events of the last 30 days: at the first run, then hourly, at most 20 builds a pass.
  *
  * Ingest is off unless DISPATCHER_EVENTS_URL and DISPATCHER_EVENTS_TOKEN are set; the one-time rewrite
- * of stored events always runs (worker only).
+ * of stored events and build errors always runs (worker only).
  * `agent_text` is written by agents: untrusted data, stored and never acted on.
  * Text is scrubbed of secrets before it is stored; rows stored before that are rewritten once.
  * The cursor and stream name are protocol values and are kept as sent.
@@ -174,8 +174,9 @@ async function step(url: string, token: string): Promise<boolean> {
 }
 
 /**
- * Rewrites events stored before scrubbing. Each batch commits together with its
- * position, so it can be stopped anywhere and carries on from there.
+ * Rewrites events and build errors stored before scrubbing. Each batch commits together with its
+ * position, so it can be stopped anywhere and carries on from there. Build errors are few and
+ * short (one per failed build, about 4,000 characters), so they go in one step, with 'done'.
  */
 async function scrubStoredEvents(): Promise<void> {
   const secrets = ownSecrets()
@@ -184,7 +185,7 @@ async function scrubStoredEvents(): Promise<void> {
     if (after === 'done') { scrubDone = true; return }
     const rows = await prisma.dispatcherEvent.findMany({ where: { id: { gt: after } }, orderBy: { id: 'asc' }, take: SCRUB_BATCH })
     let found = 0
-    const updates = rows.flatMap(row => {
+    const updates: Prisma.PrismaPromise<unknown>[] = rows.flatMap(row => {
       const data: Partial<Record<(typeof SCRUB_FIELDS)[number], string>> = {}
       for (const field of SCRUB_FIELDS) {
         const { text, count } = scrubSecrets(row[field] ?? '', secrets)
@@ -192,13 +193,20 @@ async function scrubStoredEvents(): Promise<void> {
       }
       return Object.keys(data).length ? [prisma.dispatcherEvent.update({ where: { id: row.id }, data })] : []
     })
+    if (!rows.length) {
+      const builds = await prisma.factoryBuild.findMany({ where: { error: { not: null } }, select: { id: true, error: true } })
+      for (const build of builds) {
+        const { text, count } = scrubSecrets(build.error ?? '', secrets)
+        if (count) { updates.push(prisma.factoryBuild.update({ where: { id: build.id }, data: { error: text } })); found += count }
+      }
+    }
     const position = rows.at(-1)?.id ?? 'done'
     await prisma.$transaction([
       ...updates,
       prisma.dispatcherCursor.upsert({ where: { id: SCRUB_ID }, create: { id: SCRUB_ID, cursor: position }, update: { cursor: position } }),
     ])
-    if (!rows.length) console.log('[dispatcher-events] rewrite of stored events finished')
-    if (found) console.warn(`[dispatcher-events] scrubbed ${found} secret(s) from stored events up to id ${position}`)
+    if (!rows.length) console.log('[dispatcher-events] rewrite of stored events and build errors finished')
+    if (found) console.warn(`[dispatcher-events] scrubbed ${found} secret(s) from ${rows.length ? `stored events up to id ${position}` : 'stored build errors'}`)
   }
 }
 
@@ -206,7 +214,7 @@ export async function runDispatcherEvents(): Promise<void> {
   // Also when ingest is off: what is already stored still needs it. A failure does not stop ingest.
   if (Date.now() >= scrubNotBefore) await scrubStoredEvents().catch(e => {
     scrubNotBefore = Date.now() + MAX_BACKOFF_MS
-    console.error(`[dispatcher-events] rewrite of stored events failed: ${scrubSecrets(String(e)).text.slice(0, 1000)}`)
+    console.error(`[dispatcher-events] rewrite of stored events and build errors failed: ${scrubSecrets(String(e)).text.slice(0, 1000)}`)
   })
   const url = process.env.DISPATCHER_EVENTS_URL?.trim().replace(/\/+$/, '')
   const token = process.env.DISPATCHER_EVENTS_TOKEN?.trim()

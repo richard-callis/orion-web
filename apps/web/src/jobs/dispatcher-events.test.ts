@@ -42,7 +42,15 @@ vi.mock('@/lib/db', () => ({ prisma: {
     }
   } },
   factoryBuild: {
-    findMany: async ({ where }: any) => where.buildId.in.filter((id: string) => h.builds.has(id)).map((buildId: string) => ({ buildId })),
+    findMany: async ({ where }: any) => {
+      // The rewrite's query, then the catch-up's.
+      if (where.error) return [...h.builds.values()].filter(b => b.error != null).map(({ id, error }) => ({ id, error }))
+      return where.buildId.in.filter((id: string) => h.builds.has(id)).map((buildId: string) => ({ buildId }))
+    },
+    update: ({ where, data }: any) => () => {
+      if (h.failScrub) throw new Error('update failed')
+      for (const [k, b] of h.builds) if (b.id === where.id) h.builds.set(k, { ...b, ...data, rewritten: true })
+    },
     upsert: async ({ where, create, update }: any) => {
       if (h.failUpsert) {
         const e = h.failUpsert === true ? new Error('upsert failed') : h.failUpsert
@@ -55,7 +63,7 @@ vi.mock('@/lib/db', () => ({ prisma: {
   },
   dispatcherGap: { createMany: ({ data }: any) => () => { h.gaps.push(...data) } },
   $transaction: async (ops: (() => void)[]) => {
-    const before = { cursor: h.cursor, scrubAt: h.scrubAt, events: new Map(h.events), gaps: [...h.gaps] }
+    const before = { cursor: h.cursor, scrubAt: h.scrubAt, events: new Map(h.events), builds: new Map(h.builds), gaps: [...h.gaps] }
     try { for (const op of ops) op() } catch (e) { Object.assign(h, before); throw e }
   },
 } }))
@@ -303,7 +311,7 @@ describe('secrets in events', () => {
     expect(h.events.get('c0001').agentText).toBe('all good')
     expect(h.events.get('c0000').agentText).toBeNull()
     expect(h.scrubAt).toBe('done')
-    expect(console.log).toHaveBeenCalledExactlyOnceWith('[dispatcher-events] rewrite of stored events finished')
+    expect(console.log).toHaveBeenCalledExactlyOnceWith('[dispatcher-events] rewrite of stored events and build errors finished')
     const reads = h.reads
     await run()
     expect(h.reads).toBe(reads)
@@ -318,6 +326,29 @@ describe('secrets in events', () => {
     h.events.set('c0000', { id: 'c0000', ...Object.fromEntries(fields.map(f => [f, `${f} ${token}`])) })
     await run()
     for (const f of fields) expect(h.events.get('c0000')[f]).toBe(`${f} [REDACTED]`)
+  })
+
+  it('rewrites stored build errors together with the final position', async () => {
+    vi.stubEnv('DISPATCHER_EVENTS_URL', '')
+    vi.stubEnv('DISPATCHER_EVENTS_TOKEN', '')
+    h.scrubAt = null
+    const before = [
+      { id: 'f1', buildId: 'b1', error: `clone failed: ${token}` },
+      { id: 'f2', buildId: 'b2', error: 'compile error' },
+      { id: 'f3', buildId: 'b3', error: null },
+    ]
+    before.forEach(b => h.builds.set(b.buildId, b))
+    h.failScrub = true
+    await run()
+    expect(h.scrubAt).toBeNull()
+    expect([...h.builds.values()]).toEqual(before)
+    h.failScrub = false
+    vi.advanceTimersByTime(5 * 60_000)
+    await run()
+    expect(h.scrubAt).toBe('done')
+    expect([...h.builds.values()]).toEqual([{ ...before[0], error: 'clone failed: [REDACTED]', rewritten: true }, before[1], before[2]])
+    expect(warnings()).toBe('[dispatcher-events] scrubbed 1 secret(s) from stored build errors')
+    expect(errors()).not.toContain(token)
   })
 
   it('keeps its position when the worker stops, and finishes in a later run', async () => {
@@ -344,7 +375,7 @@ describe('secrets in events', () => {
     await run()
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(h.scrubAt).toBe('c0000')
-    expect(errors()).toContain('rewrite of stored events failed')
+    expect(errors()).toContain('rewrite of stored events and build errors failed')
     expect(errors()).not.toContain('hunter2x')
     h.failScrub = false
     vi.advanceTimersByTime(5 * 60_000 - 1)
