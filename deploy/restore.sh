@@ -41,6 +41,8 @@ fi
 echo "ORION Restore — $TIMESTAMP"
 echo "================================"
 echo "WARNING: This will overwrite the current database."
+[[ ! -d "$BACKUP_DIR/factory-logs" ]] ||
+  echo "Stop orion and orion-worker first: factory log deletions made during the restore can be lost."
 read -r -p "Are you sure? Type 'yes' to continue: " confirm
 [[ "$confirm" != "yes" ]] && echo "Aborted." && exit 1
 
@@ -62,10 +64,16 @@ else
   echo "  NOTE: No Vault backup found for this timestamp — skipping"
 fi
 
+# Restore factory logs: one directory for all timestamps. Before the MinIO step,
+# so that a failure there cannot skip them.
+# Stop orion and orion-worker first: factory log deletions made during the restore can be lost.
+source "$DEPLOY_DIR/factory-logs-lib.sh"
+factory_logs_restore
+
 # Restore MinIO
 echo "=== Restoring MinIO ==="
 if [ -d "$BACKUP_DIR/minio_${TIMESTAMP}" ]; then
-  mc config host add restore-target "http://localhost:${MINIO_PORT:-9000}" "${MINIO_ROOT_USER:-}" "${MINIO_ROOT_PASSWORD:-}"
+  mc alias set restore-target "http://localhost:${MINIO_PORT:-9000}" "${MINIO_ROOT_USER:-}" "${MINIO_ROOT_PASSWORD:-}"
   mc mirror "$BACKUP_DIR/minio_${TIMESTAMP}/" restore-target/
   echo "MinIO restore complete"
 else

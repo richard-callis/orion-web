@@ -486,14 +486,14 @@ The backup script covers all three persistent data stores:
 
 2. **Vault**: Raft snapshot (`vault operator raft snapshot save`) — captures the full Vault state including all KV secrets, policies, and auth methods
 
-3. **MinIO**: `mc mirror` — mirrors all MinIO buckets (including audit log archives) to a local backup directory
+3. **MinIO**: `mc mirror` — mirrors all MinIO buckets except `orion-factory-logs` (including audit log archives) to a timestamped local backup directory. `orion-factory-logs` is synced into `backups/factory-logs`, from which only keys listed in the bucket's `deletions.jsonl` are removed
 
 ### Retention Policy
 
-Backup files older than **30 days** are automatically pruned:
+PostgreSQL dumps and Vault snapshots older than **30 days** are automatically pruned (`backups/factory-logs` and the timestamped MinIO copies `backups/minio_<timestamp>` are never pruned):
 ```bash
-find "$BACKUP_DIR" -name "postgres_*.sql.gz" -mtime +30 -delete
-find "$BACKUP_DIR" -name "vault_*.snap"      -mtime +30 -delete
+( cd "${BACKUP_DIR:?}" && find . ! -path './factory-logs/*' -name "postgres_*.sql.gz" -mtime +30 -delete )
+( cd "${BACKUP_DIR:?}" && find . ! -path './factory-logs/*' -name "vault_*.snap"      -mtime +30 -delete )
 ```
 
 **Recommended RPO**: Run daily via cron:
@@ -504,10 +504,11 @@ find "$BACKUP_DIR" -name "vault_*.snap"      -mtime +30 -delete
 ### Recovery Script (`deploy/restore.sh`)
 
 The restore script restores from any backup set:
-1. Stops running containers
+1. Asks for confirmation. It does not stop any containers: stop `orion` and `orion-worker` first, or factory log deletions made during the restore can be lost
 2. Restores PostgreSQL from the `.sql.gz` dump
 3. Restores Vault from the raft snapshot
-4. Optionally restores MinIO buckets
+4. Restores factory logs from `backups/factory-logs`, skipping keys on the deletion list
+5. Optionally restores MinIO buckets
 
 ### Audit Log Long-Term Retention
 
