@@ -64,14 +64,14 @@ async function readFeature(repo: string, docsBranch: string | null, dir: string)
     const clarifications = spec === undefined ? { ok: false as const, errors: [] } : parseClarifications(spec)
     const filesOk = { spec: clarifications.ok, plan: plan !== undefined, tasks: tasks !== undefined && parseTasks(tasks).ok }
     const onMain = ref === 'main' && spec !== undefined && plan !== undefined && tasks !== undefined
-    return { files, clarifications, filesOk, onMain }
+    return { files, clarifications, filesOk, onMain, text }
   } catch (e) {
     if (!(e instanceof Error) || e instanceof Refused) throw e
-    const code = e instanceof GitReadError ? e.code : undefined
-    if (code === 'ref-not-found' || code === 'too-large' || code === 'invalid-input') throw new Refused('the files cannot be read from the repo')
     // Our own errors' messages are written to be acted on; any other's may quote a secret.
     const why = e instanceof SpecKeyError || e instanceof GitReadError ? e.message : `${e.name}${(e as { code?: string }).code ? ` ${(e as { code?: string }).code}` : ''}`
     console.warn(`[spec-approval] ${repo}: read failed (${why})`)
+    const code = e instanceof GitReadError ? e.code : undefined
+    if (code === 'ref-not-found' || code === 'too-large' || code === 'invalid-input') throw new Refused('the files cannot be read from the repo')
     throw new Refused('the repo could not be read', 503)
   }
 }
@@ -215,3 +215,6 @@ async function requestChanges(req: NextRequest, userId: string, body: Record<str
     return settle(tx, req, userId, now, stage, 'requested', facts, 'factory.stage.request_changes', () => ({ stage, ...lengths }))
   })
 }
+
+// The detail API reads through these, so the shas it shows are the ones approve accepts.
+export { readFeature, Refused }

@@ -5,6 +5,7 @@
 import { NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/auth'
 import { prisma } from '@/lib/db'
+import { spendUsd } from '@/lib/specs/spend'
 import { waitingForOwner } from '@/lib/specs/waiting'
 
 export const dynamic = 'force-dynamic'
@@ -13,10 +14,6 @@ export const dynamic = 'force-dynamic'
 const LIMIT = 100
 const CLOSED = ['done', 'superseded', 'abandoned']
 
-const object = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {})
-/** Usage is stored as { [task_id]: { cost_usd, ... } }; anything else records no cost. */
-const costs = (usage: unknown) => Object.values(object(usage)).map(u => object(u).cost_usd)
-  .filter((usd): usd is number => typeof usd === 'number' && Number.isFinite(usd) && usd >= 0)
 /** Sync leaves 'running' on a row whose request is in review, paused or ended; gateState tells them apart. */
 const isRunning = (r: { state: string; gateState: string | null }) => r.state === 'running' && (r.gateState ?? 'running') === 'running'
 
@@ -45,13 +42,12 @@ export async function GET() {
       ...['spec', 'plan', 'tasks'].map(name => ({ from: name, url: stageOf(name)?.prUrl })),
       ...slices.map(s => ({ from: s.key, url: s.prUrl })),
     ]
-    const spent = [...stages, ...slices].flatMap(r => costs(r.usage))
     const found = {
       id, ref, title, repo, status,
       stages: { spec: stageOf('spec')?.state ?? null, plan: stageOf('plan')?.state ?? null, tasks: stageOf('tasks')?.state ?? null },
       runningStage: ['spec', 'plan', 'tasks'].find(name => { const s = stageOf(name); return s && isRunning(s) }) ?? null,
       slices: { merged: slices.filter(s => s.state === 'merged').length, running: slices.filter(isRunning).length, total: slices.filter(s => s.state !== 'skipped').length },
-      spendUsd: spent.length ? spent.reduce((sum, usd) => sum + usd, 0) : null,
+      spendUsd: spendUsd([...stages, ...slices]),
       // The docs stages share one PR: each URL is listed once, under its first name.
       prLinks: links.filter((l, i) => l.url && links.findIndex(x => x.url === l.url) === i),
       // Whether spec.md has open questions is only in git, so it is passed as not known.
