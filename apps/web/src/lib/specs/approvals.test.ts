@@ -13,6 +13,7 @@ vi.mock('./deploy-key', () => ({ SpecKeyError: class SpecKeyError extends Error 
     listFiles: async (ref: string, path: string) => Object.entries(files(ref)).filter(([p]) => p.startsWith(`${path}/`)).map(([p, body]) => ({ path: p, sha: sha(body) })),
     readFile: async (ref: string, path: string) => {
       const body = h.moved && path.endsWith('/spec.md') ? h.moved : files(ref)[path]
+      if (body === 'too-large' || body === 'invalid-input') throw new GitReadError('cannot be read', body)
       return body === undefined ? null : { sha: sha(body), content: Buffer.from(body) }
     },
   }
@@ -127,6 +128,22 @@ describe('approve', () => {
     expect((await post(approve, 'spec', { ...SPEC, shas: { [path('spec.md')]: sha('# Changed') } }))[0]).toBe(200)
   })
 
+  it.each(['too-large', 'invalid-input'])('refuses to approve a file that cannot be read (%s)', async code => {
+    const listed = (name: string) => ({ [path(name)]: sha(code) })
+    h.refs.main[path('spec.md')] = code
+    expect(await post(approve, 'spec', { ...SPEC, shas: listed('spec.md') })).toEqual([409, 'spec.md is missing or cannot be read'])
+    untouched()
+    h.refs.main = { ...FILES }
+    await post(approve, 'spec', SPEC)
+    h.refs.main[path('plan.md')] = code
+    expect(await post(approve, 'plan', { shas: listed('plan.md') })).toEqual([409, 'the plan file is missing or invalid'])
+    h.refs.main = { ...FILES }
+    await post(approve, 'plan', { shas: shas('plan.md') })
+    h.refs.main[path('tasks.md')] = code
+    expect(await post(approve, 'tasks', { shas: listed('tasks.md') })).toEqual([409, 'the tasks file is missing or invalid'])
+    expect([stage('plan').state, stage('tasks').state]).toEqual(['approved', 'ready'])
+  })
+
   it('refuses a stage in the wrong state', async () => {
     for (const state of ['requested', 'running', 'invalid', 'rejected']) {
       stage('spec').state = state
@@ -192,7 +209,7 @@ describe('approve', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     h.fail = error
     expect(await post(approve, 'spec', SPEC)).toEqual([503, 'the repo could not be read'])
-    expect(warn.mock.calls).toEqual([[`[spec-approval] example/app: read failed (${logged})`]])
+    expect(warn.mock.calls).toEqual([[`[spec-read] example/app: read failed (${logged})`]])
     untouched()
   })
 
