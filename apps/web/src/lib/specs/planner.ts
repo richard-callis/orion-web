@@ -86,7 +86,7 @@ export function planStage(stage: StageName, facts: PlanFacts): Decision {
   const trusted = ['chat', 'owner'].includes(facts.source) || (stage !== 'spec' && ['bug', 'discord'].includes(facts.source))
   const reasons = [
     facts.approvalOn && 'approval is turned on',
-    own.state === 'stale' && 'files changed after this stage was approved or skipped',
+    own.state === 'stale' && 'files changed, or changes were requested to an earlier stage, after this stage was approved or skipped',
     !trusted && `source ${['bug', 'discord'].includes(facts.source) ? facts.source : 'unknown'}`,
     stage === 'spec' && facts.uiChange !== false && (facts.uiChange ? 'UI change' : unknownUi),
     stage === 'plan' && facts.addsResource !== false && (facts.addsResource ? 'adds a table, container, secret or dependency' : 'not known whether it adds a table, container, secret or dependency'),
