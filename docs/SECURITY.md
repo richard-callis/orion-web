@@ -268,7 +268,7 @@ logAudit({
 })
 ```
 
-- Non-blocking: audit failures are caught and logged to `console.error` without affecting the request. Audit logging must never impact normal operations.
+- Non-blocking: audit failures are caught and logged to `console.error` without affecting the request. Audit logging must never impact normal operations. Exception: `writeAudit` throws, for entries that must commit with the change they record (spec stage approvals).
 - IP extraction respects `x-forwarded-for` headers (set by Traefik / reverse proxies) via `getClientIp()`.
 
 ### Audited Event Types
@@ -301,6 +301,7 @@ logAudit({
 | `tool_execute` | Tool executed by an agent |
 | `tool_approve` | Tool execution approved by admin |
 | `tool_revoke` | Tool access revoked |
+| `factory.stage.approve` | Admin approves a spec stage |
 
 ### Hash Chain (Tamper Evidence)
 

@@ -3,6 +3,7 @@
  *
  * Creates audit log entries with IP address and user-agent tracking.
  * Non-blocking — failures are silently logged to prevent impact on request processing.
+ * Exception: writeAudit throws, for entries that must commit with the change they record (spec stage approvals).
  *
  * Hash chain for tamper-evidence: each entry's `previousHash` is HMAC-SHA-256
  * (when ORION_AUDIT_HMAC_KEY is set) or unkeyed SHA-256 of

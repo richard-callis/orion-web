@@ -2,19 +2,24 @@ import { createHash } from 'node:crypto'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const h = vi.hoisted(() => ({ db: {} as any, userId: 'admin-1', denial: '', refs: {} as Record<string, Record<string, string>> }))
+const h = vi.hoisted(() => ({ db: {} as any, userId: 'admin-1', denial: '', refs: {} as Record<string, Record<string, string>>, fail: null as Error | null, moved: '' }))
 vi.mock('@/lib/db', () => ({ prisma: h.db }))
 vi.mock('@/lib/auth', () => ({ requireAdmin: async () => { if (h.denial) throw new Error(h.denial); return { id: h.userId } } }))
-vi.mock('./deploy-key', () => ({ fetchSpecRepo: async () => {
+vi.mock('./deploy-key', () => ({ SpecKeyError: class SpecKeyError extends Error {}, fetchSpecRepo: async () => {
+  if (h.fail) throw h.fail
   const { GitReadError } = await import('./git-reader')
   const files = (ref: string) => { if (!h.refs[ref]) throw new GitReadError('no such branch', 'ref-not-found'); return h.refs[ref] }
   return {
     listFiles: async (ref: string, path: string) => Object.entries(files(ref)).filter(([p]) => p.startsWith(`${path}/`)).map(([p, body]) => ({ path: p, sha: sha(body) })),
-    readFile: async (ref: string, path: string) => (path in files(ref) ? { sha: sha(h.refs[ref][path]), content: Buffer.from(h.refs[ref][path]) } : null),
+    readFile: async (ref: string, path: string) => {
+      const body = h.moved && path.endsWith('/spec.md') ? h.moved : files(ref)[path]
+      return body === undefined ? null : { sha: sha(body), content: Buffer.from(body) }
+    },
   }
 } }))
 
 import { POST as approve } from '@/app/api/specs/[id]/stages/[stage]/approve/route'
+import { SpecKeyError } from './deploy-key'
 
 const sha = (body: string) => createHash('sha1').update(body).digest('hex')
 const path = (name: string) => `specs/001-a/${name}`
@@ -46,7 +51,8 @@ const post = async (route: typeof approve, name: string, body: unknown, id = 's1
 const untouched = () => { expect(data.audit).toHaveLength(0); expect(data.spec.status).toBe('draft'); expect(stage('spec').approvedByUserId).toBeUndefined() }
 
 beforeEach(() => {
-  Object.assign(h, { userId: 'admin-1', denial: '', refs: { main: { ...FILES } } })
+  vi.restoreAllMocks()
+  Object.assign(h, { userId: 'admin-1', denial: '', refs: { main: { ...FILES } }, fail: null, moved: '' })
   data = {
     spec: { id: 's1', ref: 'sk-1', repo: 'example/app', featureDir: '001-a', status: 'draft', source: 'chat', docsBranch: null },
     stages: ['spec', 'plan', 'tasks'].map(name => ({ id: name, stage: name, state: 'ready', pendingAction: 'none', updatedAt: new Date(0) })),
@@ -87,7 +93,7 @@ describe('approve', () => {
   it.each([
     ['a wrong', { [path('spec.md')]: sha('other') }], ['a missing', {}], ['an extra', { ...SPEC.shas, [path('plan.md')]: sha('# Plan') }],
   ])('refuses %s blob sha', async (_name, shown) => {
-    expect(await post(approve, 'spec', { ...SPEC, shas: shown })).toEqual([409, 'the files differ from the ones shown; reload'])
+    expect(await post(approve, 'spec', { ...SPEC, shas: shown })).toEqual([409, expect.stringMatching(/^the files differ from the ones shown: specs\/001-a\/(spec|plan)\.md; reload$/)])
     untouched()
   })
 
@@ -102,9 +108,11 @@ describe('approve', () => {
     untouched()
   })
 
-  it('refuses what the planner refuses: a bug spec cannot be skipped, open questions, a changed earlier file', async () => {
-    data.spec.source = 'bug'
-    expect(await post(approve, 'plan', { shas: shas('plan.md') })).toEqual([409, 'an earlier stage is not approved'])
+  it('refuses what the planner refuses: no source can approve a later stage before the spec stage, open questions, a changed earlier file', async () => {
+    for (const source of ['bug', 'discord', 'unknown', 'chat']) {
+      data.spec.source = source
+      expect(await post(approve, 'plan', { shas: shas('plan.md') })).toEqual([409, 'an earlier stage is not approved'])
+    }
     h.refs.main[path('spec.md')] = '[NEEDS CLARIFICATION: who?]'
     expect(await post(approve, 'spec', { ...SPEC, shas: { [path('spec.md')]: sha('[NEEDS CLARIFICATION: who?]') } })).toEqual([409, 'spec.md has open questions'])
     untouched()
@@ -116,15 +124,18 @@ describe('approve', () => {
     expect((await post(approve, 'spec', { ...SPEC, shas: { [path('spec.md')]: sha('# Changed') } }))[0]).toBe(200)
   })
 
-  it('refuses a stage in the wrong state and a held spec', async () => {
+  it('refuses a stage in the wrong state', async () => {
     for (const state of ['requested', 'running', 'invalid', 'rejected']) {
       stage('spec').state = state
       expect(await post(approve, 'spec', SPEC)).toEqual([409, `the spec stage is ${state}`])
     }
-    stage('spec').state = 'ready'
-    data.spec.status = 'paused'
-    expect(await post(approve, 'spec', SPEC)).toEqual([409, 'the spec is paused'])
     expect(data.audit).toHaveLength(0)
+  })
+
+  it.each(['paused', 'blocked', 'superseded', 'abandoned'])('refuses a %s spec', async status => {
+    data.spec.status = status
+    expect(await post(approve, 'spec', SPEC)).toEqual([409, `the spec is ${status}`])
+    expect([data.audit.length, data.spec.status, stage('spec').approvedByUserId]).toEqual([0, status, undefined])
   })
 
   it('lets one of two racing approvals through, and keeps nothing when the audit write fails', async () => {
@@ -133,9 +144,52 @@ describe('approve', () => {
     create.mockRestore()
     untouched()
     expect(stage('spec').state).toBe('ready')
+    const lock = vi.spyOn(client, '$queryRaw'), write = vi.spyOn(client.specStage, 'updateMany')
     const results = await Promise.all([post(approve, 'spec', SPEC), post(approve, 'spec', SPEC)])
     expect(results.map(r => r[0]).sort()).toEqual([200, 409])
     expect(data.audit).toHaveLength(1)
+    expect(lock.mock.invocationCallOrder[0]).toBeLessThan(write.mock.invocationCallOrder[0])
+  })
+
+  it('lets one of two racing re-approvals of a changed file through', async () => {
+    // The state stays "approved", so only the comparison with what was judged can refuse the second.
+    Object.assign(stage('spec'), { state: 'approved', approvedByUserId: 'admin-2', approvedShas: { [path('spec.md')]: sha('old') } })
+    const results = await Promise.all([post(approve, 'spec', SPEC), post(approve, 'spec', SPEC)])
+    expect(results.map(r => r[0]).sort()).toEqual([200, 409])
+    expect(data.audit).toHaveLength(1)
+  })
+
+  it('lets a skipped spec stage be approved, and refuses the plan until then', async () => {
+    Object.assign(stage('spec'), { state: 'approved', approvedShas: SPEC.shas })
+    expect(await post(approve, 'plan', { shas: shas('plan.md') })).toEqual([409, 'the spec stage was skipped: approve it first, with uiChange'])
+    expect((await post(approve, 'spec', SPEC))[0]).toBe(200)
+    expect((await post(approve, 'plan', { shas: shas('plan.md') }))[0]).toBe(200)
+  })
+
+  it('refuses a missing feature dir, body or stage file', async () => {
+    expect((await post(approve, 'spec', { uiChange: false }))[0]).toBe(400)
+    delete h.refs.main[path('plan.md')]
+    expect(await post(approve, 'plan', { shas: {} })).toEqual([409, 'the plan files are not in the repo'])
+    data.spec.featureDir = null
+    expect(await post(approve, 'spec', SPEC)).toEqual([409, 'no feature directory is recorded for this spec yet'])
+    untouched()
+  })
+
+  it.each([['an unlisted blob', 'moved'], ["another listed file's blob", FILES[path('plan.md')]]])('refuses when the read returns %s', async (_name, body) => {
+    h.moved = body
+    expect(await post(approve, 'spec', SPEC)).toEqual([409, 'the files changed while being read; reload'])
+    untouched()
+  })
+
+  it.each([
+    [new SpecKeyError('Git provider not configured'), 'Git provider not configured'],
+    [new Error('token=fake-token'), 'Error'],
+  ])('answers 503 when the repo cannot be read, logging only our own messages (%s)', async (error, logged) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    h.fail = error
+    expect(await post(approve, 'spec', SPEC)).toEqual([503, 'the repo could not be read'])
+    expect(warn.mock.calls).toEqual([[`[spec-approval] example/app: read failed (${logged})`]])
+    untouched()
   })
 
   it('reads the docs branch only while main lacks the feature', async () => {
@@ -145,7 +199,9 @@ describe('approve', () => {
     expect(await post(approve, 'spec', SPEC)).toEqual([409, 'the files cannot be read from the repo'])
     data.spec.docsBranch = 'spec/a'
     expect((await post(approve, 'spec', SPEC))[0]).toBe(200)
+    for (const name of ['plan', 'tasks']) expect((await post(approve, name, { shas: shas(`${name}.md`) }))[0]).toBe(200)
+    expect(data.spec.status).toBe('planned') // not tasked until the docs PR merges
     h.refs.main = { [path('spec.md')]: '# Merged' }
-    expect((await post(approve, 'plan', { shas: shas('plan.md') }))[0]).toBe(409)
+    expect(await post(approve, 'spec', SPEC)).toEqual([409, `the files differ from the ones shown: ${path('spec.md')}; reload`])
   })
 })

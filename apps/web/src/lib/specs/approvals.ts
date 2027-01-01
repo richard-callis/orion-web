@@ -1,5 +1,7 @@
 // SK-W7: approve a spec stage (spec-driven-factory.md §3.4). Records only; SK-W8 dispatches.
 // Runs in the web process with no new credential: the reader's deploy key is in the DB it already decrypts.
+// Like the worker, it mints the key if none is stored and replaces one that is unusable or refused
+// (org token, as the web process already does for environment credentials).
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -8,7 +10,7 @@ import type { Prisma } from '@prisma/client'
 import { getClientIp, getUserAgent, writeAudit } from '@/lib/audit'
 import { requireAdmin } from '@/lib/auth'
 import { prisma } from '@/lib/db'
-import { fetchSpecRepo } from './deploy-key'
+import { fetchSpecRepo, SpecKeyError } from './deploy-key'
 import { assertSlug, GitReadError } from './git-reader'
 import { parseClarifications, parseTasks } from './parse'
 import { boundShas, isStale, planStage } from './planner'
@@ -40,6 +42,7 @@ export async function approveRoute(req: NextRequest, { params }: { params: Promi
 }
 
 /** The feature's files on main, or on the docs branch while main has none of them (docs PR not merged). */
+// Nothing sets docsBranch yet; SK-W8 does, and must first stop spec-sync blocking specs that are not on main.
 async function readFeature(repo: string, docsBranch: string | null, dir: string) {
   try {
     assertSlug(repo)
@@ -51,7 +54,7 @@ async function readFeature(repo: string, docsBranch: string | null, dir: string)
     const text = async (name: string) => {
       const file = await reader.readFile(ref, `specs/${dir}/${name}`)
       // Another request's fetch may have moved the ref since the listing.
-      if (file && !files.some(f => f.sha === file.sha)) throw new Refused('the files changed while being read; reload')
+      if (file && !files.some(f => f.path === `specs/${dir}/${name}` && f.sha === file.sha)) throw new Refused('the files changed while being read; reload')
       return file?.content.toString()
     }
     const [spec, plan, tasks] = [await text('spec.md'), await text('plan.md'), await text('tasks.md')]
@@ -63,7 +66,9 @@ async function readFeature(repo: string, docsBranch: string | null, dir: string)
     if (!(e instanceof Error) || e instanceof Refused) throw e
     const code = e instanceof GitReadError ? e.code : undefined
     if (code === 'ref-not-found' || code === 'too-large' || code === 'invalid-input') throw new Refused('the files cannot be read from the repo')
-    console.warn(`[spec-approval] ${repo}: read failed (${e.name}${code ? ` ${code}` : ''})`) // no message: it may quote a secret
+    // Our own errors' messages are written to be acted on; any other's may quote a secret.
+    const why = e instanceof SpecKeyError || e instanceof GitReadError ? e.message : `${e.name}${(e as { code?: string }).code ? ` ${(e as { code?: string }).code}` : ''}`
+    console.warn(`[spec-approval] ${repo}: read failed (${why})`)
     throw new Refused('the repo could not be read', 503)
   }
 }
@@ -77,7 +82,12 @@ async function approve(req: NextRequest, userId: string, { shas, uiChange }: { s
   if (!dir) throw new Refused('no feature directory is recorded for this spec yet')
   const { files, clarifications, filesOk, onMain } = await readFeature(spec.repo, spec.docsBranch, dir)
   const current = boundShas(files, dir, stage)
-  if (!isDeepStrictEqual(shas, current)) throw new Refused('the files differ from the ones shown; reload')
+  if (!Object.keys(current).length) throw new Refused(`the ${stage} files are not in the repo`)
+  if (!isDeepStrictEqual(shas, current)) {
+    const shown = shas as Record<string, unknown>
+    const differ = Object.keys({ ...current, ...shown }).filter(p => shown[p] !== current[p]).slice(0, 10)
+    throw new Refused(`the files differ from the ones shown: ${differ.join(', ')}; reload`)
+  }
 
   // Sync marks stale from main only, so a change on the docs branch shows up here.
   const changed = (s: Spec['stages'][number]) => isStale(s.approvedShas, boundShas(files, dir, s.stage as StageName))
@@ -91,6 +101,7 @@ async function approve(req: NextRequest, userId: string, { shas, uiChange }: { s
   const first = spec.stages.find(s => s.stage === 'spec')
   // Later stages take the answer given at the spec approval; a skipped spec stage has none.
   const ui = stage === 'spec' ? uiChange as boolean : first?.uiApprovedByUserId ? true : first?.approvedByUserId ? false : null
+  if (ui === null && first?.state === 'approved') throw new Refused('the spec stage was skipped: approve it first, with uiChange')
   // A person is approving, so only "wait" refuses; approvalOn, addsResource and paths just decide skipping.
   const facts = { source: spec.source, approvalOn: true, stages: spec.stages as SpecFacts['stages'], clarifications, filesOk }
   const decision = planStage(stage, { ...facts, uiChange: ui, addsResource: null, paths: null })
