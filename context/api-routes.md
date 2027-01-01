@@ -134,6 +134,11 @@ lib/k8s.ts internal state:
 | GET/PUT | `/admin/system-prompts/[key]` | `systemPrompt.upsert()` | |
 | GET | `/admin/audit-log` | `auditLog.findMany()` | |
 
+### `/api/specs` (admin; records only; stage, `Spec.status` and `factory.stage.approve` audit in one transaction)
+| Method | Route | External | Returns |
+|--------|-------|----------|---------|
+| POST | `/specs/[id]/stages/[stage]/approve` `{ shas: {path: blobSha}, uiChange }` (`uiChange`: spec stage) | git fetch (read-only deploy key) | `{ ok, status }`; 404, 409, 503 |
+
 ### `/api/health`
 
 ```

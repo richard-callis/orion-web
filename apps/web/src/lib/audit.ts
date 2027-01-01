@@ -103,6 +103,7 @@ export type AuditAction =
   | 'dco.setting.change'
   | 'notes.setting.change'
   | 'factory.setting.change'
+  | 'factory.stage.approve'
   | 'vault_unseal'
   | 'vault_reseal'
   | 'password_reset'
@@ -163,9 +164,9 @@ function hashAuditEntry(entry: {
  * Compute the hash of the previous audit log entry for the hash chain.
  * Returns null if this is the first entry.
  */
-async function getPreviousHash(): Promise<string | null> {
+async function getPreviousHash(db: Pick<typeof prisma, 'auditLog'>): Promise<string | null> {
   try {
-    const prev = await prisma.auditLog.findFirst({
+    const prev = await db.auditLog.findFirst({
       orderBy: { createdAt: 'desc' },
     })
     if (!prev) return null
@@ -188,22 +189,27 @@ export async function logAudit(params: {
   userAgent?: string | null
 }): Promise<void> {
   try {
-    const prevHash = await getPreviousHash()
-    await prisma.auditLog.create({
-      data: {
-        userId: params.userId,
-        action: params.action,
-        target: params.target,
-        detail: (params.detail ?? {}) as any,
-        ipAddress: params.ipAddress ?? undefined,
-        userAgent: params.userAgent ?? undefined,
-        previousHash: prevHash ?? undefined,
-      },
-    })
+    await writeAudit(params)
   } catch (e) {
     // Non-blocking — audit logging failures must not impact normal operations
     console.error('[audit] logAudit failed:', e)
   }
+}
+
+/** logAudit that throws, for the caller's own transaction (pass its client). */
+export async function writeAudit(params: Parameters<typeof logAudit>[0], db: Pick<typeof prisma, 'auditLog'> = prisma): Promise<void> {
+  const prevHash = await getPreviousHash(db)
+  await db.auditLog.create({
+    data: {
+      userId: params.userId,
+      action: params.action,
+      target: params.target,
+      detail: (params.detail ?? {}) as any,
+      ipAddress: params.ipAddress ?? undefined,
+      userAgent: params.userAgent ?? undefined,
+      previousHash: prevHash ?? undefined,
+    },
+  })
 }
 
 /**
