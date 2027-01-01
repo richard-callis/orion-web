@@ -239,6 +239,7 @@ describe('request changes', () => {
     expect(await post(requestChanges, 'plan', COMMENT)).toEqual([200, ''])
     expect(stage('spec')).toMatchObject({ state: 'approved', uiApprovedByUserId: 'admin-1' })
     expect([stage('plan').state, stage('tasks').state, data.spec.status]).toEqual(['requested', 'ready', 'clarified'])
+    expect(stage('plan')).toMatchObject({ approvedByUserId: null, approvedAt: null, approvedShas: Prisma.DbNull, pendingAction: 'request_changes' })
   })
 
   it('records answers to open questions as readable text, and audits only their lengths', async () => {
@@ -255,8 +256,32 @@ describe('request changes', () => {
     expect(await post(requestChanges, 'spec', answers('who pays?'))).toEqual([409, 'a question is not open in spec.md; reload'])
     expect(await post(requestChanges, 'plan', answers())).toEqual([400, 'answers are for the spec stage'])
     delete h.refs.main[path('spec.md')]
-    expect((await post(requestChanges, 'spec', answers()))[0]).toBe(409)
+    expect(await post(requestChanges, 'spec', answers())).toEqual([409, 'spec.md is missing or cannot be read'])
     untouched()
+  })
+
+  it('refuses two answers to one question', async () => {
+    h.refs.main[path('spec.md')] = ASKED
+    const body = { answers: [...answers('who signs?', 'yes').answers, ...answers('who signs?', 'no').answers] }
+    expect(await post(requestChanges, 'spec', body)).toEqual([400, 'each question may be answered once'])
+    untouched()
+  })
+
+  it('records an answer to a marker without a question', async () => {
+    h.refs.main[path('spec.md')] = '[NEEDS CLARIFICATION]'
+    expect(await post(requestChanges, 'spec', answers(''))).toEqual([200, ''])
+    expect(stage('spec').pendingComment).toBe('Q: (marker without a question)\nA: an admin')
+  })
+
+  const ten = Array.from({ length: 10 }, (_, i) => `q${i}?`)
+  it.each([
+    ['a comment of 4000 characters', [], { comment: 'x'.repeat(4000) }],
+    ['10 answers', ten, { answers: ten.map(question => ({ question, answer: 'yes' })) }],
+    ['a question of 500 and an answer of 1000 characters', ['q'.repeat(500)], answers('q'.repeat(500), 'x'.repeat(1000))],
+    ['a question of 300 emoji', ['\u{1F600}'.repeat(300)], answers('\u{1F600}'.repeat(300))],
+  ])('accepts %s', async (_name, asked, body) => {
+    h.refs.main[path('spec.md')] = asked.map(q => `[NEEDS CLARIFICATION:${q}]`).join('\n')
+    expect(await post(requestChanges, 'spec', body)).toEqual([200, ''])
   })
 
   it.each([
@@ -297,6 +322,12 @@ describe('request changes', () => {
 
   it.each(['requested', 'running', 'in_review', 'merged', 'blocked', 'skipped'])('refuses once a slice is %s', async state => {
     data.slices = [{ state: 'waiting' }, { state }]
+    expect(await post(requestChanges, 'spec', COMMENT)).toEqual([409, 'work has started on a slice'])
+    untouched()
+  })
+
+  it('refuses once a waiting or ready slice has a dispatcher request', async () => {
+    data.slices = [{ state: 'ready', dispatcherRef: 'sk-1-s1' }]
     expect(await post(requestChanges, 'spec', COMMENT)).toEqual([409, 'work has started on a slice'])
     untouched()
   })

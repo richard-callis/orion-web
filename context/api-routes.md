@@ -138,7 +138,7 @@ lib/k8s.ts internal state:
 | Method | Route | External | Returns |
 |--------|-------|----------|---------|
 | POST | `/specs/[id]/stages/[stage]/approve` `{ shas: {"specs/<dir>/<file>": blobSha}, uiChange? }` (`shas`: every bound file of the stage (docs/design/spec-driven-factory.md §3.4); `uiChange`: boolean, required for the spec stage, ignored otherwise) | git fetch (read-only deploy key) | `{ ok, status }`; 400, 401, 403, 404, 409, 503 |
-| POST | `/specs/[id]/stages/[stage]/request-changes` `{ comment }` (1–4000 characters) or, spec stage only, `{ answers: [{ question, answer }] }` (1–10, each question an open marker of `spec.md`; ≤500 / ≤1000 characters). Records `pendingAction`, sends nothing | git fetch (answers only) | `{ ok, status }`; 400, 401, 403, 404, 409, 503 |
+| POST | `/specs/[id]/stages/[stage]/request-changes` `{ comment }` (1–4000 characters) or, spec stage only, `{ answers: [{ question, answer }] }` (1–10, each question exactly as `parseClarifications` returns it for an open marker of `spec.md` (whitespace collapsed); answering only some of them is allowed; ≤500 / ≤1000 characters). Records `pendingAction`, sends nothing | git fetch (answers only) | `{ ok, status }`; 400, 401, 403, 404, 409, 503 |
 
 ### `/api/health`
 

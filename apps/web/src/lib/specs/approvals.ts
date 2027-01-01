@@ -182,16 +182,19 @@ async function pendingFrom({ comment, answers }: Record<string, unknown>, spec: 
   }
   if (stage !== 'spec') throw new Refused('answers are for the spec stage', 400)
   const valid = Array.isArray(answers) && answers.length > 0 && answers.length <= MAX.answers &&
-    answers.every(a => isText(a?.question, MAX.question) && isText(a?.answer, MAX.answer))
+    // A bare marker's question is '', and the parser caps by code points; only an open marker passes below.
+    answers.every(a => typeof a?.question === 'string' && Array.from(a.question).length <= MAX.question && isText(a?.answer, MAX.answer))
   if (!valid) {
     throw new Refused(`Expected answers: 1 to ${MAX.answers} of {question, answer}, at most ${MAX.question} and ${MAX.answer} characters`, 400)
   }
   const list = answers as { question: string; answer: string }[]
+  if (new Set(list.map(a => a.question)).size !== list.length) throw new Refused('each question may be answered once', 400)
   const { clarifications } = await readFeature(spec.repo, spec.docsBranch, featureDirOf(spec))
-  const open = new Set(clarifications.ok ? clarifications.markers.map(m => m.question) : [])
+  if (!clarifications.ok) throw new Refused('spec.md is missing or cannot be read')
+  const open = new Set(clarifications.markers.map(m => m.question))
   if (!list.every(a => open.has(a.question))) throw new Refused('a question is not open in spec.md; reload')
   return {
-    pendingAction: 'answer', pendingComment: list.map(a => `Q: ${a.question}\nA: ${a.answer}`).join('\n\n'),
+    pendingAction: 'answer', pendingComment: list.map(a => `Q: ${a.question || '(marker without a question)'}\nA: ${a.answer}`).join('\n\n'),
     lengths: { answerLengths: list.map(a => a.answer.length) },
   }
 }
