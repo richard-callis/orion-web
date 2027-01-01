@@ -26,11 +26,25 @@ export function statusConfig(status: string): { label: string; border: string } 
   }
 }
 
+/** The epic and feature statuses the API accepts (lib/validate.ts). */
+export const planStatusLabels: Record<string, string> = {
+  active: 'Active', pending: 'Pending', in_progress: 'In Progress', done: 'Done', blocked: 'Blocked',
+}
+
+/** The priorities the API accepts (lib/validate.ts). */
 export const priorityConfig: Record<string, { label: string; color: string; dot: string }> = {
-  critical: { label: 'Critical', color: 'text-status-error',   dot: 'bg-status-error'   },
+  urgent:   { label: 'Urgent',   color: 'text-status-error',   dot: 'bg-status-error'   },
   high:     { label: 'High',     color: 'text-status-warning', dot: 'bg-status-warning' },
   medium:   { label: 'Medium',   color: 'text-accent',         dot: 'bg-accent'         },
   low:      { label: 'Low',      color: 'text-text-muted',     dot: 'bg-border-visible' },
+}
+
+/** Also covers rows holding another value (agent tools write 'critical'): shown as stored. */
+export function priorityInfo(priority: string) {
+  const known = priorityConfig[priority]
+  if (known) return known
+  const colours = priority === 'critical' ? priorityConfig.urgent : priorityConfig.medium
+  return { ...colours, label: priority.charAt(0).toUpperCase() + priority.slice(1) }
 }
 
 const RISK_KEYWORDS: { pattern: RegExp; hint: string }[] = [

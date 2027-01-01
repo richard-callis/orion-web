@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation'
 import { Trash2, Loader2, MessageSquare, CheckCircle2, Lock, Rocket } from 'lucide-react'
 import type { Feature } from '@/types/tasks'
 import { PlanWithAIButton } from './PlanWithAIButton'
+import { planStatusLabels, statusConfig } from './task-config'
 import { DetailPanelShell } from '../ui/DetailPanelShell'
 import { useToast } from '../ui/Toast'
 import { apiFetch, errorMessage } from '@/lib/api'
@@ -103,7 +104,7 @@ export function FeatureDetailPanel({ feature, epicTitle, onUpdate, onDelete, onP
     setCreatingRoom(false)
   }
 
-  const save = () => onUpdate({ title, description: desc || null, plan: plan || null, status })
+  const save = () => onUpdate({ title, description: desc || null })
 
   return (
     <DetailPanelShell
@@ -151,9 +152,8 @@ export function FeatureDetailPanel({ feature, epicTitle, onUpdate, onDelete, onP
           onChange={e => { setStatus(e.target.value); onUpdate({ status: e.target.value }) }}
           className="w-full px-2.5 py-1.5 text-sm rounded-sm border border-border-visible bg-bg-raised text-text-primary focus:outline-hidden focus:border-accent"
         >
-          <option value="active">Active</option>
-          <option value="completed">Completed</option>
-          <option value="archived">Archived</option>
+          {!planStatusLabels[status] && <option value={status} disabled>{statusConfig(status).label}</option>}
+          {Object.entries(planStatusLabels).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
         </select>
       </div>
 
@@ -174,7 +174,7 @@ export function FeatureDetailPanel({ feature, epicTitle, onUpdate, onDelete, onP
         <textarea id="feature-claude-s-plan"
           value={plan}
           onChange={e => setPlan(e.target.value)}
-          onBlur={save}
+          onBlur={() => onUpdate({ plan: plan || null })}
           rows={6}
           placeholder="No plan yet — use 'Plan with Claude' to generate one..."
           className="w-full px-2.5 py-1.5 text-sm rounded-sm border border-accent/30 bg-accent/5 text-text-primary placeholder-text-muted focus:outline-hidden focus:border-accent resize-none leading-relaxed"
