@@ -25,7 +25,7 @@
   --color-on-accent: #06222c;
 
   /* Factory pages: amber (status-warning) needs the owner, accent is primary and running, green is done. */
-  --color-done: #7dd3a0;
+  --color-done: #4ade80;
   --color-needs-bg: #2a1f0e;
   --color-needs-chip: #3a2810;
   --color-needs-border: #5a4220;

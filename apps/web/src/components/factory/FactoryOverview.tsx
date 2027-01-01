@@ -22,15 +22,14 @@ function safeLink(url: string | undefined, gitOrigin: string | null) {
 }
 
 /** One waiting feature in plain words, with a link only where a stored pull request leads to it. */
-function ask({ title, waitingForOwner: w, slices }: Feature) {
+function ask({ title, waitingForOwner: w }: Feature) {
   if (w?.kind === 'approve') {
     const doc = DOCS[w.stage ?? 'spec']
     return { title: `Approve the ${doc} for ${title}`, waits: 'this feature waits until you approve', button: `Read the ${doc}`, url: w.url }
   }
   if (w?.kind === 'merge') return { title: `Merge a pull request for ${title}`, waits: 'this pull request is ready to merge', button: 'Open pull request', url: w.url }
   if (w?.kind === 'answer_questions') return { title: `Answer questions about ${title}`, waits: 'this feature waits until you answer' }
-  const stuck = slices.total > 0 ? 'a step' : 'this feature'
-  return { title: `${title} is blocked`, waits: `${stuck} is stuck until you look at it`, button: 'Open pull request', url: w?.url }
+  return { title: `${title} is blocked`, waits: 'something is stuck until you look at it', button: 'Open pull request', url: w?.url }
 }
 
 function NeedsYou({ features, gitOrigin }: { features: Feature[]; gitOrigin: string | null }) {

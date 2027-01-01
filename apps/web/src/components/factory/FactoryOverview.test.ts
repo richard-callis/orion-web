@@ -62,7 +62,7 @@ describe('FactoryOverview', () => {
     const shown = text(render())
     for (const words of ['5 things need you', 'Approve the description for Feature a', 'Approve the task list for Feature b',
       'Merge a pull request for Feature c', 'Feature d is blocked', 'Answer questions about Feature e',
-      'writing code, 1 step', 'writing the plan', '1 of 3 steps done', '$3.50 spent', 'this feature is stuck until you look at it']) expect(shown).toContain(words)
+      'writing code, 1 step', 'writing the plan', '1 of 3 steps done', '$3.50 spent', 'something is stuck until you look at it']) expect(shown).toContain(words)
     expect(shown).not.toMatch(/\b(specs?|repos?|stages?|slices?)\b/i)
   })
 
@@ -85,7 +85,7 @@ describe('FactoryOverview', () => {
     expect(html).toContain('rel="noopener noreferrer"')
     expect(text(html)).toContain('Read the plan')
     expect(text(html)).toContain('this pull request is ready to merge')
-    expect(text(html)).toContain('a step is stuck until you look at it')
+    expect(text(html)).toContain('something is stuck until you look at it')
     expect(render({ gitOrigin: null })).not.toContain('href=')
   })
 

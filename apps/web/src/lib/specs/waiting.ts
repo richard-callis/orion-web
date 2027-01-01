@@ -44,7 +44,9 @@ export function waitingForOwner({ status, source, stages, slices, docsPrUrl, cla
   // Up to the first open stage: an earlier one that was skipped may need a person before it.
   for (const stage of STAGES.slice(0, open + 1)) {
     if (planStage(stage, facts).action !== 'needs_approval') continue
-    const url = find(stage)?.prUrl ?? docsPrUrl
+    // A stale stage's files changed after its stored pull request, which would show the old text.
+    const own = find(stage)
+    const url = own?.state === 'stale' ? null : own?.prUrl ?? docsPrUrl
     return { kind: 'approve', stage, ...(url && { url }) }
   }
 
