@@ -34,6 +34,22 @@ const severityConfig: Record<string, { label: string; color: string; bg: string;
   low:      { label: 'Low',      color: 'text-text-muted', bg: 'bg-bg-raised border-border-subtle',   dot: 'bg-border-visible' },
 }
 
+/** POST /api/bugs body for the report form. */
+export function newBugBody(form: CreateBugForm) {
+  return {
+    title:       form.title,
+    description: form.description || null,
+    severity:    form.severity,
+    area:        form.area || null,
+    reportedBy:  'admin',
+  }
+}
+
+/** PUT /api/bugs/:id patch for the detail panel's text fields. */
+export function bugTextPatch(title: string, desc: string, area: string): Partial<Bug> {
+  return { title, description: desc || null, area: area || null }
+}
+
 // ── Component ──────────────────────────────────────────────────────────────────
 
 interface Props {
@@ -122,13 +138,7 @@ export function BugManager({ initialBugs, users }: Props) {
     try {
       bug = await apiFetch<Bug>('/api/bugs', {
         method: 'POST',
-        body: {
-          title:       form.title,
-          description: form.description || null,
-          severity:    form.severity,
-          area:        form.area || null,
-          reportedBy:  'admin',
-        },
+        body: newBugBody(form),
       })
     } catch {
       setSaving(false)
@@ -147,8 +157,7 @@ export function BugManager({ initialBugs, users }: Props) {
     if (!selectedBug) return
     // Text fields only: status, severity and assignee save through their own handlers,
     // and sending them here would undo a change made meanwhile (e.g. self-diagnosis reopening a bug).
-    const patch: Partial<Bug> = { title: editTitle, description: editDesc || null, area: editArea || null }
-    await updateBug(selectedBug.id, patch)
+    await updateBug(selectedBug.id, bugTextPatch(editTitle, editDesc, editArea))
   }
 
   const openCount = bugs.filter(b => b.status !== 'closed' && b.status !== 'resolved').length
