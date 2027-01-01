@@ -43,9 +43,14 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     if (!target) return NextResponse.json({ error: 'Assigned user not found' }, { status: 400 })
   }
 
+  // The agent this request newly assigns; re-sending the current one is not a new assignment.
+  const newAgentId = data.assignedAgentId !== existing.assignedAgent ? data.assignedAgentId : null
   if (data.assignedAgentId) {
-    const target = await prisma.agent.findUnique({ where: { id: data.assignedAgentId }, select: { id: true } })
+    const target = await prisma.agent.findUnique({ where: { id: data.assignedAgentId }, select: { id: true, metadata: true } })
     if (!target) return NextResponse.json({ error: 'Assigned agent not found' }, { status: 400 })
+    if (newAgentId && (target.metadata as Record<string, unknown> | null)?.archived === true) {
+      return NextResponse.json({ error: 'Assigned agent is archived' }, { status: 400 })
+    }
   }
 
   const dbData: Record<string, unknown> = {}
@@ -61,11 +66,29 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   if (data.planApprovedAt  !== undefined) dbData.planApprovedAt  = data.planApprovedAt ? new Date(data.planApprovedAt) : null
   if (data.dependsOn       !== undefined) dbData.dependsOn       = data.dependsOn
   if (data.wave            !== undefined) dbData.wave            = data.wave
-  const task = await prisma.task.update({
-    where: { id: (await params).id },
+  const id = (await params).id
+  const update = (db: Pick<typeof prisma, 'task'>) => db.task.update({
+    where: { id },
     data: dbData,
     include: { agent: true, assignedUser: true },
   })
+  let task: Awaited<ReturnType<typeof update>> | null
+  // SOC2 [M-008]: the same pending-task cap as POST /api/tasks, counted in a serializable transaction.
+  if (newAgentId && (data.status ?? existing.status) === 'pending') {
+    const maxPending = parseInt(process.env.MAX_PENDING_TASKS_PER_AGENT ?? '50', 10)
+    try {
+      task = await prisma.$transaction(async (tx) => {
+        const pendingCount = await tx.task.count({ where: { assignedAgent: newAgentId, status: 'pending' } })
+        return pendingCount >= maxPending ? null : update(tx)
+      }, { isolationLevel: 'Serializable' })
+    } catch (e: any) {
+      if (e?.code === 'P2034') return NextResponse.json({ error: 'Conflict, please retry' }, { status: 409 })
+      throw e
+    }
+    if (!task) return NextResponse.json({ error: 'Task queue full' }, { status: 429 })
+  } else {
+    task = await update(prisma)
+  }
 
   // When an agent is assigned, add them to the feature's chat room (if one exists)
   if (data.assignedAgentId && existing.featureId) {

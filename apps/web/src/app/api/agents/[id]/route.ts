@@ -68,6 +68,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   if (validatedData.name        !== undefined) data.name        = validatedData.name
   if (validatedData.type        !== undefined) data.type        = validatedData.type
   if (validatedData.role        !== undefined) data.role        = validatedData.role
+  if (validatedData.description !== undefined) data.description = validatedData.description
   // SOC2: Only admins may change token budgets — a non-admin creator must not be able
   // to self-escalate past admin-set cost controls on an agent they created. Silently
   // strip these fields for non-admin callers rather than erroring, consistent with how

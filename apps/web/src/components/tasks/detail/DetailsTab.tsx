@@ -23,14 +23,12 @@ export function DetailsTab({ task, tasks, agents, users, columns, onUpdate }: Pr
   const [title, setTitle]       = useState(task.title)
   const [desc, setDesc]         = useState(task.description ?? '')
   const [plan, setPlan]         = useState(task.plan ?? '')
-  const [priority, setPriority] = useState(task.priority)
 
   // Reset the edit buffers when a different task is shown.
   useEffect(() => {
     setTitle(task.title)
     setDesc(task.description ?? '')
     setPlan(task.plan ?? '')
-    setPriority(task.priority)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only on task switch, not on every save
   }, [task.id])
 
@@ -47,10 +45,10 @@ export function DetailsTab({ task, tasks, agents, users, columns, onUpdate }: Pr
       </div>
       <div>
         <label htmlFor={ids.priority} className={fieldLabelClass}>Priority</label>
-        <Select id={ids.priority} value={priority}
-          onChange={e => { setPriority(e.target.value); onUpdate({ priority: e.target.value }) }}
+        <Select id={ids.priority} value={task.priority}
+          onChange={e => onUpdate({ priority: e.target.value })}
           className={taskFieldClass}>
-          {!priorityConfig[priority] && <option value={priority} disabled>{priorityInfo(priority).label}</option>}
+          {!priorityConfig[task.priority] && <option value={task.priority} disabled>{priorityInfo(task.priority).label}</option>}
           {Object.entries(priorityConfig).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
         </Select>
       </div>

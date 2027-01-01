@@ -17,11 +17,11 @@ describe('PUT /api/agents/[id]', () => {
   it('clears the role and model settings, and keeps other metadata', async () => {
     db.agent.findUnique.mockResolvedValue({ createdBy: 'u1', metadata: { archived: true, contextConfig: { llm: 'x' } } })
     db.agent.update.mockResolvedValue({ id: 'a1' })
-    const req = new NextRequest('http://x/api/agents/a1', { method: 'PUT', body: JSON.stringify({ type: 'human', role: null, metadata: null }) })
+    const req = new NextRequest('http://x/api/agents/a1', { method: 'PUT', body: JSON.stringify({ type: 'human', role: null, description: 'Does things', metadata: null }) })
 
     const res = await PUT(req, { params: Promise.resolve({ id: 'a1' }) })
 
     expect(res.status).toBe(200)
-    expect(db.agent.update.mock.calls[0][0].data).toEqual({ type: 'human', role: null, metadata: { archived: true } })
+    expect(db.agent.update.mock.calls[0][0].data).toEqual({ type: 'human', role: null, description: 'Does things', metadata: { archived: true } })
   })
 })

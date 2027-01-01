@@ -32,6 +32,7 @@ export async function POST(req: NextRequest) {
       data: {
         title:       data.title,
         description: data.description ?? null,
+        plan:        data.plan ?? null,
         status:      data.status,
         createdBy:   caller?.id ?? 'gateway',
         ...(data.epicId ? { epicId: data.epicId } : {}),

@@ -26,6 +26,11 @@ export function statusConfig(status: string): { label: string; border: string } 
   }
 }
 
+/** The epic and feature statuses the API accepts (lib/validate.ts). */
+export const planStatusLabels: Record<string, string> = {
+  active: 'Active', pending: 'Pending', in_progress: 'In Progress', done: 'Done', blocked: 'Blocked',
+}
+
 /** The priorities the API accepts (lib/validate.ts). */
 export const priorityConfig: Record<string, { label: string; color: string; dot: string }> = {
   urgent:   { label: 'Urgent',   color: 'text-status-error',   dot: 'bg-status-error'   },

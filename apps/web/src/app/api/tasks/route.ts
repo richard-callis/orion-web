@@ -82,6 +82,7 @@ export async function POST(req: NextRequest) {
           data: {
             title:          data.title,
             description:    data.description   ?? null,
+            plan:           data.plan          ?? null,
             priority:       data.priority      ?? 'medium',
             featureId:      data.featureId     ?? null,
             assignedAgent:  data.assignedAgentId ?? null,
@@ -108,6 +109,7 @@ export async function POST(req: NextRequest) {
       data: {
         title:          data.title,
         description:    data.description   ?? null,
+        plan:           data.plan          ?? null,
         priority:       data.priority      ?? 'medium',
         featureId:      data.featureId     ?? null,
         assignedAgent:  data.assignedAgentId ?? null,

@@ -194,6 +194,7 @@ export const CreateAgentSchema = z.object({
   name: z.string().min(1).max(200).regex(/^[^\x00-\x1f\x7f]+$/, 'Agent name must not contain control characters'),
   type: z.enum(['claude', 'ollama', 'human', 'custom']),
   role: optionalField(z.string().max(100)),
+  description: optionalField(z.string().max(5000)),
   metadata: z.record(z.string(), z.unknown()).optional(),
 })
 
@@ -201,6 +202,7 @@ export const UpdateAgentSchema = z.object({
   name: z.string().min(1).max(200).regex(/^[^\x00-\x1f\x7f]+$/, 'Agent name must not contain control characters').optional(),
   type: z.enum(['claude', 'ollama', 'human', 'custom']).optional(),
   role: optionalField(z.string().max(100)),
+  description: optionalField(z.string().max(5000)),
   metadata: optionalField(z.record(z.string(), z.unknown())),
   tokenBudgetDay: z.number().int().positive().nullable().optional(),
   tokenBudgetMonth: z.number().int().positive().nullable().optional(),
