@@ -74,7 +74,8 @@ Does the response satisfy the expected behavior? Respond with JSON only:
 }
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  await requireServiceAuth(req)
+  const caller = await requireServiceAuth(req)
+  if (caller?.role === 'readonly') return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const run = await prisma.evalRun.findUnique({
     where: { id: (await params).id },
