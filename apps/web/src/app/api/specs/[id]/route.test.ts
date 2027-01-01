@@ -109,6 +109,16 @@ describe('GET /api/specs/[id]', () => {
     expect((await post(approve, 'spec', { shas: shasOf(documents), uiChange: false })).status).toBe(200)
   })
 
+  it.each([['a slice was sent', 'sk-1-s1', false], ['no slice was sent', null, true]])('says whether ticked tasks.md changed the approval when %s', async (_name, dispatcherRef, changed) => {
+    data.stages = [approved('spec'), approved('plan', { approvedShas: { [path('plan.md')]: sha('# Plan'), [path('research.md')]: sha('# Research') } }),
+      stage('tasks', { state: 'approved', approvedShas: { [path('tasks.md')]: sha(FILES[path('tasks.md')]) }, approvedByUserId: 'admin-1' })]
+    data.slices = [{ key: 'S1', state: 'merged', dependsOn: [], dispatcherRef, usage: null }]
+    h.refs.main[path('tasks.md')] = FILES[path('tasks.md')].replace('[ ]', '[x]')
+    const { body } = await get()
+    expect([body.documents.stage, body.documents.changed]).toEqual(['tasks', changed])
+    expect(body.slices[0]).not.toHaveProperty('dispatcherRef')
+  })
+
   it('shows a skipped stage that still waits for a person', async () => {
     data.stages = [approved('spec', { approvedByUserId: null }), stage('plan')]
     const { waitingForOwner, documents } = (await get()).body
@@ -236,11 +246,28 @@ describe('GET /api/specs/[id]', () => {
     ['another number', {}, ['002-b'], null],
     ['an earlier directory no longer on main', {}, ['001-gone'], null],
     ['its own directory gone', { featureDir: '003-gone' }, ['003-b'], 'its files are no longer in the project'],
+    ['not blocked', { status: 'draft' }, ['0001-b'], null],
+    ['paused with a blocked slice', { status: 'paused', slices: [blocked('S2')] }, [], null],
   ])('says why it is blocked: %s', async (_name, over, earlier, reason) => {
     Object.assign(data, { status: 'blocked' }, over)
     h.refs.main['specs/0001-b/spec.md'] = h.refs.main['specs/002-b/spec.md'] = h.refs.main['specs/003-b/spec.md'] = '# B'
     h.db.spec.findMany.mockResolvedValue(earlier.map(featureDir => ({ featureDir })))
     expect((await get()).body.blockedReason).toBe(reason)
-    if (earlier[0] === '0001-b') expect(h.db.spec.findMany).toHaveBeenCalledWith({ where: { repo: 'example/app', id: { not: 's1' }, createdAt: { lt: new Date(0) } }, select: { featureDir: true } })
+    if (reason === 'an earlier feature has the same number') expect(h.db.spec.findMany).toHaveBeenCalledWith({ where: { repo: 'example/app', id: { not: 's1' }, createdAt: { lt: new Date(0) } }, select: { featureDir: true } })
+  })
+
+  it('looks for the earlier directory on main while reading the docs branch', async () => {
+    Object.assign(data, { status: 'blocked', docsBranch: 'spec/a' })
+    h.refs = { main: { 'specs/0001-b/spec.md': '# B' }, 'spec/a': { ...FILES } }
+    h.db.spec.findMany.mockResolvedValue([{ featureDir: '0001-b' }])
+    expect((await get()).body.blockedReason).toBe('an earlier feature has the same number')
+  })
+
+  it('does not name a duplicate number when git could not be read', async () => {
+    quiet()
+    data.status = 'blocked'
+    h.fail = new Error('down')
+    h.db.spec.findMany.mockResolvedValue([{ featureDir: '0001-b' }])
+    expect((await get()).body.blockedReason).toBeNull()
   })
 })

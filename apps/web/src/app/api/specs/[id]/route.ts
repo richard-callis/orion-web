@@ -28,7 +28,7 @@ const GIT_DEADLINE_MS = 15_000
 const select = {
   id: true, ref: true, title: true, repo: true, status: true, source: true, featureDir: true, docsBranch: true, docsPrUrl: true, createdAt: true,
   stages: { select: { stage: true, state: true, gateState: true, prUrl: true, usage: true, approvedAt: true, approvedShas: true, approvedByUserId: true, uiApprovedByUserId: true, pendingAction: true } },
-  slices: { select: { key: true, title: true, state: true, gateState: true, dependsOn: true, prUrl: true, usage: true } },
+  slices: { select: { key: true, title: true, state: true, gateState: true, dependsOn: true, prUrl: true, usage: true, dispatcherRef: true } },
 } as const
 const find = (id: string) => prisma.spec.findUnique({ where: { id }, select })
 type Row = NonNullable<Awaited<ReturnType<typeof find>>>
@@ -44,19 +44,20 @@ async function blockedReason({ id, repo, featureDir, createdAt, stages, slices }
   if (slice) return `step ${slice.key} is blocked` + (ENDED.includes(slice.gateState ?? '') ? `: its request ended without a result (${slice.gateState})` : '')
   const stuck = stages.find(s => ['requested', 'running'].includes(s.state) && ENDED.includes(s.gateState ?? '') && s.pendingAction === 'none')
   if (stuck) return `the ${WORDS[stuck.stage]} request ended without a result (${stuck.gateState})`
-  if (git && !git.files) return 'its files are no longer in the project'
+  if (!git) return null
+  if (!git.files) return 'its files are no longer in the project'
   const number = numberOf(featureDir)
   if (number === undefined) return null
   const earlier = await prisma.spec.findMany({ where: { repo, id: { not: id }, createdAt: { lt: createdAt } }, select: { featureDir: true } })
   for (const { featureDir: other } of earlier) {
-    // spec-sync counts only directories still on main; without git that cannot be told.
-    if (other && numberOf(other) === number && (!git || await git.mainHas(other).catch(() => true))) return 'an earlier feature has the same number'
+    // spec-sync counts only directories still on main.
+    if (other && numberOf(other) === number && await git.mainHas(other).catch(() => false)) return 'an earlier feature has the same number'
   }
   return null
 }
 
 /** The current docs stage's text and shas, and spec.md's open questions, read as the approve route reads them. */
-async function documents({ repo, docsBranch, featureDir, stages }: Row, asked: string | undefined) {
+async function documents({ repo, docsBranch, featureDir, stages, slices }: Row, asked: string | undefined) {
   // Nothing has been written yet: not a failure.
   if (!featureDir) return { documents: null, documentsError: null }
   try {
@@ -69,7 +70,8 @@ async function documents({ repo, docsBranch, featureDir, stages }: Row, asked: s
     }) ?? 'tasks'
     const shas = boundShas(files, featureDir, stage)
     const own = stages.find(s => s.stage === stage)
-    const changed = own?.state === 'approved' && isStale(own.approvedShas, shas)
+    // Once a slice was sent its ticks change tasks.md, as spec-sync has it; an edit to the other files still needs approval.
+    const changed = own?.state === 'approved' && isStale(own.approvedShas, shas) && !(stage === 'tasks' && slices.some(s => s.dispatcherRef))
     const main = `specs/${featureDir}/${stage}.md`
     // The stage's own file first, so it is the last to be cut.
     const paths = [main, ...Object.keys(shas).filter(path => path !== main)]
