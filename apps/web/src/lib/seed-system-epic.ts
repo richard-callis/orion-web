@@ -45,7 +45,7 @@ const SYSTEM_FEATURES: SystemFeatureDef[] = [
     title:       'Operations',
     description: 'Day-to-day operational activity. Alpha and Veritas post cycle summaries here.',
     settingKey:  'system.room.operations',
-    agents:      ['Alpha', 'Veritas'],
+    agents:      ['Alpha', 'Veritas', 'Mentor'],
   },
   {
     title:       'Maintenance',
