@@ -5,12 +5,12 @@
 import { planStage, type PlanFacts } from './planner'
 import type { StageName } from './status'
 
-export type WaitingForOwner = { kind: 'answer_questions' | 'approve' | 'blocked' | 'merge'; stage?: StageName } | null
+export type WaitingForOwner = { kind: 'answer_questions' | 'approve' | 'blocked' | 'merge'; stage?: StageName; url?: string } | null
 
 export interface WaitingFacts {
   status: string
   source: string
-  stages: readonly { stage: string; state: string; gateState: string | null; approvedByUserId: string | null; uiApprovedByUserId: string | null }[]
+  stages: readonly { stage: string; state: string; gateState: string | null; approvedByUserId: string | null; uiApprovedByUserId: string | null; prUrl: string | null }[]
   slices: readonly { state: string; gateState: string | null; prUrl: string | null }[]
   docsPrUrl: string | null
   /** parseClarifications of spec.md; null = not known (no row stores it). */
@@ -22,7 +22,8 @@ const NOTHING: readonly string[] = ['done', 'paused', 'superseded', 'abandoned']
 
 export function waitingForOwner({ status, source, stages, slices, docsPrUrl, clarifications }: WaitingFacts): WaitingForOwner {
   if (NOTHING.includes(status)) return null
-  if (status === 'blocked' || slices.some(s => s.state === 'blocked')) return { kind: 'blocked' }
+  const blocked = slices.find(s => s.state === 'blocked')
+  if (status === 'blocked' || blocked) return { kind: 'blocked', ...(blocked?.prUrl && { url: blocked.prUrl }) }
   const find = (name: StageName) => stages.find(s => s.stage === name)
   const isIn = (name: StageName, states: string[]) => states.includes(find(name)?.state ?? '')
   if (clarifications?.ok && clarifications.markers.length && isIn('spec', ['ready', 'stale', 'approved'])) return { kind: 'answer_questions', stage: 'spec' }
@@ -42,12 +43,17 @@ export function waitingForOwner({ status, source, stages, slices, docsPrUrl, cla
   }
   // Up to the first open stage: an earlier one that was skipped may need a person before it.
   for (const stage of STAGES.slice(0, open + 1)) {
-    if (planStage(stage, facts).action === 'needs_approval') return { kind: 'approve', stage }
+    if (planStage(stage, facts).action !== 'needs_approval') continue
+    // Stale: its files changed, or changes were requested to an earlier stage. The rows do not say which, so no link: the stored pull request may show the old text.
+    const own = find(stage)
+    const url = own?.state === 'stale' ? null : own?.prUrl ?? docsPrUrl
+    return { kind: 'approve', stage, ...(url && { url }) }
   }
 
   // A slice PR that passed the gate, or (approved tasks, still "planned") a docs PR that passed it or has no gate state stored.
   // owner_merges is not stored, so a PR the dispatcher will merge itself also shows as merge until it is merged.
-  const passed = slices.some(s => s.state === 'in_review' && s.gateState === 'approved' && s.prUrl)
+  const passed = slices.find(s => s.state === 'in_review' && s.gateState === 'approved' && s.prUrl)
   const docs = status === 'planned' && find('tasks')?.state === 'approved' && (find('tasks')?.gateState ?? 'approved') === 'approved' && docsPrUrl
-  return passed || docs ? { kind: 'merge' } : null
+  const url = passed?.prUrl || docs
+  return url ? { kind: 'merge', url } : null
 }

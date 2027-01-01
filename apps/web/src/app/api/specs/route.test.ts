@@ -46,9 +46,9 @@ describe('GET /api/specs', () => {
     expect((await get()).body).toEqual({ total: 1, specs: [{
       id: 'a', ref: 'sk-a', title: 'Title a', repo: 'example/app', status: 'in progress',
       stages: { spec: 'approved', plan: 'ready', tasks: null },
-      slices: { merged: 1, total: 2 }, spendUsd: 3.75,
+      runningStage: null, slices: { merged: 1, running: 0, total: 2 }, spendUsd: 3.75,
       prLinks: [{ from: 'docs', url: pr(1) }, { from: 'spec', url: pr(2) }, { from: 'S2', url: pr(3) }, { from: 'S10', url: pr(4) }],
-      waitingForOwner: { kind: 'approve', stage: 'plan' },
+      waitingForOwner: { kind: 'approve', stage: 'plan', url: pr(1) },
     }] })
   })
 
@@ -58,18 +58,18 @@ describe('GET /api/specs', () => {
       slices: [slice('S1', { state: 'in_review', gateState: 'approved', prUrl: pr(2) })],
     })]
     const [found] = (await get()).body.specs
-    expect(found.waitingForOwner).toEqual({ kind: 'merge' })
+    expect(found.waitingForOwner).toEqual({ kind: 'merge', url: pr(2) })
     expect(found.prLinks).toContainEqual({ from: 'tasks', url: pr(1) })
   })
 
   it('takes the docs PR link from the tasks stage when the spec has none', async () => {
     h.rows = [spec('a', { status: 'planned', stages: [stage('spec'), stage('plan'), stage('tasks', { prUrl: pr(1) })] })]
-    expect((await get()).body.specs[0].waitingForOwner).toEqual({ kind: 'merge' })
+    expect((await get()).body.specs[0].waitingForOwner).toEqual({ kind: 'merge', url: pr(1) })
   })
 
   it('takes the docs PR link from the spec row', async () => {
     h.rows = [spec('a', { status: 'planned', docsPrUrl: pr(1), stages: [stage('spec'), stage('plan'), stage('tasks')] })]
-    expect((await get()).body.specs[0].waitingForOwner).toEqual({ kind: 'merge' })
+    expect((await get()).body.specs[0].waitingForOwner).toEqual({ kind: 'merge', url: pr(1) })
   })
 
   it('lists a PR that several stages share once', async () => {
@@ -78,15 +78,52 @@ describe('GET /api/specs', () => {
     expect((await get()).body.specs[0].prLinks).toEqual([{ from: 'docs', url: pr(1) }])
   })
 
+  it('links the approval to a PR the docs stages share when the spec row has none', async () => {
+    const shared = { prUrl: pr(1) }
+    h.rows = [spec('a', { status: 'clarified', stages: [stage('spec', shared), stage('plan', { ...shared, state: 'ready' }), stage('tasks', shared)] })]
+    const [found] = (await get()).body.specs
+    expect(found.prLinks).toEqual([{ from: 'spec', url: pr(1) }])
+    expect(found.waitingForOwner).toEqual({ kind: 'approve', stage: 'plan', url: pr(1) })
+  })
+
+  it.each([[null, true], ['running', true], ['stuck', false], ['paused', false], ['reviewing', false]])(
+    'counts a running stage or slice with gate state %s as running: %s', async (gateState, runs) => {
+      const row = { state: 'running', gateState }
+      h.rows = [spec('a', { status: 'in progress', stages: [stage('plan', row)], slices: [slice('S1', row)] })]
+      const [found] = (await get()).body.specs
+      expect([found.runningStage, found.slices.running]).toEqual(runs ? ['plan', 1] : [null, 0])
+    })
+
+  it('names the first stage that is running, and counts only running slices', async () => {
+    h.rows = [spec('a', {
+      status: 'in progress', stages: [stage('tasks', { state: 'running' }), stage('plan', { state: 'running' }), stage('spec', { state: 'running', gateState: 'stuck' })],
+      slices: [slice('S1', { state: 'merged' }), slice('S2', { state: 'running', gateState: 'running' }), slice('S3')],
+    })]
+    expect((await get()).body.specs[0]).toMatchObject({ runningStage: 'plan', slices: { merged: 1, running: 1, total: 3 } })
+  })
+
+  it('leaves skipped slices out of the total', async () => {
+    h.rows = [spec('a', { slices: [slice('S1', { state: 'merged' }), slice('S2', { state: 'skipped' }), slice('S3', { state: 'running' })] })]
+    expect((await get()).body.specs[0].slices).toEqual({ merged: 1, running: 1, total: 2 })
+  })
+
   it('handles a spec without stages or slices', async () => {
     h.rows = [spec('a', { status: 'requested' })]
-    expect((await get()).body.specs[0]).toMatchObject({ stages: { spec: null, plan: null, tasks: null }, slices: { merged: 0, total: 0 }, spendUsd: 0, prLinks: [], waitingForOwner: null })
+    expect((await get()).body.specs[0]).toMatchObject({ stages: { spec: null, plan: null, tasks: null }, slices: { merged: 0, running: 0, total: 0 }, spendUsd: null, prLinks: [], waitingForOwner: null })
   })
 
   it('counts missing or malformed usage as nothing', async () => {
     const bad = [null, undefined, 'x', 7, [{ cost_usd: 9 }], { t: null }, { t: 'x' }, { t: {} }, { t: { cost_usd: '9' } }, { t: { cost_usd: -9 } }, { t: { cost_usd: NaN } }, { t: { cost_usd: Infinity } }]
     h.rows = [spec('a', { slices: [...bad.map((usage, i) => slice(`S${i}`, { usage })), slice('S99', { usage: { t: { cost_usd: 2 }, u: null } })] })]
     expect((await get()).body.specs[0].spendUsd).toBe(2)
+  })
+
+  it('tells no recorded cost (null) from a recorded zero', async () => {
+    h.rows = [
+      spec('a', { updatedAt: at(2), slices: [slice('S1', { usage: { t: { cost_usd: '9' }, u: {} } })] }),
+      spec('b', { stages: [stage('spec', { usage: { t: { cost_usd: 0 } } })] }),
+    ]
+    expect((await get()).body.specs.map((s: any) => s.spendUsd)).toEqual([null, 0])
   })
 
   it('orders by the newest change to the spec, a stage or a slice', async () => {
@@ -101,5 +138,11 @@ describe('GET /api/specs', () => {
     h.rows = Array.from({ length: 101 }, (_, i) => spec(`s${i}`, { updatedAt: at(i) }))
     const { body } = await get()
     expect([body.specs.length, body.total, body.specs[0].id, body.specs[99].id]).toEqual([100, 101, 's100', 's1'])
+  })
+
+  it('keeps a feature that waits for the owner, however idle, ahead of the limit', async () => {
+    h.rows = Array.from({ length: 101 }, (_, i) => spec(`s${i}`, { updatedAt: at(i), ...(i === 0 && { status: 'blocked' }) }))
+    const { body } = await get()
+    expect([body.specs.length, body.specs[0].id, body.specs[1].id, body.specs[99].id]).toEqual([100, 's0', 's100', 's2'])
   })
 })

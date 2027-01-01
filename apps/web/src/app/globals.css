@@ -22,6 +22,17 @@
   --color-status-info: #0474ba;
 
   --color-accent: #00a7e1;
+  --color-on-accent: #06222c;
+
+  /* Factory pages: amber (status-warning) needs the owner, accent is primary and running, green is done. */
+  --color-done: #4ade80;
+  --color-needs-bg: #2a1f0e;
+  --color-needs-chip: #3a2810;
+  --color-needs-border: #5a4220;
+  --color-needs-text: #ffbf66;
+  --color-on-needs: #1a1204;
+  --color-run-bg: #0d2a35;
+  --color-run-text: #5fd0f5;
 
   --font-sans: var(--font-inter), system-ui, sans-serif;
   --font-mono: var(--font-jetbrains), ui-monospace, monospace;
