@@ -68,6 +68,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   if (validatedData.name        !== undefined) data.name        = validatedData.name
   if (validatedData.type        !== undefined) data.type        = validatedData.type
   if (validatedData.role        !== undefined) data.role        = validatedData.role
+  if (validatedData.description !== undefined) data.description = validatedData.description
   // SOC2: Only admins may change token budgets — a non-admin creator must not be able
   // to self-escalate past admin-set cost controls on an agent they created. Silently
   // strip these fields for non-admin callers rather than erroring, consistent with how
@@ -82,10 +83,12 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     // Deep merge metadata so callers can update contextConfig without wiping systemPrompt
     const existingMeta = (existing?.metadata ?? {}) as Record<string, unknown>
     const metadata: Record<string, unknown> = { ...existingMeta, ...validatedData.metadata }
+    // null is the form's "human" agent: drop the model settings, keep everything else.
+    if (validatedData.metadata === null) delete metadata.contextConfig
     // contextConfig merges key by key: a caller that sends some settings must not drop
     // the others (allowedTools, planBeforeExecute, …). Only an explicit null removes one;
     // contextConfig: null itself clears them all.
-    const sent = validatedData.metadata.contextConfig
+    const sent = validatedData.metadata?.contextConfig
     if (sent !== undefined && sent !== null) {
       if (typeof sent !== 'object' || Array.isArray(sent)) {
         return NextResponse.json({ error: 'metadata.contextConfig must be an object or null' }, { status: 400 })
