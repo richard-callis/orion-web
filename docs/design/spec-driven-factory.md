@@ -492,7 +492,7 @@ See §10. Each slice in §10 is under ~300 added lines including tests, and is s
 
 ### 9.3 Order
 
-SK-W1 → SK-W2 → SK-W3; SK-W4 and SK-W5 at any time; SK-W6a → SK-W6b → SK-W6 → SK-W7 → SK-W8 (needs SK-T2) → SK-W15 (needs SK-T7) → SK-W9 → SK-W10 → SK-W11 → SK-W12a → SK-W12b → SK-W13; SK-T1 to SK-T6 in dispatcher order (§10) alongside SK-W6 to SK-W8. Switch on (§6.3 step 4) after SK-W11, SK-W12a, SK-W12b and SK-T5.
+SK-W1 → SK-W2 → SK-W3; SK-W4 and SK-W5 at any time; SK-W6a → SK-W6b → SK-W6 → SK-W7 → SK-W8 (needs SK-T2) → SK-W15 (needs SK-T7) → SK-W9 → SK-W10 → SK-W11 → SK-W12a → SK-W12b → SK-W13; SK-T1 to SK-T7 in dispatcher order (§10) alongside SK-W6 to SK-W8. Switch on (§6.3 step 4) after SK-W11, SK-W12a, SK-W12b and SK-T5.
 
 ## 10. Dispatcher changes: a section for `talos-cluster` (`images/agent-dispatcher`)
 
