@@ -1,6 +1,6 @@
 'use client'
 import Link from 'next/link'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ChevronRight, Menu } from 'lucide-react'
 import { cn } from '@/components/ui/cn'
 import { Dialog } from '@/components/ui/Dialog'
@@ -10,24 +10,31 @@ import { CountBadge, useMenu } from './menu-state'
 const TAB = 'flex min-h-14 flex-1 flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors'
 
 export function BottomNav() {
-  const { pathname, isAdmin, counts } = useMenu()
-  // Open only on the page it was opened on, so any navigation (also Back) closes it.
-  const [openOn, setOpenOn] = useState<string | null>(null)
-  const open = openOn === pathname
+  const { pathname, isAdmin, loading, counts } = useMenu()
+  const [open, setOpen] = useState(false)
+  // Any navigation, also Back, closes the sheet.
+  useEffect(() => setOpen(false), [pathname])
+  // So does the desktop width: hidden there, the dialog would still swallow Tab.
+  useEffect(() => {
+    const mq = matchMedia('(min-width: 48rem)')
+    const close = () => { if (mq.matches) setOpen(false) }
+    mq.addEventListener('change', close)
+    return () => mq.removeEventListener('change', close)
+  }, [])
   const tabs = phoneTabs(isAdmin)
-  const inMore = !tabs.some(t => isActive(pathname, t.href))
+  const inMore = !loading && !tabs.some(t => isActive(pathname, t.href))
 
   return (
     <nav aria-label="Main menu" className="flex md:hidden shrink-0 border-t border-border-subtle bg-bg-sidebar pb-safe-bottom">
-      {tabs.map(({ href, icon: Icon, label }) => {
+      {tabs.map(({ href, icon: Icon, label }, i) => {
+        // The third tab depends on the role: hold its place until the session is known.
+        if (loading && i === 2) return <span key="loading" aria-hidden="true" className={TAB} />
         const active = isActive(pathname, href)
         return (
-          <Link key={href} href={href} aria-current={active ? 'page' : undefined} className={cn(TAB, active ? 'text-run-text' : 'text-text-secondary')}>
-            <span className="relative inline-flex">
-              <Icon size={22} strokeWidth={active ? 2 : 1.5} />
-              <CountBadge href={href} count={counts[href]} small className="absolute -top-1 left-[calc(50%+6px)]" />
-            </span>
+          <Link key={href} href={href} aria-current={active ? 'page' : undefined} className={cn(TAB, 'relative', active ? 'text-run-text' : 'text-text-secondary')}>
+            <Icon size={22} strokeWidth={active ? 2 : 1.5} />
             <span>{label}</span>
+            <CountBadge href={href} count={counts[href]} small className="absolute top-1.5 left-[calc(50%+6px)]" />
           </Link>
         )
       })}
@@ -37,19 +44,19 @@ export function BottomNav() {
         aria-expanded={open}
         aria-current={inMore ? 'true' : undefined}
         // Safari doesn't focus a tapped button; the dialog returns focus to whatever had it.
-        onClick={e => { e.currentTarget.focus(); setOpenOn(pathname) }}
+        onClick={e => { e.currentTarget.focus(); setOpen(true) }}
         className={cn(TAB, inMore || open ? 'text-run-text' : 'text-text-secondary')}
       >
         <Menu size={22} strokeWidth={inMore || open ? 2 : 1.5} />
         <span>More</span>
       </button>
-      {open && <MenuSheet pathname={pathname} isAdmin={isAdmin} counts={counts} onClose={() => setOpenOn(null)} />}
+      {open && <MenuSheet pathname={pathname} isAdmin={isAdmin} counts={counts} onClose={() => setOpen(false)} />}
     </nav>
   )
 }
 
 /** The whole menu as a bottom sheet, grouped as on desktop. Dialog traps and returns focus and handles Escape and outside taps. */
-export function MenuSheet({ pathname, isAdmin, counts, onClose }: ReturnType<typeof useMenu> & { onClose: () => void }) {
+export function MenuSheet({ pathname, isAdmin, counts, onClose }: Omit<ReturnType<typeof useMenu>, 'loading'> & { onClose: () => void }) {
   const row = ({ href, icon: Icon, label }: MenuEntry) => {
     const active = isActive(pathname, href)
     return (
@@ -83,6 +90,8 @@ export function MenuSheet({ pathname, isAdmin, counts, onClose }: ReturnType<typ
         </div>
       ))}
       {row(SETTINGS)}
+      {/* For touch screen readers, which can reach neither the backdrop nor Escape. */}
+      <button type="button" onClick={onClose} className="sr-only focus:not-sr-only focus:block focus:w-full focus:px-4 focus:py-3 focus:text-sm focus:text-text-secondary">Close menu</button>
     </Dialog>
   )
 }

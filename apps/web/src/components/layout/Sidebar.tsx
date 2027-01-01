@@ -6,8 +6,8 @@ import { cn } from '@/components/ui/cn'
 import { isActive, menuGroups, SETTINGS, type MenuEntry } from './menu'
 import { CountBadge, useMenu } from './menu-state'
 
-export function Sidebar() {
-  const [collapsed, setCollapsed] = useState(false)
+export function Sidebar({ defaultCollapsed = false }: { defaultCollapsed?: boolean }) {
+  const [collapsed, setCollapsed] = useState(defaultCollapsed)
   const { pathname, isAdmin, counts } = useMenu()
 
   const link = ({ href, icon: Icon, label }: MenuEntry) => {

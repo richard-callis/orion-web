@@ -37,7 +37,7 @@ export function CapacityBar({ total, used, free }: { total: number; used: number
         <div className={`h-full rounded-full transition-all ${color}`} style={{ width: `${usedPct.toFixed(1)}%` }} />
       </div>
       <div className="flex justify-between text-[10px] font-mono text-text-muted">
-        <span className="text-status-error">{formatStorageBytes(used)} used</span>
+        <span className="text-text-secondary">{formatStorageBytes(used)} used</span>
         <span>{usedPct.toFixed(1)}%</span>
         <span className="text-status-healthy">{formatStorageBytes(free)} free</span>
       </div>

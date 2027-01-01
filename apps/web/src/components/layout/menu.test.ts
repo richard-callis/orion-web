@@ -3,9 +3,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-const h = vi.hoisted(() => ({ path: '/tasks', role: 'admin', waiting: 2, tools: 4, alerts: 3 }))
+const h = vi.hoisted(() => ({ path: '/tasks', role: 'admin', status: 'authenticated', waiting: 2, tools: 4, alerts: 3 }))
 vi.mock('next/navigation', () => ({ usePathname: () => h.path }))
-vi.mock('next-auth/react', () => ({ useSession: () => ({ data: { user: { role: h.role } } }) }))
+vi.mock('next-auth/react', () => ({ useSession: () => ({ status: h.status, data: h.status === 'loading' ? null : { user: { role: h.role } } }) }))
 vi.mock('swr', () => ({ default: () => ({ data: { specs: Array(h.waiting).fill({ waitingForOwner: { kind: 'blocked' } }) } }) }))
 vi.mock('@/hooks/usePendingTools', () => ({ usePendingTools: () => ({ count: h.tools, pendingToolCount: 0, pendingApprovalCount: 0 }) }))
 vi.mock('@/hooks/useSecurityAlerts', () => ({ useUnackAlertCount: () => h.alerts }))
@@ -25,7 +25,7 @@ const sheet = () => renderToStaticMarkup(createElement(MenuSheet, {
 }))
 const ADMIN = ['/messages', '/tasks', '/factory', '/agents', '/cost', '/infrastructure', '/security', '/notes', '/admin']
 
-beforeEach(() => { Object.assign(h, { path: '/tasks', role: 'admin', waiting: 2, tools: 4, alerts: 3 }) })
+beforeEach(() => { Object.assign(h, { path: '/tasks', role: 'admin', status: 'authenticated', waiting: 2, tools: 4, alerts: 3 }) })
 
 describe('menu list', () => {
   it('groups the entries, with Factory for admins only and no Home yet', () => {
@@ -44,6 +44,22 @@ describe('menu list', () => {
     expect(phoneTabs(false).map(e => e.label)).toEqual(['Chat', 'Tasks', 'Infrastructure'])
     expect(phone()).toContain('>More</span>')
     expect(phone()).not.toContain('role="dialog"')
+    h.role = 'user'
+    expect(hrefs(phone())).toEqual(['/messages', '/tasks', '/infrastructure'])
+  })
+
+  it('guesses neither the third tab nor More while the session loads', () => {
+    Object.assign(h, { status: 'loading', path: '/factory' })
+    expect(hrefs(phone())).toEqual(['/messages', '/tasks'])
+    expect(phone()).toMatch(/<span aria-hidden="true" class="[^"]*flex-1[^"]*"><\/span><button/)
+    expect(phone()).not.toContain('aria-current')
+  })
+
+  it('keeps labels and counts in the collapsed sidebar', () => {
+    const html = renderToStaticMarkup(createElement(Sidebar, { defaultCollapsed: true }))
+    expect(hrefs(html)).toEqual(ADMIN)
+    expect(link(html, '/factory')).toMatch(/<span class="sr-only">Factory<\/span>.*>2<span class="sr-only"> waiting for you</)
+    expect(link(html, '/security')).toMatch(/<span class="sr-only">Security<\/span>.*>3<span class="sr-only"> alerts not looked at</)
   })
 
   it('keeps every entry that left the menu linked from Settings', () => {
@@ -59,6 +75,13 @@ describe('active entry', () => {
     expect(current(desktop())).toEqual(['/infrastructure'])
     h.path = '/admin/users'
     expect(current(desktop())).toEqual([SETTINGS.href])
+  })
+
+  it('gives Settings the pages that moved under it', () => {
+    for (const { href } of MOVED_TO_SETTINGS) {
+      h.path = href
+      expect(current(desktop())).toEqual([SETTINGS.href])
+    }
   })
 
   it('lights the tab, or More when the page is not a tab', () => {
@@ -77,6 +100,7 @@ describe('More sheet', () => {
     expect(hrefs(html)).toEqual(ADMIN)
     expect(html).toMatch(/aria-label="Work".*href="\/tasks".*aria-label="Homelab".*href="\/infrastructure"/)
     expect(current(html)).toEqual(['/tasks'])
+    expect(html).toMatch(/<button type="button" class="sr-only focus:not-sr-only[^"]*">Close menu<\/button>/)
     h.role = 'user'
     expect(hrefs(sheet())).not.toContain('/factory')
   })
@@ -92,6 +116,13 @@ describe('counts', () => {
     expect(link(html, '/security')).not.toContain('bg-status')
     expect(link(phone(), '/factory')).toContain('waiting for you')
     expect(link(sheet(), '/security')).toContain('alerts not looked at')
+  })
+
+  it('caps what is shown at 99+, and still reads out the number', () => {
+    h.alerts = 1234
+    expect(link(desktop(), '/security')).toContain('<span aria-hidden="true">99+</span><span class="sr-only">1234</span>')
+    h.alerts = 99
+    expect(link(desktop(), '/security')).not.toContain('99+')
   })
 
   it('shows nothing for zero, and says "alert" for one', () => {

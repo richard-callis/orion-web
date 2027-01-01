@@ -40,7 +40,7 @@ export default async function AdminOverviewPage() {
         <StatCard
           label="SSO Status"
           value={ssoActive ? 'Active' : 'Inactive'}
-          valueClass={ssoActive ? 'text-status-healthy' : 'text-status-error'}
+          valueClass={ssoActive ? 'text-status-healthy' : 'text-text-muted'}
         />
         <StatCard
           label="Auth Mode"

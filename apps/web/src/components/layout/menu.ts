@@ -32,4 +32,8 @@ export const menuGroups = (isAdmin: boolean) =>
 
 export const phoneTabs = (isAdmin: boolean) => [CHAT, TASKS, isAdmin ? FACTORY : INFRASTRUCTURE]
 
-export const isActive = (pathname: string, href: string) => pathname === href || pathname.startsWith(`${href}/`)
+const under = (pathname: string, href: string) => pathname === href || pathname.startsWith(`${href}/`)
+
+/** Settings also owns the pages that moved under it. */
+export const isActive = (pathname: string, href: string) =>
+  under(pathname, href) || (href === SETTINGS.href && MOVED_TO_SETTINGS.some(e => under(pathname, e.href)))
