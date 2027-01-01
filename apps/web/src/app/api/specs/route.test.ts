@@ -10,7 +10,7 @@ const at = (n: number) => new Date(n * 1000)
 const spec = (id: string, over: Record<string, unknown> = {}) =>
   ({ id, ref: `sk-${id}`, title: `Title ${id}`, repo: 'example/app', status: 'draft', source: 'unknown', docsPrUrl: null, updatedAt: at(1), stages: [], slices: [], ...over })
 const stage = (name: string, over: Record<string, unknown> = {}) =>
-  ({ stage: name, state: 'approved', prUrl: null, usage: null, approvedByUserId: 'admin-1', uiApprovedByUserId: null, updatedAt: at(1), ...over })
+  ({ stage: name, state: 'approved', gateState: null, prUrl: null, usage: null, approvedByUserId: 'admin-1', uiApprovedByUserId: null, updatedAt: at(1), ...over })
 const slice = (key: string, over: Record<string, unknown> = {}) =>
   ({ key, state: 'waiting', gateState: null, prUrl: null, usage: null, updatedAt: at(1), ...over })
 const pr = (n: number) => `https://git.example.com/pr/${n}`
@@ -50,6 +50,27 @@ describe('GET /api/specs', () => {
       prLinks: [{ from: 'docs', url: pr(1) }, { from: 'spec', url: pr(2) }, { from: 'S2', url: pr(3) }, { from: 'S10', url: pr(4) }],
       waitingForOwner: { kind: 'approve', stage: 'plan' },
     }] })
+  })
+
+  it('passes slices to the decision and returns the tasks PR link', async () => {
+    h.rows = [spec('a', {
+      status: 'in progress', stages: [stage('spec'), stage('plan'), stage('tasks', { prUrl: pr(1) })],
+      slices: [slice('S1', { state: 'in_review', gateState: 'approved', prUrl: pr(2) })],
+    })]
+    const [found] = (await get()).body.specs
+    expect(found.waitingForOwner).toEqual({ kind: 'merge' })
+    expect(found.prLinks).toContainEqual({ from: 'tasks', url: pr(1) })
+  })
+
+  it('takes the docs PR link from the tasks stage when the spec has none', async () => {
+    h.rows = [spec('a', { status: 'planned', stages: [stage('spec'), stage('plan'), stage('tasks', { prUrl: pr(1) })] })]
+    expect((await get()).body.specs[0].waitingForOwner).toEqual({ kind: 'merge' })
+  })
+
+  it('lists a PR that several stages share once', async () => {
+    const shared = { prUrl: pr(1) }
+    h.rows = [spec('a', { docsPrUrl: pr(1), stages: [stage('spec', shared), stage('plan', shared), stage('tasks', shared)] })]
+    expect((await get()).body.specs[0].prLinks).toEqual([{ from: 'docs', url: pr(1) }])
   })
 
   it('handles a spec without stages or slices', async () => {

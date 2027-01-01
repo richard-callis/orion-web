@@ -10,8 +10,9 @@ export type WaitingForOwner = { kind: 'answer_questions' | 'approve' | 'blocked'
 export interface WaitingFacts {
   status: string
   source: string
-  stages: readonly { stage: string; state: string; approvedByUserId: string | null; uiApprovedByUserId: string | null }[]
+  stages: readonly { stage: string; state: string; gateState: string | null; approvedByUserId: string | null; uiApprovedByUserId: string | null }[]
   slices: readonly { state: string; gateState: string | null; prUrl: string | null }[]
+  docsPrUrl: string | null
   /** parseClarifications of spec.md; null = not known (no row stores it). */
   clarifications: PlanFacts['clarifications'] | null
 }
@@ -19,9 +20,9 @@ export interface WaitingFacts {
 const STAGES: readonly StageName[] = ['spec', 'plan', 'tasks']
 const NOTHING: readonly string[] = ['done', 'paused', 'superseded', 'abandoned']
 
-export function waitingForOwner({ status, source, stages, slices, clarifications }: WaitingFacts): WaitingForOwner {
+export function waitingForOwner({ status, source, stages, slices, docsPrUrl, clarifications }: WaitingFacts): WaitingForOwner {
   if (NOTHING.includes(status)) return null
-  if (status === 'blocked') return { kind: 'blocked' }
+  if (status === 'blocked' || slices.some(s => s.state === 'blocked')) return { kind: 'blocked' }
   const find = (name: StageName) => stages.find(s => s.stage === name)
   const isIn = (name: StageName, states: string[]) => states.includes(find(name)?.state ?? '')
   if (clarifications?.ok && clarifications.markers.length && isIn('spec', ['ready', 'stale', 'approved'])) return { kind: 'answer_questions', stage: 'spec' }
@@ -33,7 +34,8 @@ export function waitingForOwner({ status, source, stages, slices, clarifications
     // Neither changes the answer here: with paths unknown, planStage never skips.
     approvalOn: true, addsResource: null, paths: null,
     clarifications: clarifications ?? { ok: true, markers: [] },
-    // A ready or stale row's file has been read by sync; the approval reads git again.
+    // `ready` means sync parsed the file. A stale row's file may be invalid or gone, which no row records;
+    // the approval reads git again and then refuses.
     filesOk: { spec: true, plan: true, tasks: true },
     // The answer given at the spec approval, as ./approvals.ts reads it.
     uiChange: first?.uiApprovedByUserId ? true : first?.approvedByUserId ? false : null,
@@ -43,7 +45,9 @@ export function waitingForOwner({ status, source, stages, slices, clarifications
     if (planStage(stage, facts).action === 'needs_approval') return { kind: 'approve', stage }
   }
 
-  // A slice PR that passed the gate, or (approved tasks, still "planned") the docs PR.
+  // A slice PR that passed the gate, or (approved tasks, still "planned") an unmerged docs PR.
+  // owner_merges is not stored, so a PR the dispatcher will merge itself also shows as merge until it is merged.
   const passed = slices.some(s => s.state === 'in_review' && s.gateState === 'approved' && s.prUrl)
-  return passed || (status === 'planned' && find('tasks')?.state === 'approved') ? { kind: 'merge' } : null
+  const docs = status === 'planned' && find('tasks')?.state === 'approved' && find('tasks')?.gateState !== 'merged' && docsPrUrl
+  return passed || docs ? { kind: 'merge' } : null
 }

@@ -30,7 +30,7 @@ export async function GET() {
     where: { status: { notIn: CLOSED } },
     select: {
       id: true, ref: true, title: true, repo: true, status: true, source: true, docsPrUrl: true, updatedAt: true,
-      stages: { select: { stage: true, state: true, prUrl: true, usage: true, approvedByUserId: true, uiApprovedByUserId: true, updatedAt: true } },
+      stages: { select: { stage: true, state: true, gateState: true, prUrl: true, usage: true, approvedByUserId: true, uiApprovedByUserId: true, updatedAt: true } },
       slices: { select: { key: true, state: true, gateState: true, prUrl: true, usage: true, updatedAt: true } },
     },
   })
@@ -49,9 +49,10 @@ export async function GET() {
       stages: { spec: stageOf('spec')?.state ?? null, plan: stageOf('plan')?.state ?? null, tasks: stageOf('tasks')?.state ?? null },
       slices: { merged: slices.filter(s => s.state === 'merged').length, total: slices.length },
       spendUsd: [...stages, ...slices].reduce((sum, r) => sum + cost(r.usage), 0),
-      prLinks: links.filter(l => l.url),
+      // The docs stages share one PR: each URL is listed once, under its first name.
+      prLinks: links.filter((l, i) => l.url && links.findIndex(x => x.url === l.url) === i),
       // Whether spec.md has open questions is only in git, so it is passed as not known.
-      waitingForOwner: waitingForOwner({ status, source, stages, slices, clarifications: null }),
+      waitingForOwner: waitingForOwner({ status, source, stages, slices, docsPrUrl: row.docsPrUrl ?? stageOf('tasks')?.prUrl ?? null, clarifications: null }),
     }
   })
   return NextResponse.json({ specs, total: rows.length })
