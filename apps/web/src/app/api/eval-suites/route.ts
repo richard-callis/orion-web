@@ -22,7 +22,8 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  await requireServiceAuth(req)
+  const caller = await requireServiceAuth(req)
+  if (caller?.role === 'readonly') return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   let body: { name: string; description?: string; agentId?: string }
   try {
