@@ -11,7 +11,7 @@ import { useFeatures, type Feature } from '@/hooks/useFeatures'
 import { safeLink } from './SafeMarkdown'
 
 const DOCS = { spec: 'description', plan: 'plan', tasks: 'task list' } as const
-const STATUS: Record<string, string> = { requested: 'Requested', draft: 'Being planned', clarified: 'Being planned', planned: 'Being planned', tasked: 'Ready to build', 'in progress': 'In progress' }
+export const STATUS: Record<string, string> = { requested: 'Requested', draft: 'Being planned', clarified: 'Being planned', planned: 'Being planned', tasked: 'Ready to build', 'in progress': 'In progress' }
 const CARD = 'rounded-lg border border-border-subtle bg-bg-card overflow-hidden'
 const H2 = 'text-[15px] font-semibold text-text-primary'
 const ROW = 'grid grid-cols-[minmax(0,1fr)_auto] @2xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1.1fr)_120px_104px] items-center gap-x-5 gap-y-2.5 px-4 md:px-5 py-3.5 border-t first:border-t-0 border-border-subtle'

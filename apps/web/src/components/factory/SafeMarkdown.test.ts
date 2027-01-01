@@ -12,6 +12,7 @@ describe('SafeMarkdown', () => {
     expect(html).not.toMatch(/<(script|img|b)\b/)
     expect(html).toContain('&lt;script&gt;alert(1)')
     expect(html).toContain('![pic](https://git.example.com/p.png)')
+    expect(render('![a][r]\n\n[r]: https://git.example.com/p.png')).not.toContain('<img')
   })
 
   it('links only to the git host; any other address is text', () => {
@@ -19,6 +20,12 @@ describe('SafeMarkdown', () => {
     expect([...html.matchAll(/href="([^"]*)"/g)].map(m => m[1])).toEqual(['https://git.example.com/pr/1'])
     for (const shown of ['run (javascript:alert(1))', 'away (https://other.example.com/x)', 'rel (/api/x)']) expect(html).toContain(shown)
     expect(html).toContain('rel="noopener noreferrer"')
+    expect(render('[b](blob:https://git.example.com/x)')).not.toContain('href=')
+  })
+
+  it('shows a bare foreign address once', () => {
+    const html = render('https://x.example.com/a me@example.com www.example.com')
+    expect(html).toContain('<p>https://x.example.com/a me@example.com www.example.com</p>')
   })
 
   it('hides nothing that markdown would drop', () => {
@@ -26,10 +33,46 @@ describe('SafeMarkdown', () => {
     for (const shown of ['[^1]', 'hidden words', 'unused note', 'a comment']) expect(html).toContain(shown)
   })
 
+  it('shows titles, the text after a fence language, and the address of a link without text', () => {
+    const html = render('[a](https://git.example.com/x "link words") ![b](/p.png "image words")\n\n```sh fence words\nls\n```\n\n[](https://git.example.com/empty)')
+    for (const shown of ['link words', 'image words', 'fence words', '>https://git.example.com/empty</a>']) expect(html).toContain(shown)
+  })
+
+  it('keeps the cells beyond the header, also after a pipe in code', () => {
+    const html = render('| Setting | Default |\n| --- | --- |\n| a | b | HIDDEN |\n| `on|off` | c |')
+    for (const shown of ['HIDDEN', 'off`', '>c<']) expect(html).toContain(shown)
+  })
+
+  it('keeps every character of a file that starts with a byte order mark', () => {
+    expect(render('\uFEFF[//]: # (pay 100)')).toContain('[//]: # (pay 100)')
+  })
+
+  it('shows a task list without form controls', () => {
+    const html = render('- [ ] T001 do\n- [x] T002 done')
+    expect(html).not.toContain('<input')
+    expect(html).toContain('[ ] T001 do')
+    expect(html).toContain('[x] T002 done')
+  })
+
+  it('puts a file\'s headings below the page\'s own', () => {
+    expect(render('# a\n\n## b\n\n### c\n\n#### d').match(/<h\d/g)).toEqual(['<h3', '<h4', '<h5', '<h6'])
+  })
+
   it('marks undecided points where they stand, and wraps very long lines', () => {
     const html = render(`- keep it [NEEDS CLARIFICATION: how long?] today\n- [NEEDS CLARIFICATION]\n\n${'x'.repeat(20_000)}`)
     expect(html).toMatch(/keep it <mark>Not decided: how long\?<\/mark> today/)
     expect(html).toContain('<mark>Not decided</mark>')
     expect(html).toContain('wrap-anywhere')
+  })
+
+  it.each([
+    ['[NEEDS CLARIFICATION: use `redis` or `pg`?] then', /<mark>Not decided: use <code>redis<\/code> or <code>pg<\/code>\?<\/mark> then/],
+    ['`[NEEDS CLARIFICATION: a]`', /<mark><code>\[NEEDS CLARIFICATION: a\]<\/code><\/mark>/],
+    ['```\n[NEEDS CLARIFICATION: b]\n```', /<mark><pre><code>\[NEEDS CLARIFICATION: b\]/],
+    ['<!-- [NEEDS CLARIFICATION: c] -->', /<mark>Not decided: c<\/mark>/],
+    ['[//]: # ([NEEDS CLARIFICATION: d])', /<mark>Not decided: d<\/mark>/],
+    ['[e](https://git.example.com "[NEEDS CLARIFICATION: f]")', /<mark>Not decided: f<\/mark>/],
+  ])('marks the point in %j', (source, expected) => {
+    expect(render(source)).toMatch(expected)
   })
 })

@@ -6,17 +6,20 @@ import { renderToStaticMarkup } from 'react-dom/server'
 const h = vi.hoisted(() => ({ swr: {} as any }))
 vi.mock('swr', () => ({ default: () => h.swr }))
 
-import { FeaturePage } from './FeaturePage'
+import { FeaturePage, PlainOnError } from './FeaturePage'
 import { ApiError } from '@/lib/api'
 
 const render = () => renderToStaticMarkup(createElement(FeaturePage, { id: 'a', gitOrigin: 'https://git.example.com' }))
 const text = () => render().replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
 const stage = (state: string, over = {}) => ({ state, running: false, pending: false, ...over })
 const file = (name: string, content: string | null, problem: string | null = null) => ({ path: `specs/001-x/${name}`, content, problem })
+const docs = (over: Record<string, unknown> = {}) => ({ stage: 'spec', changed: false, files: [file('spec.md', 'Paste a link.')], questions: [], errors: [], ...over })
+const approved = { spec: stage('approved'), plan: stage('approved'), tasks: stage('approved') }
+const slice = (state: string, running = false) => ({ state, running })
 const load = (over: Record<string, unknown> = {}) => {
   h.swr.data = {
     title: 'Import from a link', status: 'draft', blockedReason: null, waitingForOwner: null, stages: { spec: stage('ready'), plan: null, tasks: null },
-    slices: [], documents: { stage: 'spec', changed: false, files: [file('spec.md', 'Paste a link.')] }, documentsError: null, ...over,
+    slices: [], documents: docs(), documentsError: null, ...over,
   }
 }
 
@@ -29,6 +32,13 @@ describe('FeaturePage', () => {
     expect(text()).toContain('Could not load the feature.')
     h.swr.error = new ApiError('Unknown', 404, null)
     expect(text()).toContain('Unknown feature')
+    expect(render()).toMatch(/<h1[^>]*>Unknown feature/)
+  })
+
+  it('links back while loading and after a failed load', () => {
+    expect(render()).toContain('href="/factory"')
+    h.swr.error = new ApiError('boom', 500, null)
+    expect(render()).toContain('href="/factory"')
   })
 
   it('says in plain words what is needed, marks the current step, and links back', () => {
@@ -37,20 +47,81 @@ describe('FeaturePage', () => {
     expect(render()).toMatch(/aria-current="step".*?Description.*?Needs you/)
     expect(render()).toContain('href="/factory"')
     expect(render()).toContain('href="https://git.example.com/pr/1"')
+    expect(render()).toContain('(opens in a new tab)')
+    expect(text()).toContain('Paste a link.')
     expect(text()).not.toMatch(/\b(specs?|repos?|stages?|slices?)\b/i)
     expect(render()).not.toMatch(/<(input|button|textarea)/)
+  })
+
+  it('never links a foreign pull request address', () => {
+    load({ waitingForOwner: { kind: 'merge', url: 'https://other.example.com/pr/1' } })
+    expect(render()).not.toContain('other.example.com')
+  })
+
+  const questions = { documents: docs({ questions: [{ line: 1, question: 'how long?' }] }) }
+  const planChanged = { documents: docs({ stage: 'plan', changed: true }), stages: approved }
+  const ANSWER = 'Answer the open questions in the description before you approve.'
+  const [NEEDS, RUN, DONE, FAILED, MUTED] = ['bg-needs-chip', 'bg-run-bg', 'text-done', 'text-red-400', 'text-text-muted']
+  it.each([
+    [{ status: 'done' }, 'Every step is merged.', null, DONE],
+    [{ status: 'done', slices: [slice('merged'), slice('skipped')] }, 'Every step is merged or skipped.', null, DONE],
+    [{ status: 'paused' }, 'Nothing new starts', 'Description', MUTED],
+    [{ status: 'abandoned' }, 'This feature was dropped.', 'Description', MUTED],
+    [{ status: 'superseded' }, 'A newer feature replaced this one.', 'Description', MUTED],
+    [{ waitingForOwner: { kind: 'answer_questions', stage: 'spec' } }, ANSWER, 'Description', NEEDS],
+    [{ waitingForOwner: { kind: 'approve', stage: 'spec' }, ...questions }, ANSWER, 'Description', NEEDS],
+    [{ documents: docs({ changed: true, questions: [{ line: 1, question: 'q' }] }) }, ANSWER, 'Description', NEEDS],
+    [{ waitingForOwner: { kind: 'approve', stage: 'plan' }, ...planChanged }, 'The plan waits for your approval. It changed after it was approved.', 'Plan', NEEDS],
+    [{ status: 'tasked', ...planChanged }, 'The plan changed after it was approved and waits for your approval.', 'Plan', NEEDS],
+    [{ status: 'planned', waitingForOwner: { kind: 'merge' }, ...planChanged }, 'The plan changed after it was approved', 'Plan', NEEDS],
+    [{ status: 'in progress', slices: [slice('running', true)], waitingForOwner: { kind: 'approve', stage: 'plan' } }, 'The plan waits for your approval.', 'Plan', NEEDS],
+    [{ status: 'planned', waitingForOwner: { kind: 'merge' } }, 'A pull request is ready for you to merge.', 'Description', NEEDS],
+    [{ stages: { spec: stage('approved'), plan: stage('invalid'), tasks: null }, documents: docs({ stage: 'plan' }) }, 'Orion could not use the plan', 'Plan', FAILED],
+    [{ stages: { spec: stage('ready', { pending: true }), plan: null, tasks: null } }, 'Your changes to the description are recorded and not sent yet.', 'Description', MUTED],
+    [{ stages: { spec: stage('approved'), plan: stage('running', { running: true }), tasks: null }, documents: docs({ stage: 'plan' }) }, 'Orion is writing the plan.', 'Plan', RUN],
+    [{ status: 'in progress', slices: [slice('merged'), slice('running', true), slice('skipped')] }, '1 of 2 steps done', 'Build', RUN],
+    [{ status: 'in progress', slices: [slice('merged'), slice('ready')] }, '1 of 2 steps done', 'Build', MUTED],
+    [{ status: 'tasked', slices: [slice('skipped'), slice('ready')] }, 'No step has started yet.', 'Build', MUTED],
+    [{ status: 'requested', stages: { spec: null, plan: null, tasks: null }, documents: null }, 'Orion has not started writing the description yet.', 'Description', MUTED],
+    [{ status: 'clarified', stages: { spec: stage('approved'), plan: null, tasks: null }, documents: docs({ stage: 'plan' }) }, 'the plan is not approved yet', 'Plan', MUTED],
+  ])('line, step and colour %#', (over, words, step, tone) => {
+    load(over)
+    expect(text()).toContain(words)
+    expect(render().match(/aria-current="step".*?font-medium text-text-primary">([^<]+)</)?.[1] ?? null).toBe(step)
+    expect(render().match(/<span class="([^"]*)">[^<]*<\/span><h1/)![1]).toContain(tone)
+  })
+
+  it('keeps what was reached after a step that waits for a new approval', () => {
+    load({ status: 'in progress', stages: approved, slices: [slice('merged'), slice('running', true)], waitingForOwner: { kind: 'approve', stage: 'plan' } })
+    expect(text()).toContain('Task list Done 4 Build 1 of 2 steps done 5 Done Not started')
   })
 
   it.each([
     [{ status: 'blocked', waitingForOwner: { kind: 'blocked' }, blockedReason: 'step S1 is blocked' }, 'Blocked: step S1 is blocked.'],
     [{ status: 'paused' }, 'Nothing new starts'],
-    [{ status: 'done', slices: [{ state: 'merged' }] }, 'Every step is merged.'],
-    [{ status: 'in progress', slices: [{ state: 'merged' }, { state: 'running' }] }, '1 of 2 steps done'],
     [{ documents: null, documentsError: "the project's files could not be read" }, 'The text cannot be shown'],
-    [{ documents: { stage: 'plan', changed: false, files: [file('plan.md', null, 'missing'), file('research.md', null, 'not_shown')] } }, 'This file is missing. research.md This file is too long'],
+    [{ stages: approved, documents: docs({ stage: 'plan', files: [file('plan.md', null, 'missing'), file('research.md', null, 'not_shown')] }) }, 'This file is missing. research.md This file cannot be shown here.'],
+    [{ documents: docs({ stage: 'plan', files: [file('plan.md', null, 'missing')] }) }, 'The plan Not written yet.'],
+    [{ stages: { ...approved, plan: stage('requested') }, documents: docs({ stage: 'plan', files: [file('plan.md', null, 'missing')] }) }, 'The plan Not written yet.'],
+    [{ documents: docs({ files: [file('spec.md', ' \n')] }) }, 'The description This file is empty.'],
+    [{ documents: docs({ errors: ['line 3: Slice S1: depends: must be slice keys'] }) }, 'line 3: Step S1: depends: must be step keys'],
   ])('state %#', (over, words) => {
     load(over)
     expect(text()).toContain(words)
     expect(text()).toContain('Import from a link')
+  })
+
+  it.each(['- ', '> ', '1. '])('shows a file nested too deep with %j as it is', marker => {
+    load({ documents: docs({ files: [file('spec.md', `${marker.repeat(100)}a`)] }) })
+    expect(render()).toContain('<pre')
+    load({ documents: docs({ files: [file('spec.md', `${marker.repeat(20)}a\n\n${'-'.repeat(200)}`)] }) })
+    expect(render()).not.toContain('<pre')
+  })
+
+  it('shows the file as it is once rendering it has thrown', () => {
+    const boundary = new PlainOnError({ plain: 'as it is', children: 'rendered' })
+    expect(boundary.render()).toBe('rendered')
+    boundary.state = PlainOnError.getDerivedStateFromError()
+    expect(boundary.render()).toBe('as it is')
   })
 })

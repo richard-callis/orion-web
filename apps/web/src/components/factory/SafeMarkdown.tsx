@@ -8,47 +8,93 @@ import remarkGfm from 'remark-gfm'
 
 /** An address on the configured git host, else null. */
 export function safeLink(url: string | undefined, gitOrigin: string | null) {
-  try { return url && new URL(url).origin === gitOrigin ? url : null } catch { return null }
+  try {
+    const u = url ? new URL(url) : null
+    // A blob: address has the origin of the address inside it.
+    return u && ['http:', 'https:'].includes(u.protocol) && u.origin === gitOrigin ? url! : null
+  } catch { return null }
 }
 
 const MARKER = /(\[NEEDS\s+CLARIFICATION[^\]]*\]?)/i
-type Node = { type: string; value?: string; children?: Node[]; data?: object; position?: { start: { offset?: number }; end: { offset?: number } } }
+const OPENING = /^\[NEEDS\s+CLARIFICATION:?/i
+const UNCLOSED = /\[NEEDS\s+CLARIFICATION[^\]]*$/i
+type Node = {
+  type: string; value?: string; url?: string; title?: string | null; meta?: string | null; align?: (string | null)[]
+  children?: Node[]; data?: object; position?: { start: { offset?: number }; end: { offset?: number } }
+}
 
-/** Markdown drops link definitions and unused footnotes: keeps their source as text. Marks undecided points. */
+const plain = (value: string): Node => ({ type: 'text', value })
+const mark = (...children: Node[]): Node => ({ type: 'emphasis', data: { hName: 'mark' }, children })
+
+/** Text as written, with each undecided point in a mark. */
+const marked = (source: string) => source.split(MARKER).map((value, i) => {
+  if (i % 2 === 0) return plain(value)
+  const question = value.replace(OPENING, '').replace(/\]$/, '').trim()
+  return mark(plain(question ? `Not decided: ${question}` : 'Not decided'))
+})
+
+/** A point closed in a later sibling (it has inline code or emphasis inside): one mark around all of it. */
+function join(nodes: Node[]) {
+  for (let i = 0; i < nodes.length; i++) {
+    const open = nodes[i].type === 'text' ? UNCLOSED.exec(nodes[i].value!) : null
+    if (!open) continue
+    const end = nodes.findIndex((n, j) => j > i && n.type === 'text' && n.value!.includes(']'))
+    if (end < 0) continue
+    const last = nodes[end].value!
+    const close = last.indexOf(']')
+    const inside = [plain(`Not decided: ${open[0].replace(OPENING, '').trimStart()}`), ...nodes.slice(i + 1, end), plain(last.slice(0, close))]
+    nodes.splice(i, end - i + 1, plain(open.input.slice(0, open.index)), mark(...inside), plain(last.slice(close + 1)))
+    i++
+  }
+  return nodes
+}
+
+/** Shows what markdown would drop (link definitions, unused footnotes, titles) and marks undecided points. */
 function showAll() {
   return (tree: object, file: { value: unknown }) => {
     const walk = (node: Node) => {
       if (!node.children) return
-      node.children = node.children.flatMap((child): Node[] => {
+      node.children = join(node.children).flatMap((child): Node[] => {
+        const source = () => String(file.value).slice(child.position?.start.offset, child.position?.end.offset)
         if (/^(definition|footnote)/.test(child.type)) {
-          const text = { type: 'text', value: String(file.value).slice(child.position?.start.offset, child.position?.end.offset) }
-          return [child.type === 'footnoteReference' ? text : { type: 'paragraph', children: [text] }]
+          const text = marked(source())
+          return child.type === 'footnoteReference' ? text : [{ type: 'paragraph', children: text }]
         }
-        if (child.type !== 'text') { walk(child); return [child] }
-        return child.value!.split(MARKER).map((value, i) => {
-          if (i % 2 === 0) return { type: 'text', value }
-          const question = value.replace(/^\[NEEDS\s+CLARIFICATION:?|\]$/gi, '').trim()
-          return { type: 'emphasis', data: { hName: 'mark' }, children: [{ type: 'text', value: question ? `Not decided: ${question}` : 'Not decided' }] }
-        })
+        // No images: their source, with the address and title.
+        if (/^image/.test(child.type)) return marked(source())
+        if (child.type === 'text' || (child.type === 'html' && MARKER.test(child.value!))) return marked(child.value!)
+        if (child.type === 'code' && child.meta) child.value = `${child.meta}\n${child.value}`
+        if (/code$/i.test(child.type)) return [MARKER.test(child.value!) ? mark(child) : child]
+        // A row longer than the header would be cut to it.
+        if (child.type === 'table') {
+          const width = child.children!.reduce((n, row) => Math.max(n, row.children!.length), 0)
+          child.align = Array.from({ length: width }, (_, i) => child.align?.[i] ?? null)
+        }
+        walk(child)
+        return child.type === 'link' && child.title ? [child, ...marked(` "${child.title}"`)] : [child]
       })
     }
     walk(tree as Node)
   }
 }
 
-const STYLE = 'text-[15px] leading-relaxed text-text-primary wrap-anywhere space-y-3 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:text-[13px] [&_h3]:font-semibold [&_h3]:text-text-muted [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-5 [&_ol]:pl-5 [&_li]:mt-2 [&_pre]:overflow-x-auto [&_pre]:font-mono [&_pre]:text-[13px] [&_code]:font-mono [&_table]:block [&_table]:overflow-x-auto [&_td]:border [&_th]:border [&_td]:border-border-subtle [&_th]:border-border-subtle [&_td]:px-2 [&_th]:px-2 [&_mark]:rounded-xs [&_mark]:border-l-2 [&_mark]:border-status-warning [&_mark]:bg-needs-bg [&_mark]:px-2 [&_mark]:text-needs-text'
+const STYLE = 'text-[15px] leading-relaxed text-text-primary wrap-anywhere space-y-3 [&_h3]:text-base [&_h3]:font-semibold [&_h4]:text-[15px] [&_h4]:font-semibold [&_h5]:text-[13px] [&_h5]:font-semibold [&_h5]:text-text-muted [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-5 [&_ol]:pl-5 [&_li]:mt-2 [&_pre]:overflow-x-auto [&_pre]:font-mono [&_pre]:text-[13px] [&_code]:font-mono [&_table]:block [&_table]:overflow-x-auto [&_td]:border [&_th]:border [&_td]:border-border-subtle [&_th]:border-border-subtle [&_td]:px-2 [&_th]:px-2 [&_mark:has(pre)]:block [&_mark]:rounded-xs [&_mark]:border-l-2 [&_mark]:border-status-warning [&_mark]:bg-needs-bg [&_mark]:px-2 [&_mark]:text-needs-text'
 
 export function SafeMarkdown({ text, gitOrigin }: { text: string; gitOrigin: string | null }) {
   const components: Components = {
-    a: ({ href, children }) => safeLink(href, gitOrigin)
+    // A file's headings sit below the page's own h1 and the file's h2.
+    h1: 'h3', h2: 'h4', h3: 'h5', h4: 'h6', h5: 'h6',
+    // A task list's box is text, not a form control.
+    input: ({ checked }) => <>{checked ? '[x]' : '[ ]'}</>,
+    // A link without text shows its address.
+    a: ({ href = '', children = href }) => safeLink(href, gitOrigin)
       ? <a href={href} target="_blank" rel="noopener noreferrer" className="text-accent underline">{children}</a>
-      : <>{children} ({href})</>,
-    img: ({ src, alt }) => <>![{alt}]({String(src)})</>,
+      : <>{children}{children !== href && children !== href.replace(/^(mailto:|http:\/\/)/, '') && ` (${href})`}</>,
   }
-  // urlTransform keeps the address as written so it can be shown; only the two components above use one.
+  // urlTransform keeps the address as written so it can be shown; only `a` above uses one.
   return (
     <div className={STYLE}>
-      <ReactMarkdown remarkPlugins={[remarkGfm, showAll]} components={components} urlTransform={url => url}>{text}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm, showAll]} components={components} urlTransform={url => url}>{text.replace(/^\uFEFF/, '')}</ReactMarkdown>
     </div>
   )
 }

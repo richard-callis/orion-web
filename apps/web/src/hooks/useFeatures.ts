@@ -30,8 +30,14 @@ export interface FeatureDetail {
   blockedReason: string | null
   waitingForOwner: WaitingForOwner
   stages: Record<Doc, { state: string; running: boolean; pending: boolean } | null>
-  slices: { state: string }[]
-  documents: { stage: Doc; changed: boolean; files: { path: string; content: string | null; problem: 'missing' | 'not_shown' | null }[] } | null
+  slices: { state: string; running: boolean }[]
+  documents: {
+    stage: Doc
+    changed: boolean
+    files: { path: string; content: string | null; problem: 'missing' | 'not_shown' | null }[]
+    questions: { line: number; question: string }[] | null
+    errors: string[]
+  } | null
   documentsError: string | null
 }
 
