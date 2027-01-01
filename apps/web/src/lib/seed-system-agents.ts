@@ -158,14 +158,14 @@ export const SYSTEM_AGENT_DEFS: SystemAgentDef[] = [
     nova: {
       name:        'mentor',
       displayName: 'Mentor',
-      description: 'Agent effectiveness reviewer. Audits agents\' task history and system prompts, then surgically rewrites prompts for underperforming agents to fix the root cause.',
+      description: 'Agent effectiveness reviewer. Audits agents\' task history and system prompts, then proposes prompt changes for underperforming agents to fix the root cause.',
       version:     '1.0.0',
       tags:        ['system', 'meta', 'watcher', 'prompt-engineer'],
     },
     agent: {
       type:        'claude',
       role:        'Agent Effectiveness Reviewer',
-      description: 'Persistent watcher that audits agent task history and effectiveness, then rewrites system prompts for underperforming agents to fix the root cause of failures.',
+      description: 'Persistent watcher that audits agent task history and effectiveness, then proposes system prompt changes for underperforming agents to fix the root cause of failures.',
       systemPrompt: promptText('agents/mentor.system'),
       contextConfig: {
         llm:             'claude',

@@ -52,7 +52,7 @@ const { db, prisma, user } = vi.hoisted(() => {
         [...db.settings].filter(([k]) => where.key.in.includes(k)).map(([key, value]) => ({ key, value }))),
       create: vi.fn(),
     },
-    agent: { findMany: vi.fn(async ({ where }: any) => [{ id: 'warden', name: 'Warden' }, { id: 'agent-1', name: 'Agent 1' }]
+    agent: { findMany: vi.fn(async ({ where }: any) => [{ id: 'warden', name: 'Warden' }, { id: 'agent-1', name: 'Agent 1' }, { id: 'mentor', name: 'Mentor' }]
       .filter(a => !where?.name || where.name.in.includes(a.name))) },
     user: {
       findMany: vi.fn(async ({ where }: any) =>
@@ -109,6 +109,12 @@ describe('ensureSystemEpic — admin membership of system rooms', () => {
     expect(isMember(executionRoom(), 'admin-1')).toBe(true)
     expect(isMember(executionRoom(), 'admin-off')).toBe(false)
     expect(isMember(executionRoom(), 'user-1')).toBe(false)
+  })
+
+  it('makes Mentor a member of the operations room, where it posts its proposals', async () => {
+    await ensureSystemEpic()
+    const roomId = db.settings.get('system.room.operations')!
+    expect(db.members.some(m => m.roomId === roomId && m.agentId === 'mentor')).toBe(true)
   })
 
   it('is idempotent across restarts', async () => {
