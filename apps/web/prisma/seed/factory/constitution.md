@@ -58,7 +58,7 @@ Standing rules for every spec, plan, slice and review in this repository. Every 
 - A PR that changes behaviour the spec or plan describes updates them in the same PR, and ticks the slice's lines in `tasks.md`. Spec text and code that disagree is a gate finding, whichever is wrong.
 - Checked: Gate (behaviour that contradicts the spec or plan, a spec not updated when behaviour differs, or unticked slice lines in `tasks.md` are findings).
 
-[REPO_ARTICLES: further articles for this repository, or delete this line]
+[REPO_ARTICLES: further articles for this repository; also adapt the orion-web paths, commands and repo names in Articles II, III, VI, VII and IX; then delete this line]
 
 ## Exception: break-glass
 
@@ -69,4 +69,4 @@ Articles II and VI may be set aside only for a step the owner names as break-gla
 - **Amendment.** An amendment is a PR touching only the constitution (and the checklist line it changes, and `constitutionSha` in `.specify/factory.json`), with a rationale in the PR text. Agents may propose an amendment; they never edit this file as a side effect of another task (Article X). Amend by editing this file directly; do not run `/speckit-constitution`, which rewrites it to Spec Kit's template structure.
 - **Owner approval.** Only the owner approves and merges an amendment. No spec, plan, task brief or gate round can amend or waive an article; only the owner can name a break-glass step (see Exception).
 - **Versioning.** Semantic: MAJOR when an article is removed or its rule is weakened or reversed; MINOR when an article is added or a rule is materially extended; PATCH for wording that changes no rule. Update the version line and "Last amended" in the same PR.
-- **Checklist.** `.specify/factory/review-checklist.md` has exactly one line per article. Adding or removing an article changes the checklist in the same PR; a test fails otherwise.
+- **Checklist.** `.specify/factory/review-checklist.md` has exactly one line per article. Adding or removing an article changes the checklist in the same PR; the review gate checks it.

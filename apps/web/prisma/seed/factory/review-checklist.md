@@ -1,6 +1,6 @@
 # Review checklist
 
-One line per article of `.specify/memory/constitution.md`: what to look for in a diff. Keep exactly one line per article; a test enforces it.
+One line per article of `.specify/memory/constitution.md`: what to look for in a diff. Keep exactly one line per article; the review gate checks it.
 
 - Article I: [REPO_CHECK_ARTICLE_I: what to look for in a diff]
 - Article II: whatever a fresh install needs (table, seed, container, Vault path, policy, env var, cron, DNS) is created by the installer, compose files, seed data or migrations.

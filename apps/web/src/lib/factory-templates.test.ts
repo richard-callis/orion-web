@@ -20,16 +20,18 @@ function swap(text: string, re: RegExp, to: string): string {
 
 function constitutionTemplate(): string {
   let t = swap(source('memory/constitution.md'), /^# orion-web Constitution$/m, '# [REPO_NAME] Constitution')
-  t = swap(t, /Last amended: .*$/m, 'Last amended: [DATE]')
+  t = swap(t, /^Version: .*$/m, "Version: 1.0.0 · Ratified: on the owner's merge of version 1.0.0 · Last amended: [DATE]")
+  t = swap(t, /a test fails otherwise\./, 'the review gate checks it.')
   for (const a of REPO_SPECIFIC) {
     t = swap(t, new RegExp(`(^## Article ${a}: .*\\n\\n)(?:- .*\\n)+`, 'm'), `$1[REPO_WORDING_ARTICLE_${a}: the rule, why, and how it is checked in this repository]\n`)
   }
   t = swap(t, /^- \*\*Import\.\*\* .*\n/m, '') // names an orion-web slice and file
-  return swap(t, /^## Exception: /m, '[REPO_ARTICLES: further articles for this repository, or delete this line]\n\n## Exception: ')
+  return swap(t, /^## Exception: /m, '[REPO_ARTICLES: further articles for this repository; also adapt the orion-web paths, commands and repo names in Articles II, III, VI, VII and IX; then delete this line]\n\n## Exception: ')
 }
 
 function checklistTemplate(): string {
-  return REPO_SPECIFIC.reduce((t, a) => swap(t, new RegExp(`^- Article ${a}: .*$`, 'm'), `- Article ${a}: [REPO_CHECK_ARTICLE_${a}: what to look for in a diff]`), source('factory/review-checklist.md'))
+  const checklist = swap(source('factory/review-checklist.md'), /a test enforces it\./, 'the review gate checks it.')
+  return REPO_SPECIFIC.reduce((t, a) => swap(t, new RegExp(`^- Article ${a}: .*$`, 'm'), `- Article ${a}: [REPO_CHECK_ARTICLE_${a}: what to look for in a diff]`), checklist)
 }
 
 describe('factory onboarding templates', () => {
@@ -37,13 +39,14 @@ describe('factory onboarding templates', () => {
     ['constitution.md', constitutionTemplate],
     ['review-checklist.md', checklistTemplate],
     ['tasks-template.md', () => source('presets/factory/templates/tasks-template.md')],
+    ['preset.yml', () => source('presets/factory/preset.yml')],
   ])('%s matches its .specify/ source', async (name, derive) => {
     await expect(derive()).toMatchFileSnapshot(join(dir, name))
   })
 
-  it('spec-kit.json pins what .specify/factory.json pins, without the per-repo keys', () => {
+  it('spec-kit.json pins what .specify/factory.json pins, without the per-repo keys', async () => {
     const { repo, constitutionSha, ...pinned } = JSON.parse(source('factory.json'))
-    expect(JSON.parse(template('spec-kit.json'))).toEqual(pinned)
+    await expect(JSON.stringify(pinned, null, 2) + '\n').toMatchFileSnapshot(join(dir, 'spec-kit.json'))
   })
 
   it('keeps Articles I to XI and marks the wording of I, IV and V as placeholders', () => {

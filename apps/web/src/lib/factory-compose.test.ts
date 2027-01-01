@@ -1,4 +1,4 @@
-/** The dispatcher request variables reach orion-worker and no other service. Skipped without `docker compose`. */
+/** The dispatcher request variables reach orion-worker and no other service. Skipped without `docker compose`, except in CI, where it must run. */
 import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
@@ -17,7 +17,7 @@ function render(extra: Record<string, string> = {}): Services {
   return JSON.parse(out.toString()).services
 }
 
-describe.skipIf(!hasCompose)('compose wiring of the dispatcher request variables', () => {
+describe.skipIf(!hasCompose && !process.env.CI)('compose wiring of the dispatcher request variables', () => {
   it('starts with a .env that lacks them, and leaves them empty on orion-worker (off)', () => {
     const services = render()
     for (const k of KEYS) expect(services['orion-worker'].environment?.[k]).toBe('')
