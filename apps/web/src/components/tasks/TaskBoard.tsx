@@ -3,7 +3,7 @@ import { ChevronRight, Lock } from 'lucide-react'
 import type { Agent, Task } from '@/types/tasks'
 import { KanbanBoard } from '../ui/KanbanBoard'
 import { agentInitials } from './team/agent-form'
-import { AGENT_COLORS, priorityConfig, statusConfig } from './task-config'
+import { AGENT_COLORS, priorityInfo, statusConfig } from './task-config'
 
 interface Props {
   columns: string[]
@@ -41,7 +41,7 @@ export function TaskBoard({ columns, tasks, agents, selectedTaskId, onToggleTask
 }
 
 function TaskCard({ task, agents, selected, onClick }: { task: Task; agents: Agent[]; selected: boolean; onClick: () => void }) {
-  const p = priorityConfig[task.priority] ?? priorityConfig.medium
+  const p = priorityInfo(task.priority)
   const blockers = task.dependsOn?.length ?? 0
   const agentIdx = task.agent ? agents.findIndex(a => a.id === task.agent!.id) : -1
   return (

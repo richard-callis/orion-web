@@ -73,11 +73,12 @@ export function TeamDetailPanel({ initialAgents = [], onClose }: { initialAgents
     // Optimistic; roll back if the server rejects it.
     await mutateAgents(
       async prev => {
-        await apiFetch(`/api/agents/${id}`, { method: 'PUT', body: patch as Record<string, unknown> })
-        return (prev ?? []).map(a => a.id === id ? { ...a, ...patch } : a)
+        const saved = await apiFetch<Agent>(`/api/agents/${id}`, { method: 'PUT', body: patch as Record<string, unknown> })
+        return (prev ?? []).map(a => a.id === id ? { ...a, ...saved } : a)
       },
       {
-        optimisticData: prev => (prev ?? []).map(a => a.id === id ? { ...a, ...patch } : a),
+        // A null metadata (a human agent) keeps `archived` and the like on the server.
+        optimisticData: prev => (prev ?? []).map(a => a.id === id ? { ...a, ...patch, metadata: patch.metadata ?? a.metadata } : a),
         rollbackOnError: true,
         revalidate: false,
       },

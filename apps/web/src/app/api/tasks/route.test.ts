@@ -71,6 +71,7 @@ describe('POST /api/tasks — agent spawn enforcement', () => {
       title: 'Deploy to staging',
       priority: 'high',
       assignedAgentId: 'agent-exists',
+      plan: 'Step 1',
     }))
     expect(res.status).toBe(201)
 
@@ -80,6 +81,7 @@ describe('POST /api/tasks — agent spawn enforcement', () => {
     // Confirm Prisma received the agentId
     const createArgs = task_create.mock.calls[0]?.[0] as { data: Record<string, unknown> }
     expect(createArgs.data.assignedAgent).toBe('agent-exists')
+    expect(createArgs.data.plan).toBe('Step 1')
   })
 
   it('rejects with a Prisma FK violation when assigning to a non-existent agentId', async () => {
@@ -102,11 +104,13 @@ describe('POST /api/tasks — agent spawn enforcement', () => {
   it('creates a task without an agentId and returns 201', async () => {
     const res = await POST(buildReq({
       title: 'Unassigned task',
+      plan: 'Step 1',
     }))
     expect(res.status).toBe(201)
 
     const createArgs = task_create.mock.calls[0]?.[0] as { data: Record<string, unknown> }
     expect(createArgs.data.assignedAgent).toBeNull()
+    expect(createArgs.data.plan).toBe('Step 1')
   })
 
   it('returns 429 when the agent already has the maximum pending tasks', async () => {

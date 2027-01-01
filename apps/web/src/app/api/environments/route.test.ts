@@ -52,4 +52,14 @@ describe('POST /api/environments', () => {
     const call = vi.mocked(prisma.environment.create).mock.calls[0][0] as any
     expect(call.data.federationToken).toBe('fed-test-token')
   })
+
+  it('writes the federation role and URLs of a spoke', async () => {
+    const spoke = { federationRole: 'spoke', spokeUrl: 'https://spoke.example.com', hubUrl: 'https://hub.example.com' }
+    const req = new NextRequest('http://localhost/api/environments', {
+      method: 'POST',
+      body: JSON.stringify({ name: 'spoke', gatewayUrl: null, ...spoke }),
+    })
+    expect((await POST(req)).status).toBe(201)
+    expect((vi.mocked(prisma.environment.create).mock.lastCall![0] as any).data).toMatchObject(spoke)
+  })
 })
