@@ -188,7 +188,8 @@ the old one from the repo if it is still listed.
 The `spec-sync` job reads `DISPATCHER_REQUESTS_REPO` and every `FactoryRepo`
 row. If one of them is gone (deleted or renamed at the provider), `factory`
 source health goes stale, then down. If it is still `DISPATCHER_REQUESTS_REPO`,
-correct that variable and restart the worker first. Then remove its row:
+correct it in `deploy/.env` and run `deploy/bootstrap.sh` first, which recreates the
+worker (a plain restart keeps the old value). Then remove its row:
 
 ```sql
 DELETE FROM "FactoryRepo" WHERE slug = 'owner/name';
