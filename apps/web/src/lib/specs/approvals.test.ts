@@ -149,6 +149,7 @@ describe('approve', () => {
     expect(results.map(r => r[0]).sort()).toEqual([200, 409])
     expect(data.audit).toHaveLength(1)
     expect(lock.mock.invocationCallOrder[0]).toBeLessThan(write.mock.invocationCallOrder[0])
+    expect(String(lock.mock.calls[0])).toContain('FOR UPDATE')
   })
 
   it('lets one of two racing re-approvals of a changed file through', async () => {
