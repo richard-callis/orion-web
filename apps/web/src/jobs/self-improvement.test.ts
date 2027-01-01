@@ -7,7 +7,7 @@ const db = vi.hoisted(() => ({ bugs: [] as Row[], agents: [{ id: 'alpha-id', nam
 const matches = (b: Row, where: Row): boolean => Object.entries(where).every(([k, v]: [string, any]) => {
   if (k === 'OR') return v.some((w: Row) => matches(b, w))
   if (k === 'AND') return v.every((w: Row) => matches(b, w))
-  if (k === 'task') return true // the Task filter; lib/bugs.db.test.ts runs it for real
+  if (k === 'task') return matches(b.task, v.is)
   if (v && typeof v === 'object' && !(v instanceof Date)) {
     if ('in' in v) return v.in.includes(b[k])
     if ('gte' in v) return b[k] != null && b[k] >= v.gte
@@ -46,7 +46,7 @@ let n = 0
 const bug = (over: Row = {}): Row => ({
   id: `bug${++n}`, title: 'Jobs: failed', description: 'It failed', severity: 'high', status: 'open', area: 'Jobs', source: 'self-diagnosis',
   occurrences: 1, createdAt: hoursAgo(10 - n / 100), lastSeenAt: hoursAgo(1), evidence: [{ ref: 'r1', at: hoursAgo(1).toISOString(), excerpt: 'boom' }],
-  fixRequestRef: null, fixUsage: null, fixState: null, fixPrUrl: null, fixRequestedAt: null, ...over,
+  fixRequestRef: null, fixUsage: null, fixState: null, fixPrUrl: null, fixRequestedAt: null, task: { status: 'pending', assignedAgent: null }, ...over,
 })
 const overview = (over: Row = {}, requests: Row[] = []) => ({
   ok: true, overview: { configured: true, paused: false, last_24h: 0, max_per_day: 3, open: 0, max_open: 2, usd_last_24h: 0, max_usd_per_day: 20, usage_last_24h: {}, requests, ...over },
@@ -83,6 +83,16 @@ describe('switches', () => {
 })
 
 describe('selection', () => {
+  it('goes by the Task: not a bug an agent holds or a triaged one, but one whose task failed or is blocked', async () => {
+    const held = bug({ task: { status: 'pending', assignedAgent: 'agent-1' } })
+    const working = bug({ task: { status: 'in_progress', assignedAgent: null } })
+    const triaged = bug({ status: 'triaged' })
+    const failed = bug({ task: { status: 'failed', assignedAgent: null } })
+    const blocked = bug({ task: { status: 'blocked', assignedAgent: null } })
+    db.bugs = [held, working, triaged, failed, blocked]
+    const sent = [await runSelfImprovement(NOW), await runSelfImprovement(NOW), await runSelfImprovement(NOW)].map(r => r.sent)
+    expect(sent).toEqual([failed.id, blocked.id, null])
+  })
   it('sends the oldest eligible bug, once, with redacted capped evidence', async () => {
     const newer = bug({ createdAt: hoursAgo(2) })
     const secret = bug({ createdAt: hoursAgo(5), evidence: [{ ref: 'r', at: 'x', excerpt: `token=abc123 ${'x'.repeat(30000)}` }], description: 'd'.repeat(9000) })

@@ -44,7 +44,7 @@ export async function GET() {
       tasks: {
         'GET /api/tasks': {
           description: 'List tasks. Supports query filters.',
-          queryParams: { status: 'pending|in_progress|completed|blocked', featureId: 'string', assignedAgent: 'agentId', priority: 'low|medium|high' },
+          queryParams: { kind: 'task (default)|bug', status: 'pending|in_progress|completed|blocked', featureId: 'string', assignedAgent: 'agentId', priority: 'low|medium|high' },
           response: 'Task[] (includes agent and feature.epic)',
         },
         'POST /api/tasks': {

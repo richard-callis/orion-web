@@ -602,18 +602,19 @@ model Bug {
   // The bug's Task (kind "bug"), which holds title, description, state and assignee; see lib/bugs.ts.
   taskId         String?   @unique
   task           Task?     @relation(fields: [taskId], references: [id], onDelete: Cascade)
-  // title, description, status and assignedUserId are old columns: unread since the move to Task,
-  // kept until part 2 (bugs on the Tasks pages) is live, then dropped.
-  title          String    @default("")
-  description    String?   @db.Text
+  // title, description, status, assignedUserId and updatedAt are old columns: unread since the move to Task,
+  // kept until part 2 (bugs on the Tasks pages) is live, then dropped. Until then the worker's
+  // linkOrphanBugs (lib/bugs.ts) reads them for rows the old code writes without a task.
+  title          String    @default("") // old, unread: see Task
+  description    String?   @db.Text // old, unread: see Task
   severity       String    @default("medium") // low | medium | high | critical
-  status         String    @default("open") // open | triaged | in_progress | resolved | closed
+  status         String    @default("open") // old, unread: see Task. open | triaged | in_progress | resolved | closed
   area           String? // component/area e.g. "Traefik", "Auth", "Game Servers"
   reportedBy     String    @default("admin")
-  assignedUserId String?
+  assignedUserId String? // old, unread: see Task
   assignedUser   User?     @relation("AssignedBugUser", fields: [assignedUserId], references: [id], onDelete: SetNull)
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @updatedAt // old, unread: see Task
   // Self-diagnosis (jobs/self-diagnosis.ts): bugs ORION files about its own failures.
   source         String? // "self-diagnosis"; null for bugs filed by people
   fingerprint    String?   @unique // sha256 of signal kind + normalized message

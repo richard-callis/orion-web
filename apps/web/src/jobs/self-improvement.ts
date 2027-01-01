@@ -13,9 +13,10 @@
  *     Bug when the newest request's gate merged. A Bug is only written when
  *     something changed, so its updatedAt (and its place in the Bugs list) holds;
  *  3. unless the dispatcher is paused or a limit is reached, sends at most ONE
- *     request: the oldest open self-diagnosis Bug with no request yet, severity
- *     high/critical (or medium with 3+ occurrences), seen in the last 24 h. A Bug
- *     whose send failed with an error or a 400 waits an hour behind the others.
+ *     request: the oldest open self-diagnosis Bug with no request yet and no agent
+ *     assigned, severity high/critical (or medium with 3+ occurrences), seen in the
+ *     last 24 h. A Bug whose send failed with an error or a 400 waits an hour behind
+ *     the others.
  *
  * A Bug is requested once; closed, stuck, superseded or regressed requests stay
  * with the owner. Resolved-on-merge is the only verification: self-diagnosis
@@ -38,7 +39,6 @@
  * cost for them; the dispatcher's own cost_usd estimate is kept in Bug.fixUsage
  * (a subscription estimate, not a bill).
  */
-import type { Prisma } from '@prisma/client'
 import { listBugs, updateBug, type Bug } from '@/lib/bugs'
 import { recordTokenUsage } from '@/lib/token-budget'
 import {
@@ -119,10 +119,10 @@ function requestBody(bug: Bug) {
 }
 
 async function sendOne(now: Date): Promise<string | null> {
-  // Pending covers triaged too, which the find below drops. A bug an agent holds is not also sent.
+  // These task states read as open or triaged (dropped by the find below). A bug an agent holds is not also sent.
   const candidates = await listBugs({
     where: {
-      source: 'self-diagnosis', task: { is: { status: 'pending', assignedAgent: null } }, fixRequestRef: null, lastSeenAt: { gte: new Date(now.getTime() - DAY_MS) },
+      source: 'self-diagnosis', task: { is: { status: { in: ['pending', 'failed', 'blocked'] }, assignedAgent: null } }, fixRequestRef: null, lastSeenAt: { gte: new Date(now.getTime() - DAY_MS) },
       AND: [
         { OR: [{ severity: { in: ['high', 'critical'] } }, { severity: 'medium', occurrences: { gte: 3 } }] },
         { OR: [{ fixRequestedAt: null }, { fixRequestedAt: { lt: new Date(now.getTime() - RETRY_AFTER_ERROR_MS) } }] },

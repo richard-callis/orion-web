@@ -1,6 +1,6 @@
 /**
  * The one place a bug is read and written. A bug is a Task of kind "bug" (title,
- * description, state, assignee, timestamps) plus its Bug row (everything else),
+ * description, state, assignee, updatedAt) plus its Bug row (everything else),
  * returned here as one flat object in the shape the bugs API has always had.
  */
 import type { Prisma } from '@prisma/client'
@@ -15,6 +15,8 @@ type Row = Prisma.BugGetPayload<{ include: typeof INCLUDE }>
 
 const taskStatus = (bugStatus: string) =>
   ['resolved', 'closed', 'wont_fix'].includes(bugStatus) ? 'done' : bugStatus === 'in_progress' ? 'in_progress' : 'pending'
+
+const taskPriority = (severity: string) => (severity === 'critical' ? 'urgent' : severity === 'low' || severity === 'high' ? severity : 'medium')
 
 // Task has fewer states than a bug, so metadata.bugStatus says which one it is. It only
 // counts while it agrees with Task.status, which something else may have changed since.
@@ -65,7 +67,7 @@ export async function createBug({ title, description, status = 'open', assignedU
         create: {
           kind: 'bug', title, description, assignedUserId,
           status: taskStatus(status), metadata: { bugStatus: status },
-          priority: severity === 'critical' ? 'urgent' : severity,
+          priority: taskPriority(severity),
         },
       },
     },
@@ -80,6 +82,8 @@ export async function updateBug(id: string, { title, description, status, assign
     const state = status === undefined ? {} : {
       status: taskStatus(status),
       metadata: { ...(old.task?.metadata as Prisma.JsonObject | null), bugStatus: status },
+      // A finished run leaves its claim behind, which would let recovery requeue the bug.
+      claimedBy: null, claimedAt: null, heartbeatAt: null,
     }
     // updatedAt is set by hand so that a change to the Bug row alone counts too.
     const task = { title, description, assignedUserId, ...state, updatedAt: new Date() }
@@ -95,9 +99,32 @@ export async function deleteBug(id: string): Promise<void> {
   })
 }
 
+/**
+ * Creates and links a task for every Bug without one, mapped as in the migration. Code from
+ * before the move writes such rows while a deploy is still running it, or after a rollback.
+ */
+export async function linkOrphanBugs(): Promise<void> {
+  for (const bug of await prisma.bug.findMany({ where: { taskId: null } })) {
+    const { id, title, description, status, severity, assignedUserId, createdAt, updatedAt } = bug
+    await prisma.bug.update({
+      where: { id },
+      data: {
+        updatedAt,
+        task: {
+          create: {
+            id: `bug_${id}`, kind: 'bug', title, description, assignedUserId, createdAt, updatedAt,
+            status: taskStatus(status), priority: taskPriority(severity), metadata: { bugStatus: status },
+          },
+        },
+      },
+    })
+  }
+}
+
 /** For the crud route factory behind GET and POST /api/bugs. */
 export const bugStore = {
-  findMany: ({ take }: { take: number }) => listBugs({ take }),
+  findMany: ({ take, where, orderBy }: Pick<Prisma.BugFindManyArgs, 'take' | 'where' | 'orderBy'>) =>
+    listBugs({ take, where, ...(orderBy ? { orderBy } : {}) }),
   create: ({ data }: { data: NewBug }) => createBug(data),
 }
 
