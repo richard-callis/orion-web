@@ -8,9 +8,10 @@ const done = (name: string) => stage(name, 'approved', 'admin-1')
 const ALL = [done('spec'), done('plan'), done('tasks')]
 const questions = { ok: true as const, markers: [{}] }
 const approve = (name: 'spec' | 'plan' | 'tasks') => ({ kind: 'approve' as const, stage: name })
-const MERGE = { kind: 'merge' as const }
+const MERGE = { kind: 'merge' as const, url: 'https://git.example.com/pr/1' }
 const ASK = { kind: 'answer_questions' as const, stage: 'spec' as const }
 const DOCS = 'https://git.example.com/pr/2'
+const DOCS_MERGE = { kind: 'merge' as const, url: DOCS }
 
 const CASES: [string, Partial<WaitingFacts>, WaitingForOwner][] = [
   ['no stages or slices', { status: 'requested' }, null],
@@ -33,11 +34,11 @@ const CASES: [string, Partial<WaitingFacts>, WaitingForOwner][] = [
   ['done', { status: 'done', stages: ALL, slices: [slice('merged', 'approved')] }, null],
   ['abandoned', { status: 'abandoned', stages: [stage('spec', 'stale')] }, null],
   ['superseded', { status: 'superseded', stages: [stage('spec', 'ready')] }, null],
-  ['docs PR not merged', { status: 'planned', stages: ALL, docsPrUrl: DOCS }, MERGE],
+  ['docs PR not merged', { status: 'planned', stages: ALL, docsPrUrl: DOCS }, DOCS_MERGE],
   ['planned without a docs PR', { status: 'planned', stages: ALL }, null],
   ['planned, docs PR already merged', { status: 'planned', stages: [done('spec'), done('plan'), { ...done('tasks'), gateState: 'merged' }], docsPrUrl: DOCS }, null],
   ['planned, docs PR closed', { status: 'planned', stages: [done('spec'), done('plan'), { ...done('tasks'), gateState: 'closed' }], docsPrUrl: DOCS }, null],
-  ['planned, docs PR passed the gate', { status: 'planned', stages: [done('spec'), done('plan'), { ...done('tasks'), gateState: 'approved' }], docsPrUrl: DOCS }, MERGE],
+  ['planned, docs PR passed the gate', { status: 'planned', stages: [done('spec'), done('plan'), { ...done('tasks'), gateState: 'approved' }], docsPrUrl: DOCS }, DOCS_MERGE],
   ['planned, tasks not there yet', { status: 'planned', stages: [done('spec'), done('plan')], docsPrUrl: DOCS }, null],
   ['tasked', { status: 'tasked', stages: ALL, docsPrUrl: DOCS, slices: [slice('waiting')] }, null],
   ['slice passed the gate', { status: 'in progress', stages: ALL, slices: [slice('in_review', 'approved')] }, MERGE],

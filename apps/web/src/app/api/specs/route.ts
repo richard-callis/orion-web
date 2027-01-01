@@ -47,7 +47,7 @@ export async function GET() {
     return {
       id, ref, title, repo, status,
       stages: { spec: stageOf('spec')?.state ?? null, plan: stageOf('plan')?.state ?? null, tasks: stageOf('tasks')?.state ?? null },
-      slices: { merged: slices.filter(s => s.state === 'merged').length, total: slices.length },
+      slices: { merged: slices.filter(s => s.state === 'merged').length, running: slices.filter(s => s.state === 'running').length, total: slices.length },
       spendUsd: [...stages, ...slices].reduce((sum, r) => sum + cost(r.usage), 0),
       // The docs stages share one PR: each URL is listed once, under its first name.
       prLinks: links.filter((l, i) => l.url && links.findIndex(x => x.url === l.url) === i),

@@ -46,7 +46,7 @@ describe('GET /api/specs', () => {
     expect((await get()).body).toEqual({ total: 1, specs: [{
       id: 'a', ref: 'sk-a', title: 'Title a', repo: 'example/app', status: 'in progress',
       stages: { spec: 'approved', plan: 'ready', tasks: null },
-      slices: { merged: 1, total: 2 }, spendUsd: 3.75,
+      slices: { merged: 1, running: 0, total: 2 }, spendUsd: 3.75,
       prLinks: [{ from: 'docs', url: pr(1) }, { from: 'spec', url: pr(2) }, { from: 'S2', url: pr(3) }, { from: 'S10', url: pr(4) }],
       waitingForOwner: { kind: 'approve', stage: 'plan' },
     }] })
@@ -58,18 +58,18 @@ describe('GET /api/specs', () => {
       slices: [slice('S1', { state: 'in_review', gateState: 'approved', prUrl: pr(2) })],
     })]
     const [found] = (await get()).body.specs
-    expect(found.waitingForOwner).toEqual({ kind: 'merge' })
+    expect(found.waitingForOwner).toEqual({ kind: 'merge', url: pr(2) })
     expect(found.prLinks).toContainEqual({ from: 'tasks', url: pr(1) })
   })
 
   it('takes the docs PR link from the tasks stage when the spec has none', async () => {
     h.rows = [spec('a', { status: 'planned', stages: [stage('spec'), stage('plan'), stage('tasks', { prUrl: pr(1) })] })]
-    expect((await get()).body.specs[0].waitingForOwner).toEqual({ kind: 'merge' })
+    expect((await get()).body.specs[0].waitingForOwner).toEqual({ kind: 'merge', url: pr(1) })
   })
 
   it('takes the docs PR link from the spec row', async () => {
     h.rows = [spec('a', { status: 'planned', docsPrUrl: pr(1), stages: [stage('spec'), stage('plan'), stage('tasks')] })]
-    expect((await get()).body.specs[0].waitingForOwner).toEqual({ kind: 'merge' })
+    expect((await get()).body.specs[0].waitingForOwner).toEqual({ kind: 'merge', url: pr(1) })
   })
 
   it('lists a PR that several stages share once', async () => {
@@ -80,7 +80,7 @@ describe('GET /api/specs', () => {
 
   it('handles a spec without stages or slices', async () => {
     h.rows = [spec('a', { status: 'requested' })]
-    expect((await get()).body.specs[0]).toMatchObject({ stages: { spec: null, plan: null, tasks: null }, slices: { merged: 0, total: 0 }, spendUsd: 0, prLinks: [], waitingForOwner: null })
+    expect((await get()).body.specs[0]).toMatchObject({ stages: { spec: null, plan: null, tasks: null }, slices: { merged: 0, running: 0, total: 0 }, spendUsd: 0, prLinks: [], waitingForOwner: null })
   })
 
   it('counts missing or malformed usage as nothing', async () => {

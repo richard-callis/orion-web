@@ -5,11 +5,13 @@ export function ErrorBanner({
   message,
   onDismiss,
   onRetry,
+  retryLabel = 'Retry',
   className,
 }: {
   message: React.ReactNode
   onDismiss?: () => void
   onRetry?: () => void
+  retryLabel?: string
   className?: string
 }) {
   return (
@@ -24,7 +26,7 @@ export function ErrorBanner({
       <div className="flex-1 wrap-break-word">{message}</div>
       {onRetry && (
         <button type="button" onClick={onRetry} className="text-red-300 underline hover:text-red-200 shrink-0">
-          Retry
+          {retryLabel}
         </button>
       )}
       {onDismiss && (

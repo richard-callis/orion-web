@@ -5,7 +5,7 @@
 import { planStage, type PlanFacts } from './planner'
 import type { StageName } from './status'
 
-export type WaitingForOwner = { kind: 'answer_questions' | 'approve' | 'blocked' | 'merge'; stage?: StageName } | null
+export type WaitingForOwner = { kind: 'answer_questions' | 'approve' | 'blocked' | 'merge'; stage?: StageName; url?: string } | null
 
 export interface WaitingFacts {
   status: string
@@ -47,7 +47,8 @@ export function waitingForOwner({ status, source, stages, slices, docsPrUrl, cla
 
   // A slice PR that passed the gate, or (approved tasks, still "planned") a docs PR that passed it or has no gate state stored.
   // owner_merges is not stored, so a PR the dispatcher will merge itself also shows as merge until it is merged.
-  const passed = slices.some(s => s.state === 'in_review' && s.gateState === 'approved' && s.prUrl)
+  const passed = slices.find(s => s.state === 'in_review' && s.gateState === 'approved' && s.prUrl)
   const docs = status === 'planned' && find('tasks')?.state === 'approved' && (find('tasks')?.gateState ?? 'approved') === 'approved' && docsPrUrl
-  return passed || docs ? { kind: 'merge' } : null
+  const url = passed?.prUrl || docs
+  return url ? { kind: 'merge', url } : null
 }
