@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
   prisma: {
     systemSetting: { findUnique: vi.fn() },
     chatMessage: { create: vi.fn(async (a: { data: Record<string, unknown> }) => ({ id: 'msg', createdAt: new Date(0), ...a.data })) },
+    agent: { findUnique: vi.fn(async (): Promise<unknown> => null) },
   },
   checkToolPermission: vi.fn(),
   executeRegisteredTool: vi.fn(),
@@ -70,6 +71,7 @@ vi.mock('@/lib/system-prompts', () => ({ getPrompt: vi.fn(async () => '') }))
 
 import { callOpenAIChat, callClaude } from '../room-agents'
 import { GatewayClient } from './gateway-client'
+import { outsideListReason } from '../agent-allowed-tools'
 
 let http: FakeHttp
 const history = [
@@ -157,6 +159,17 @@ describe('callOpenAIChat (room)', () => {
     ])
     // Only the allowlisted tool is offered
     expect((http.callsTo('/v1/chat/completions')[0].body as { tools: Array<{ function: { name: string } }> }).tools.map(t => t.function.name)).toEqual(['orion_list_secrets'])
+  })
+
+  it('an outside-the-list denial from the permission check gets no Tool Permissions hint', async () => {
+    h.checkToolPermission.mockResolvedValueOnce({ allowed: false, reason: outsideListReason('orion_list_secrets', 'Bot') })
+    http.route('/v1/chat/completions',
+      openaiCompletion({ tool_calls: [{ id: 'a', name: 'orion_list_secrets', arguments: '{}' }] }),
+      openaiCompletion({ content: 'done' }),
+    )
+    await callOpenAIChat('Bot', 'P', [], [], 'x', 'm', 'http://llm.test', null, toolCtx)
+    const second = http.callsTo('/v1/chat/completions')[1].body as { messages: Array<{ content: string }> }
+    expect(second.messages.at(-1)!.content).toBe(`Permission denied: ${outsideListReason('orion_list_secrets', 'Bot')}`)
   })
 
   it('an empty list denies every call, including the list_tools fallback for unknown names', async () => {
@@ -296,7 +309,8 @@ describe('callClaude (room)', () => {
 
   it('an agent with a tool list gets no CLI built-ins', async () => {
     http.route('/run/collect', json({ text: 'x' }))
-    await callClaude('Bot', 'P', [], [], 'hi', 'claude-x', true, 'agent-1', 'room-1', undefined, new Set(['orion_list_secrets']))
+    h.prisma.agent.findUnique.mockResolvedValueOnce({ metadata: { contextConfig: { allowedTools: ['orion_list_secrets'] } } })
+    await callClaude('Bot', 'P', [], [], 'hi', 'claude-x', true, 'agent-1', 'room-1')
     expect(http.callsTo('/run/collect')[0].body).toMatchObject({ agentId: 'agent-1', allowedTools: [] })
   })
 

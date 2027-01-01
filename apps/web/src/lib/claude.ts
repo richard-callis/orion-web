@@ -651,7 +651,7 @@ async function* streamAgentChatInner(
   // fallback to any connected environment, which exposed that gateway to
   // agents with no assignment. readonly users never get tools.
   const toolsAllowed = canUseTools(await getChatUserRole(userId))
-  const agent = { id: agentId, allowedTools: allowedToolsOf({ contextConfig }) }
+  const agent = { allowedTools: allowedToolsOf({ contextConfig }) }
 
   const loadAgentGateway = async (): Promise<ChatGateway | null> => {
     if (!toolsAllowed) return null

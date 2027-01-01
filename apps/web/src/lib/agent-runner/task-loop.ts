@@ -10,7 +10,7 @@ import { describeRunnerError } from './abort'
 import { buildTaskPrompt } from './task-prompt'
 import { validateToolCallArgs } from '@/lib/tool-args-validation'
 import { checkToolPermission } from '@/lib/tool-permissions'
-import { listAllows, loadAllowedTools } from '@/lib/agent-allowed-tools'
+import { listAllows, loadAllowedTools, outsideListReason } from '@/lib/agent-allowed-tools'
 import { runToolLoop, withTrimmedHistory } from './engine/loop'
 import type { ChatProvider, ToolCallRequest, ToolSpec } from './engine/types'
 
@@ -46,6 +46,9 @@ async function runTaskTool(
   if (!validation.valid) {
     return `Tool validation failed for ${call.name}: ${validation.errors.join(', ')}. Check the tool schema and retry with correct arguments.`
   }
+
+  // A list passed in by the caller: 'subagent' has no Agent row to carry it.
+  if (!listAllows(ctx.allowedTools, call.name)) return `Permission denied for tool '${call.name}': ${outsideListReason(call.name)}`
 
   // Permission check — must pass before any tool execution. Gateway tools need
   // an active agent and an admin grant (see tool-permissions.ts).
@@ -87,7 +90,7 @@ export async function* runTask(
 
   // Plan-only turns get no tools at all — the model can only describe what it would do.
   // An agent with its own tool list is offered only those (and checked again per call).
-  const allowed = await loadAllowedTools(ctx.agentId)
+  const allowed = ctx.allowedTools ?? await loadAllowedTools(ctx.agentId)
   const offered: ToolSpec[] = ctx.planOnly ? [] : [
     ...(ctx.managementTools?.definitions ?? []).map(t => ({ name: t.name, description: t.description, parameters: t.inputSchema })),
     ...gatewayTools.map(t => ({ name: t.name, description: t.description, parameters: t.inputSchema })),

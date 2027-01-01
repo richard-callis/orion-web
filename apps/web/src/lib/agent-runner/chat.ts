@@ -156,8 +156,8 @@ export interface ChatToolContext {
   environmentId?: string
   conversationId: string
   gateway: GatewayClient | null
-  /** Set in a chat with an agent: its id and own tool list. */
-  agent?: { id?: string; allowedTools: string[] | null }
+  /** Set in a chat with an agent: its own tool list. */
+  agent?: { allowedTools: string[] | null }
   /** Validate arguments first (OpenAI-compatible path): registry schema, or the gateway tool's own schema. */
   validate: boolean
   /** inputSchema of each gateway tool offered in this chat, by name. */

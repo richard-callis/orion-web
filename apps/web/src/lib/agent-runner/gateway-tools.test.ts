@@ -34,6 +34,7 @@ const h = vi.hoisted(() => {
       granted: new Set<string>(),
       enabled: new Set<string>(),
       untrusted: false,
+      createTier: 'write',
     },
   }
 })
@@ -42,7 +43,7 @@ vi.mock('@/lib/db', () => ({ prisma: h.prisma }))
 vi.mock('@/lib/system-prompts', () => ({ getPrompt: vi.fn(async () => 'TASK'), interpolate: (t: string, v?: { toolList?: string }) => v?.toolList ? `${t} ${v.toolList}` : t }))
 vi.mock('@/lib/tool-registry', () => ({
   // every tool in these tests is a gateway tool, except the registered orion_* ones
-  getToolDefinition: (name: string) => name.startsWith('orion_') ? { tier: 'write' } : undefined,
+  getToolDefinition: (name: string) => name.startsWith('orion_') ? { tier: name === 'orion_create_task' ? h.state.createTier : 'write' } : undefined,
   validateToolArgs: (name: string) => name.startsWith('orion_')
     ? { valid: true, errors: [] }
     : { valid: false, errors: ['registry stub should not be used for gateway tools'] },
@@ -88,6 +89,7 @@ beforeEach(() => {
   h.state.granted = new Set(['kubectl_get', 'kubectl_delete'])
   h.state.enabled = new Set(['kubectl_get', 'kubectl_delete', 'helm_uninstall'])
   h.state.untrusted = false
+  h.state.createTier = 'write'
 
   for (const model of Object.values(h.prisma)) for (const f of Object.values(model)) (f as ReturnType<typeof vi.fn>).mockClear()
   h.prisma.agent.findUnique.mockImplementation(async () => ({ name: 'Alpha', metadata: { archived: h.state.archived } }))
@@ -337,7 +339,7 @@ describe("an agent's own tool list", () => {
       vi.mocked(executeRegisteredTool).mockImplementationOnce(async (_name, args, ctx) => spawnAgentTool.handler(args, ctx))
       return runChatTool({ id: 'a', name: 'spawn_agent', argsRaw: JSON.stringify({ prompt: 'go', model }) }, {
         userId: 'u1', environmentId: 'env-1', conversationId: 'c1', gateway: null, validate: false,
-        agent: { id: 'agent-1', allowedTools: list }, registryNames: new Set(['spawn_agent']),
+        agent: { allowedTools: list }, registryNames: new Set(['spawn_agent']),
       })
     }
     afterEach(() => { h.defs.length = 0 })
@@ -351,13 +353,17 @@ describe("an agent's own tool list", () => {
       expect(body.allowedTools).toEqual([])
     })
 
-    it('an OpenAI-compatible sub-agent is held to the list, and passes it on', async () => {
+    it.each(['write', 'destructive'])('an OpenAI-compatible sub-agent is held to the list for a %s tool, and passes it on', async tier => {
+      h.state.createTier = tier
       http.route('/v1/chat/completions',
         openaiCompletion({ tool_calls: [{ id: 'a', name: 'orion_create_task', arguments: '{}' }, { id: 'b', name: 'orion_list_tasks', arguments: '{}' }] }),
         openaiCompletion({ content: 'sub done' }))
       expect(await spawn('ext:m')).toBe('sub done')
       expect(offered('/v1/chat/completions')).toEqual(['orion_list_tasks', 'spawn_agent'])
       expect(h.executeManagedTool.mock.calls).toEqual([['orion_list_tasks', '{}', undefined, undefined, list]])
+      const sent = (http.callsTo('/v1/chat/completions')[1].body as { messages: Array<{ tool_call_id?: string; content: string }> }).messages
+      expect(sent.find(m => m.tool_call_id === 'a')?.content).toContain("outside this agent's allowed tool list")
+      expect(h.prisma.toolApprovalRequest.create).not.toHaveBeenCalled()
     })
   })
 })

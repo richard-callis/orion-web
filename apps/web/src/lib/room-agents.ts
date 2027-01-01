@@ -45,7 +45,7 @@ import { createOpenAIProvider } from './agent-runner/engine/providers/openai'
 import { runToolLoop, type LoopUsage, type LoopEndReason } from './agent-runner/engine/loop'
 import { ProviderHttpError, type EngineMessage, type ToolCallRequest, type ToolSpec } from './agent-runner/engine/types'
 import { validateArgsAgainstSchema } from './tool-args-validation'
-import { allowedToolsOf, outsideListReason, isOutsideListReason } from './agent-allowed-tools'
+import { allowedToolsOf, loadAllowedTools, outsideListReason, isOutsideListReason } from './agent-allowed-tools'
 
 // ── LLM provider retry (transient network/5xx only) ───────────────────────────
 
@@ -261,7 +261,6 @@ export async function callClaude(
   agentId?: string,
   roomId?: string,
   activeGoal?: string,
-  allowedTools?: Set<string>,
 ): Promise<{ text: string | null; error?: string; inputTokens: number; outputTokens: number }> {
   // Always enable MCP when in a room context — Claude should have the same tool access
   // as OpenAI-compatible agents. maxTurns controls depth; hasTools controls prompt framing.
@@ -281,7 +280,7 @@ export async function callClaude(
     ...(useMcp ? { agentId, roomId, maxTurns: hasTools ? 6 : 3 } : { maxTurns: 1 }),
     ...(modelId ? { model: modelId } : {}),
     // An agent with a tool list gets no CLI built-ins; /api/mcp limits its ORION tools.
-    ...(allowedTools && { allowedTools: [] }),
+    ...(await loadAllowedTools(agentId) && { allowedTools: [] }),
   }
   // A useMcp session runs tool calls (including writes) server-side inside
   // the sidecar before returning — it is not safe to retry wholesale like
@@ -1139,7 +1138,7 @@ export async function triggerRoomAgentReplies(
           // When tools are enabled, the sidecar writes a per-request .mcp.json so Claude
           // calls ORION tools natively via MCP (ORION is the harness, Claude is the brain).
           const claudeModel = llm.startsWith('claude:') ? llm.slice('claude:'.length) : undefined
-          const claudeResult = await callClaude(agent.name, agentBasePrompt, otherParticipants, history, latestTurn, claudeModel, !!toolContext, agent.id, roomId, activeGoal, allowedTools)
+          const claudeResult = await callClaude(agent.name, agentBasePrompt, otherParticipants, history, latestTurn, claudeModel, !!toolContext, agent.id, roomId, activeGoal)
           reply = claudeResult.text
           // tokensUsed mirrors the OpenAI-compat branches' use of prompt_tokens as the
           // cumulative-context-size proxy that drives the compaction threshold check below.
