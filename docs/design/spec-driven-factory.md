@@ -226,7 +226,7 @@ Detail 003 ---------------------------------------------------------------------
  A blocked slice shows its reason, a link to the cap setting (`factory.usage.perSliceUsd` / `perSpecUsd`) when a cap caused it, and [Re-request slice] (new ref suffix, audited). [Reject spec] moves the spec to `abandoned`.
 ```
 
-Each table row opens its record (a row that is a record always drills down). Markdown is rendered from the repo file at the synced sha by a restricted markdown renderer (`skipHtml`, `disallowedElements: ["img"]`, a `urlTransform` limited to the git-host origin), added with tests in SK-W11 (Article VIII; the existing chat renderers have no such restriction). PR and git links open only the configured git-host origin. Buttons call admin APIs that audit `factory.*` actions with user, spec, stage and sha.
+Each table row opens its record (a row that is a record always drills down). Markdown is rendered from the repo file at the synced sha by a restricted markdown renderer (`skipHtml`, `disallowedElements: ["img"]`, a `urlTransform` limited to the git-host origin), added with tests in SK-W11 (Article VIII; the existing chat renderers have no such restriction). PR and git links open only the configured git-host origin. Buttons call admin APIs that audit `factory.*` actions with user, spec and stage; an approval also records the blob shas, a change request only the lengths of its text.
 
 ### 3.3 How a request enters
 
