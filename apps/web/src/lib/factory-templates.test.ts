@@ -45,7 +45,7 @@ describe('factory onboarding templates', () => {
   })
 
   it('spec-kit.json pins what .specify/factory.json pins, without the per-repo keys', async () => {
-    const { repo, constitutionSha, ...pinned } = JSON.parse(source('factory.json'))
+    const { repo: _repo, constitutionSha: _constitutionSha, ...pinned } = JSON.parse(source('factory.json'))
     await expect(JSON.stringify(pinned, null, 2) + '\n').toMatchFileSnapshot(join(dir, 'spec-kit.json'))
   })
 
