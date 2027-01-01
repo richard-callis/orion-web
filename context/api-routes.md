@@ -134,6 +134,12 @@ lib/k8s.ts internal state:
 | GET/PUT | `/admin/system-prompts/[key]` | `systemPrompt.upsert()` | |
 | GET | `/admin/audit-log` | `auditLog.findMany()` | |
 
+### `/api/needs-you`
+
+| Method | Route | DB Ops | External | Returns |
+|--------|-------|--------|----------|---------|
+| GET | `/needs-you` (any logged-in user; `lib/needs-you`: `actionAudit`, `task`, `spec`, `mcpTool`, `toolApprovalRequest` `.findMany`) | — | — | `{ items, total, failed }`: what waits for a person. Each item `{ id, kind, title, detail, since, href }`; title ≤120 and detail ≤200 characters. Security first, then oldest first; at most 50 items, `total` counts all. Kinds: `security` (pending actions of tier `approve` for `ENVIRONMENT_ID`), `factory`, `tool`, `tool_request` (not the caller's own): admin (MFA verified) only; `plan`, `limit` (paused tasks): admins all, other users their own or ownerless ones assigned to them, read-only users none. A source that fails is named in `failed` and left out of `items` and `total`; 401 |
+
 ### `/api/specs` (admin; the POSTs only record: stage, `Spec.status` and the `factory.stage.approve` / `factory.stage.request_changes` audit in one transaction)
 | Method | Route | External | Returns |
 |--------|-------|----------|---------|
