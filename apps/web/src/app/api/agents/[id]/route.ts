@@ -81,7 +81,9 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   if (validatedData.metadata !== undefined) {
     // Deep merge metadata so callers can update contextConfig without wiping systemPrompt
     const existingMeta = (existing?.metadata ?? {}) as Record<string, unknown>
-    data.metadata = { ...existingMeta, ...validatedData.metadata }
+    // null is the form's "human" agent: drop the model settings, keep everything else.
+    const { contextConfig: _contextConfig, ...withoutModel } = existingMeta
+    data.metadata = validatedData.metadata ? { ...existingMeta, ...validatedData.metadata } : withoutModel
   }
   const agent = await prisma.agent.update({ where: { id: (await params).id }, data })
   const { mcpToken: _mcpToken, ...safeAgent } = agent

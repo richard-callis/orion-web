@@ -66,6 +66,12 @@ export function validateBody<T extends z.ZodType>(
   }
 }
 
+/**
+ * An optional field as the forms send it: they post null for an empty input.
+ * null is passed through, so the route stores it as null or leaves it out.
+ */
+const optionalField = <T extends z.ZodType>(schema: T) => schema.nullable().optional()
+
 // ── Conversation Schemas ──────────────────────────────────────────────────────
 
 export const CreateConversationSchema = z.object({
@@ -86,7 +92,7 @@ export const CreateEnvironmentSchema = z.object({
     message: 'name must be a valid DNS label (lowercase alphanumeric, hyphens, 1-100 chars)',
   }),
   type: z.enum(['cluster', 'docker', 'localhost']).default('cluster'),
-  description: z.string().max(2000).optional(),
+  description: optionalField(z.string().max(2000)),
   gatewayUrl: z.string().url({ message: 'gatewayUrl must be a valid URL' }).nullable(),
   gatewayToken: z.string().max(1000).optional(),
   gitOwner: z.string().max(100).optional(),
@@ -187,15 +193,15 @@ export const CreateAgentSchema = z.object({
   // Restrict to printable non-control chars (no \n, \r, \t, etc.).
   name: z.string().min(1).max(200).regex(/^[^\x00-\x1f\x7f]+$/, 'Agent name must not contain control characters'),
   type: z.enum(['claude', 'ollama', 'human', 'custom']),
-  role: z.string().max(100).optional(),
+  role: optionalField(z.string().max(100)),
   metadata: z.record(z.string(), z.unknown()).optional(),
 })
 
 export const UpdateAgentSchema = z.object({
   name: z.string().min(1).max(200).regex(/^[^\x00-\x1f\x7f]+$/, 'Agent name must not contain control characters').optional(),
   type: z.enum(['claude', 'ollama', 'human', 'custom']).optional(),
-  role: z.string().max(100).optional(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
+  role: optionalField(z.string().max(100)),
+  metadata: optionalField(z.record(z.string(), z.unknown())),
   tokenBudgetDay: z.number().int().positive().nullable().optional(),
   tokenBudgetMonth: z.number().int().positive().nullable().optional(),
 })
@@ -204,22 +210,22 @@ export const UpdateAgentSchema = z.object({
 
 export const CreateTaskSchema = z.object({
   title: z.string().min(1).max(500),
-  description: z.string().max(5000).optional(),
-  plan: z.string().max(10000).optional(),
+  description: optionalField(z.string().max(5000)),
+  plan: optionalField(z.string().max(10000)),
   priority: z.enum(['low', 'medium', 'high', 'urgent']).default('medium'),
-  featureId: z.string().optional(),
-  assignedAgentId: z.string().optional(),
-  assignedUserId: z.string().optional(),
+  featureId: optionalField(z.string()),
+  assignedAgentId: optionalField(z.string()),
+  assignedUserId: optionalField(z.string()),
 })
 
 export const UpdateTaskSchema = z.object({
   title: z.string().min(1).max(500).optional(),
-  description: z.string().max(5000).optional(),
-  plan: z.string().max(10000).nullable().optional(),
+  description: optionalField(z.string().max(5000)),
+  plan: optionalField(z.string().max(10000)),
   priority: z.enum(['low', 'medium', 'high', 'urgent']).optional(),
   status: z.enum(['pending', 'in_progress', 'pending_validation', 'done', 'failed', 'blocked']).optional(),
-  assignedAgentId: z.string().optional(),
-  assignedUserId: z.string().optional(),
+  assignedAgentId: optionalField(z.string()),
+  assignedUserId: optionalField(z.string()),
   planProgress: z.number().int().nullable().optional(),
   planApprovedBy: z.string().max(200).nullable().optional(),
   planApprovedAt: z.string().datetime().nullable().optional(),
@@ -231,16 +237,16 @@ export const UpdateTaskSchema = z.object({
 
 export const CreateFeatureSchema = z.object({
   title: z.string().min(1).max(500),
-  description: z.string().max(5000).optional(),
-  plan: z.string().max(10000).optional(),
+  description: optionalField(z.string().max(5000)),
+  plan: optionalField(z.string().max(10000)),
   status: z.enum(['active', 'pending', 'in_progress', 'done', 'blocked']).default('pending'),
   epicId: z.string().optional(),
 })
 
 export const UpdateFeatureSchema = z.object({
   title: z.string().min(1).max(500).optional(),
-  description: z.string().max(5000).optional(),
-  plan: z.string().max(10000).nullable().optional(),
+  description: optionalField(z.string().max(5000)),
+  plan: optionalField(z.string().max(10000)),
   status: z.enum(['active', 'pending', 'in_progress', 'done', 'blocked']).optional(),
   epicId: z.string().optional(),
   planApprovedBy: z.string().max(200).nullable().optional(),
@@ -249,15 +255,15 @@ export const UpdateFeatureSchema = z.object({
 
 export const CreateEpicSchema = z.object({
   title: z.string().min(1).max(500),
-  description: z.string().max(5000).optional(),
-  plan: z.string().max(10000).optional(),
+  description: optionalField(z.string().max(5000)),
+  plan: optionalField(z.string().max(10000)),
   status: z.enum(['active', 'pending', 'in_progress', 'done', 'blocked']).default('pending'),
 })
 
 export const UpdateEpicSchema = z.object({
   title: z.string().min(1).max(500).optional(),
-  description: z.string().max(5000).optional(),
-  plan: z.string().max(10000).nullable().optional(),
+  description: optionalField(z.string().max(5000)),
+  plan: optionalField(z.string().max(10000)),
   status: z.enum(['active', 'pending', 'in_progress', 'done', 'blocked']).optional(),
   planApprovedBy: z.string().max(200).nullable().optional(),
   planApprovedAt: z.string().datetime().nullable().optional(),
@@ -346,21 +352,21 @@ export const ImportNovaSchema = z.object({
 
 export const CreateBugSchema = z.object({
   title: z.string().min(1).max(500),
-  description: z.string().max(10000).optional(),
+  description: optionalField(z.string().max(10000)),
   severity: z.enum(['low', 'medium', 'high', 'critical']).default('medium'),
   status: z.enum(['open', 'in_progress', 'resolved', 'wont_fix']).default('open'),
-  area: z.string().max(100).optional(),
+  area: optionalField(z.string().max(100)),
   reportedBy: z.string().max(200).optional(),
-  assignedUserId: z.string().max(100).optional(),
+  assignedUserId: optionalField(z.string().max(100)),
 })
 
 export const UpdateBugSchema = z.object({
   title:          z.string().min(1).max(500).optional(),
-  description:    z.string().max(10000).optional(),
+  description:    optionalField(z.string().max(10000)),
   severity:       z.enum(['low', 'medium', 'high', 'critical']).optional(),
   status:         z.enum(['open', 'triaged', 'in_progress', 'resolved', 'wont_fix', 'closed']).optional(),
-  area:           z.string().max(100).nullable().optional(),
-  assignedUserId: z.string().max(100).nullable().optional(),
+  area:           optionalField(z.string().max(100)),
+  assignedUserId: optionalField(z.string().max(100)),
 })
 
 // ── API Key Schemas ─────────────────────────────────────────────────────────────

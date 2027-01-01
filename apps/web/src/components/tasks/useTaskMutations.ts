@@ -63,7 +63,10 @@ export function useTaskMutations({ initialTasks, initialEpics, initialAgents, se
     const original = tasks.find(t => t.id === id)
     setTasks(prev => prev.map(t => t.id === id ? { ...t, ...patch } : t))
     setPanel(p => p?.kind === 'task' && p.task.id === id ? { ...p, task: { ...p.task, ...patch } } : p)
-    await persist(`/api/tasks/${id}`, 'PUT', patch, () => {
+    // The API takes `assignedAgentId`; `agent` and `assignedUser` are only for the local state.
+    const { assignedAgent, agent: _agent, assignedUser: _assignedUser, ...fields } = patch
+    const body = assignedAgent === undefined ? fields : { ...fields, assignedAgentId: assignedAgent }
+    await persist(`/api/tasks/${id}`, 'PUT', body, () => {
       if (!original) return
       setTasks(prev => prev.map(t => t.id === id ? original : t))
       setPanel(p => p?.kind === 'task' && p.task.id === id ? { ...p, task: original } : p)
@@ -83,7 +86,7 @@ export function useTaskMutations({ initialTasks, initialEpics, initialAgents, se
   const createTask = async (input: NewTask): Promise<Task | null> => {
     const task = await create<Task>('/api/tasks', {
       title: input.title, description: input.description || null,
-      priority: input.priority, featureId: input.featureId, createdBy: 'admin',
+      priority: input.priority, featureId: input.featureId,
     }, 'task')
     if (!task) return null
     setTasks(prev => [task, ...prev])

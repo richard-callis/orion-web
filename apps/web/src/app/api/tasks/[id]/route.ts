@@ -43,13 +43,18 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     if (!target) return NextResponse.json({ error: 'Assigned user not found' }, { status: 400 })
   }
 
+  if (data.assignedAgentId) {
+    const target = await prisma.agent.findUnique({ where: { id: data.assignedAgentId }, select: { id: true } })
+    if (!target) return NextResponse.json({ error: 'Assigned agent not found' }, { status: 400 })
+  }
+
   const dbData: Record<string, unknown> = {}
   if (data.status          !== undefined) dbData.status          = data.status
   if (data.title           !== undefined) dbData.title           = data.title
   if (data.description     !== undefined) dbData.description     = data.description
   if (data.plan            !== undefined) dbData.plan            = data.plan
   if (data.priority        !== undefined) dbData.priority        = data.priority
-  if (data.assignedAgentId !== undefined) dbData.assignedAgentId = data.assignedAgentId || null
+  if (data.assignedAgentId !== undefined) dbData.assignedAgent   = data.assignedAgentId || null
   if (data.assignedUserId  !== undefined) dbData.assignedUserId  = data.assignedUserId  || null
   if (data.planProgress    !== undefined) dbData.planProgress    = data.planProgress
   if (data.planApprovedBy  !== undefined) dbData.planApprovedBy  = data.planApprovedBy

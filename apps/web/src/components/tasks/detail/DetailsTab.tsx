@@ -4,7 +4,7 @@ import type { Agent, Task } from '@/types/tasks'
 import { Input } from '../../ui/Input'
 import { Select } from '../../ui/Select'
 import { Textarea } from '../../ui/Textarea'
-import { fieldLabelClass, priorityConfig, statusConfig, taskFieldClass, type SimpleUser } from '../task-config'
+import { fieldLabelClass, priorityConfig, priorityInfo, statusConfig, taskFieldClass, type SimpleUser } from '../task-config'
 import { DependenciesTab } from './DependenciesTab'
 
 interface Props {
@@ -35,7 +35,8 @@ export function DetailsTab({ task, tasks, agents, users, columns, onUpdate }: Pr
   }, [task.id])
 
   const activeAgents = agents.filter(a => !(a.metadata as Record<string, unknown> | null)?.archived)
-  const saveDetail = () => onUpdate({ title, description: desc || null, priority })
+  // Priority saves on change; resending an old value the API refuses would fail the whole edit.
+  const saveDetail = () => onUpdate({ title, description: desc || null })
 
   return (
     <>
@@ -49,6 +50,7 @@ export function DetailsTab({ task, tasks, agents, users, columns, onUpdate }: Pr
         <Select id={ids.priority} value={priority}
           onChange={e => { setPriority(e.target.value); onUpdate({ priority: e.target.value }) }}
           className={taskFieldClass}>
+          {!priorityConfig[priority] && <option value={priority} disabled>{priorityInfo(priority).label}</option>}
           {Object.entries(priorityConfig).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
         </Select>
       </div>
