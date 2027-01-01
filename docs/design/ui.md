@@ -84,7 +84,7 @@ Factory settings (on/off, limits), today typed as JSON in "Discord & alerting", 
 
 ## Why these choices
 
-- **Home exists.** Orion already knows nine kinds of things that wait for the owner (Factory items, feature plans, paused plans, proposed tools, tool requests from chat and agents, commands waiting for approval, infrastructure changes waiting for review, security actions, budget pauses). Most have their own corner or float; some have no list at all. One list, security first, then the oldest, with one button each, is the Factory's approved Overview applied to all of Orion.
+- **Home exists.** Orion already knows ten kinds of things that wait for the owner (Factory items, feature plans, paused plans, tasks escalated to the owner, proposed tools, tool requests from chat and agents, commands waiting for approval, infrastructure changes waiting for review, security actions, budget pauses). Most have their own corner or float; some have no list at all. One list, security first, then the oldest, with one button each, is the Factory's approved Overview applied to all of Orion.
 - **Chat is one place.** `/chat` and `/messages` show the same window. "Messages" with an "AI / Rooms" switch becomes Chat with two tabs.
 - **Jobs dissolves.** Schedules and webhooks create tasks, so they live with Tasks. System jobs are upkeep, so they live in Settings.
 - **Environments leave Administration.** An environment is what Infrastructure is about; today you read it in one place and manage it in another.
