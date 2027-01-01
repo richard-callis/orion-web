@@ -12,7 +12,7 @@ vi.mock('@/lib/specs/deploy-key', () => ({ SpecKeyError: class SpecKeyError exte
   const { GitReadError } = await import('@/lib/specs/git-reader')
   const files = (ref: string) => { if (!h.refs[ref]) throw new GitReadError('no such branch', 'ref-not-found'); return h.refs[ref] }
   return {
-    listFiles: async (ref: string, path: string) => Object.entries(files(ref)).filter(([p]) => p.startsWith(`${path}/`)).map(([p, body]) => ({ path: p, sha: sha(body) })),
+    listFiles: async (ref: string, path: string) => path.endsWith('-broken') ? Promise.reject(new GitReadError('git ls-tree failed: timed out', 'timeout')) : Object.entries(files(ref)).filter(([p]) => p.startsWith(`${path}/`)).map(([p, body]) => ({ path: p, sha: sha(body) })),
     readFile: async (ref: string, path: string) => {
       const body = h.moved && path.endsWith('/spec.md') ? h.moved : files(ref)[path]
       if (body === 'TOO LARGE') throw new GitReadError('file too large', 'too-large')
@@ -117,6 +117,9 @@ describe('GET /api/specs/[id]', () => {
     const { body } = await get()
     expect([body.documents.stage, body.documents.changed]).toEqual(['tasks', changed])
     expect(body.slices[0]).not.toHaveProperty('dispatcherRef')
+    h.refs.main[path('plan.md')] = '# Changed'
+    const { documents } = (await get()).body
+    expect([documents.stage, documents.changed]).toEqual(['plan', true])
   })
 
   it('shows a skipped stage that still waits for a person', async () => {
@@ -245,6 +248,7 @@ describe('GET /api/specs/[id]', () => {
     ['a duplicate number', {}, ['0001-b'], 'an earlier feature has the same number'],
     ['another number', {}, ['002-b'], null],
     ['an earlier directory no longer on main', {}, ['001-gone'], null],
+    ['an earlier directory git cannot list', {}, ['001-broken'], null],
     ['its own directory gone', { featureDir: '003-gone' }, ['003-b'], 'its files are no longer in the project'],
     ['not blocked', { status: 'draft' }, ['0001-b'], null],
     ['paused with a blocked slice', { status: 'paused', slices: [blocked('S2')] }, [], null],
