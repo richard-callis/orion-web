@@ -196,6 +196,18 @@ describe('openaiRunner', () => {
     expect(await collect(openaiRunner.run(ctx()))).toEqual([{ type: 'error', error: 'OpenAI 500: boom' }])
   })
 
+  it('a failing later turn still reports the usage of the turns before it', async () => {
+    http.route('/v1/chat/completions',
+      openaiCompletion({ tool_calls: [{ id: 'c1', name: 'orion_update_task', arguments: '{}' }] }, { prompt_tokens: 5, completion_tokens: 1 }),
+      text('boom', 500),
+    )
+    const events = await collect(openaiRunner.run(ctx({ managementTools: mgmt() })))
+    expect(events.slice(-2)).toEqual([
+      { type: 'usage', inputTokens: 5, outputTokens: 1 },
+      { type: 'error', error: 'OpenAI 500: boom' },
+    ])
+  })
+
   it('pre-aborted signal → terminal [aborted] error, no request', async () => {
     const ac = new AbortController(); ac.abort()
     expect(await collect(openaiRunner.run(ctx({ signal: ac.signal })))).toEqual([
