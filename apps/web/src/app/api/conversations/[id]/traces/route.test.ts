@@ -7,7 +7,14 @@ const h = vi.hoisted(() => ({ callerId: null as string | null, findTraces: vi.fn
 vi.mock('@/lib/session-token', () => ({
   getSessionToken: async () => (h.callerId ? { sub: h.callerId } : null),
 }))
-vi.mock('@/lib/auth', () => ({ requireAdmin: async () => { throw new Error('Unauthorized') } }))
+vi.mock('@/lib/auth', () => ({
+  requireAdmin: async () => { throw new Error('Unauthorized') },
+  // Accepts any logged-in caller, so a route that only checks login fails these tests with 200.
+  requireServiceAuth: async () => {
+    if (!h.callerId) throw new Error('Unauthorized')
+    return { id: h.callerId, role: 'user' }
+  },
+}))
 vi.mock('@/lib/db', () => ({
   prisma: {
     conversation: { findUnique: async () => ({ id: 'c1', metadata: { ownerId: 'owner' } }) },

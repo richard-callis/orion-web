@@ -1,7 +1,7 @@
 /** Saving an agent must not drop the settings the caller didn't send. */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
-import { editPatch, formFromAgent } from '@/components/tasks/team/agent-form'
+import { createBody, DEFAULT_MODEL, editPatch, emptyForm, formFromAgent } from '@/components/tasks/team/agent-form'
 import type { Agent } from '@/types/tasks'
 
 const STORED = {
@@ -47,8 +47,20 @@ describe('PUT /api/agents/[id] contextConfig', () => {
     expect(saved()).toEqual({ llm: 'claude:old', allowedTools: ['read_note'], planBeforeExecute: true })
   })
 
+  it('clears every setting when contextConfig itself is null', async () => {
+    await put({ metadata: { contextConfig: null } })
+    expect(saved()).toBeNull()
+  })
+
   it.each([['a string'], [[]]])('rejects a contextConfig that is not an object: %j', async (contextConfig) => {
     expect((await put({ metadata: { contextConfig } })).status).toBe(400)
     expect(h.update).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/agents contextConfig from the create form', () => {
+  it('sends no null for settings that are off, since create stores the body as is', () => {
+    const body = JSON.parse(JSON.stringify(createBody({ ...emptyForm, name: 'A' })))
+    expect(body.metadata.contextConfig).toEqual({ llm: DEFAULT_MODEL })
   })
 })

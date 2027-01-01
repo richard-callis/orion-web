@@ -83,7 +83,8 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     const existingMeta = (existing?.metadata ?? {}) as Record<string, unknown>
     const metadata: Record<string, unknown> = { ...existingMeta, ...validatedData.metadata }
     // contextConfig merges key by key: a caller that sends some settings must not drop
-    // the others (allowedTools, planBeforeExecute, …). Only an explicit null removes one.
+    // the others (allowedTools, planBeforeExecute, …). Only an explicit null removes one;
+    // contextConfig: null itself clears them all.
     const sent = validatedData.metadata.contextConfig
     if (sent !== undefined && sent !== null) {
       if (typeof sent !== 'object' || Array.isArray(sent)) {
