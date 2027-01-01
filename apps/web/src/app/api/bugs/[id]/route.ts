@@ -14,7 +14,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
 }
 
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  await requireServiceAuth(req)
+  const caller = await requireServiceAuth(req)
+  if (caller?.role === 'readonly') return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   const parsed = await parseBodyOrError(req, UpdateBugSchema)
   if ('error' in parsed) return parsed.error
   const { data } = parsed
@@ -44,7 +45,8 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
 }
 
 export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  await requireServiceAuth(req)
+  const caller = await requireServiceAuth(req)
+  if (caller?.role === 'readonly') return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   await prisma.bug.delete({ where: { id: (await params).id } })
   return new NextResponse(null, { status: 204 })
 }
