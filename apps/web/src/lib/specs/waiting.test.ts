@@ -33,7 +33,7 @@ const CASES: [string, Partial<WaitingFacts>, WaitingForOwner][] = [
   ['blocked slice without a PR link', { status: 'blocked', stages: ALL, slices: [slice('blocked', 'stuck', null)] }, { kind: 'blocked' }],
   ['approval links the stage PR before the docs PR', { stages: [{ ...stage('spec', 'ready'), prUrl: MERGE.url }], docsPrUrl: DOCS }, { ...approve('spec'), url: MERGE.url }],
   ['approval falls back to the docs PR', { stages: [stage('spec', 'ready')], docsPrUrl: DOCS }, { ...approve('spec'), url: DOCS }],
-  ['stale stage links no PR, which has the old text', { stages: [done('spec'), { ...stage('plan', 'stale'), prUrl: MERGE.url }], docsPrUrl: DOCS }, approve('plan')],
+  ['stale stage links no PR, which may have the old text', { stages: [done('spec'), { ...stage('plan', 'stale'), prUrl: MERGE.url }], docsPrUrl: DOCS }, approve('plan')],
   ['paused', { status: 'paused', stages: [stage('spec', 'ready')] }, null],
   ['done', { status: 'done', stages: ALL, slices: [slice('merged', 'approved')] }, null],
   ['abandoned', { status: 'abandoned', stages: [stage('spec', 'stale')] }, null],
