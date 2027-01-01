@@ -50,6 +50,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       name:      data.name,
       type:      data.type ?? 'claude',
       role:      data.role ?? null,
+      description: data.description ?? null,
       createdBy: caller?.id ?? null,
       ...(data.metadata ? { metadata: data.metadata } : {}),
     }),

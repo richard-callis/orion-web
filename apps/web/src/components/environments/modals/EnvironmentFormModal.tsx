@@ -13,20 +13,20 @@ import { useConfirm } from '@/components/ui/ConfirmDialog'
 import { ModalHeader, ErrorNote, modalPanel } from '../shared'
 import type { Environment } from '../types'
 
-interface EnvForm {
+export interface EnvForm {
   name: string; type: string; description: string; gatewayUrl: string; gatewayToken: string
   kubeconfig: string; nodeIp: string; talosConfig: string
   federationRole: string; federationToken: string; spokeUrl: string; hubUrl: string
 }
 
-const EMPTY_ENV: EnvForm = {
+export const EMPTY_ENV: EnvForm = {
   name: '', type: 'cluster', description: '', gatewayUrl: '', gatewayToken: '', kubeconfig: '', nodeIp: '',
   talosConfig: '', federationRole: 'standalone', federationToken: '', spokeUrl: '', hubUrl: '',
 }
 
 const toB64 = (s: string) => btoa(unescape(encodeURIComponent(s)))
 
-function formFromEnv(env: Environment): EnvForm {
+export function formFromEnv(env: Environment): EnvForm {
   const meta = env.metadata ?? {}
   return {
     ...EMPTY_ENV,
@@ -38,6 +38,30 @@ function formFromEnv(env: Environment): EnvForm {
     federationRole: env.federationRole ?? 'standalone',
     spokeUrl: env.spokeUrl ?? '',
     hubUrl: env.hubUrl ?? '',
+  }
+}
+
+/** Request body for creating (POST) or editing (PUT) an environment. */
+export function envPayload(form: EnvForm, mode: 'create' | 'edit', env: Environment | null) {
+  const metadata: Record<string, unknown> = { ...(mode === 'edit' ? env?.metadata ?? {} : {}) }
+  if (form.type === 'cluster') {
+    if (form.nodeIp.trim()) metadata.nodeIp = form.nodeIp.trim()
+    // Stored as base64 so it can be passed straight to gateway tools
+    if (form.talosConfig.trim()) metadata.talosConfig = toB64(form.talosConfig.trim())
+  }
+  return {
+    name: form.name.trim(),
+    type: form.type,
+    description: form.description || null,
+    gatewayUrl: form.gatewayUrl || null,
+    gatewayToken: form.gatewayToken || undefined,
+    kubeconfig: form.kubeconfig.trim() ? toB64(form.kubeconfig.trim()) : undefined,
+    metadata,
+    federationRole: form.federationRole && form.federationRole !== 'standalone' ? form.federationRole : null,
+    // Blank keeps the stored token; switching to standalone clears it.
+    federationToken: form.federationRole === 'standalone' ? null : (form.federationToken || undefined),
+    spokeUrl: form.spokeUrl || null,
+    hubUrl: form.hubUrl || null,
   }
 }
 
@@ -62,26 +86,7 @@ export function EnvironmentFormModal({
     if (!form.name.trim()) { setError('Name is required'); return }
     setSaving(true); setError(null)
     try {
-      const metadata: Record<string, unknown> = { ...(mode === 'edit' ? env?.metadata ?? {} : {}) }
-      if (form.type === 'cluster') {
-        if (form.nodeIp.trim()) metadata.nodeIp = form.nodeIp.trim()
-        // Stored as base64 so it can be passed straight to gateway tools
-        if (form.talosConfig.trim()) metadata.talosConfig = toB64(form.talosConfig.trim())
-      }
-      const payload = {
-        name: form.name.trim(),
-        type: form.type,
-        description: form.description || null,
-        gatewayUrl: form.gatewayUrl || null,
-        gatewayToken: form.gatewayToken || undefined,
-        kubeconfig: form.kubeconfig.trim() ? toB64(form.kubeconfig.trim()) : undefined,
-        metadata,
-        federationRole: form.federationRole && form.federationRole !== 'standalone' ? form.federationRole : null,
-        // Blank keeps the stored token; switching to standalone clears it.
-        federationToken: form.federationRole === 'standalone' ? null : (form.federationToken || undefined),
-        spokeUrl: form.spokeUrl || null,
-        hubUrl: form.hubUrl || null,
-      }
+      const payload = envPayload(form, mode, env)
       const saved = mode === 'create'
         ? await apiFetch<Environment>('/api/environments', { method: 'POST', body: payload })
         : await apiFetch<Environment>(`/api/environments/${env!.id}`, { method: 'PUT', body: payload })
@@ -138,7 +143,8 @@ export function EnvironmentFormModal({
           <Select id={f('type')} value={form.type} onChange={set('type')}>
             <option value="cluster">Cluster (kubectl)</option>
             <option value="docker">Docker Node</option>
-            <option value="remote">Remote / Other</option>
+            <option value="localhost">Localhost</option>
+            {!['cluster', 'docker', 'localhost'].includes(form.type) && <option value={form.type} disabled>{form.type}</option>}
           </Select>
         </div>
         <div>

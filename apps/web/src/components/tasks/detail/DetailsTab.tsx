@@ -4,7 +4,7 @@ import type { Agent, Task } from '@/types/tasks'
 import { Input } from '../../ui/Input'
 import { Select } from '../../ui/Select'
 import { Textarea } from '../../ui/Textarea'
-import { fieldLabelClass, priorityConfig, statusConfig, taskFieldClass, type SimpleUser } from '../task-config'
+import { fieldLabelClass, priorityConfig, priorityInfo, statusConfig, taskFieldClass, type SimpleUser } from '../task-config'
 import { DependenciesTab } from './DependenciesTab'
 
 interface Props {
@@ -23,19 +23,18 @@ export function DetailsTab({ task, tasks, agents, users, columns, onUpdate }: Pr
   const [title, setTitle]       = useState(task.title)
   const [desc, setDesc]         = useState(task.description ?? '')
   const [plan, setPlan]         = useState(task.plan ?? '')
-  const [priority, setPriority] = useState(task.priority)
 
   // Reset the edit buffers when a different task is shown.
   useEffect(() => {
     setTitle(task.title)
     setDesc(task.description ?? '')
     setPlan(task.plan ?? '')
-    setPriority(task.priority)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only on task switch, not on every save
   }, [task.id])
 
   const activeAgents = agents.filter(a => !(a.metadata as Record<string, unknown> | null)?.archived)
-  const saveDetail = () => onUpdate({ title, description: desc || null, priority })
+  // Priority saves on change; resending an old value the API refuses would fail the whole edit.
+  const saveDetail = () => onUpdate({ title, description: desc || null })
 
   return (
     <>
@@ -46,9 +45,10 @@ export function DetailsTab({ task, tasks, agents, users, columns, onUpdate }: Pr
       </div>
       <div>
         <label htmlFor={ids.priority} className={fieldLabelClass}>Priority</label>
-        <Select id={ids.priority} value={priority}
-          onChange={e => { setPriority(e.target.value); onUpdate({ priority: e.target.value }) }}
+        <Select id={ids.priority} value={task.priority}
+          onChange={e => onUpdate({ priority: e.target.value })}
           className={taskFieldClass}>
+          {!priorityConfig[task.priority] && <option value={task.priority} disabled>{priorityInfo(task.priority).label}</option>}
           {Object.entries(priorityConfig).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
         </Select>
       </div>

@@ -47,6 +47,12 @@ describe('PUT /api/agents/[id] contextConfig', () => {
     expect(saved()).toEqual({ llm: 'claude:old', allowedTools: ['read_note'], planBeforeExecute: true })
   })
 
+  it('clears the role and model settings of a "human" agent, and keeps other metadata', async () => {
+    const res = await put({ type: 'human', role: null, description: 'Does things', metadata: null })
+    expect(res.status).toBe(200)
+    expect(h.update.mock.calls[0][0].data).toEqual({ type: 'human', role: null, description: 'Does things', metadata: { systemPrompt: 'p' } })
+  })
+
   it('clears every setting when contextConfig itself is null', async () => {
     await put({ metadata: { contextConfig: null } })
     expect(saved()).toBeNull()
