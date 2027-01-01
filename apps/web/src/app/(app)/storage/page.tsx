@@ -68,7 +68,7 @@ export default async function StoragePage() {
         {[
           { label: 'Healthy',  count: healthy,  color: 'text-status-healthy border-status-healthy/30' },
           { label: 'Degraded', count: degraded, color: 'text-status-warning border-status-warning/30' },
-          { label: 'Faulted',  count: faulted,  color: 'text-status-error border-status-error/30' },
+          { label: 'Faulted',  count: faulted,  color: faulted > 0 ? 'text-status-error border-status-error/30' : 'text-text-muted border-border-subtle' },
           { label: 'Unknown',  count: unknown,  color: 'text-text-muted border-border-subtle' },
         ].map(({ label, count, color }) => (
           <div key={label} className={`rounded-lg border bg-bg-card p-4 ${color}`}>
