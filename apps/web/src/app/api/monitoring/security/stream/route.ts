@@ -13,7 +13,7 @@
  * Supported channels:
  *   - events: new SecurityEvent rows
  *   - incidents: new/updated Incident rows
- *   - approvals: new/denied ActionAudit rows (tier=approve, pending)
+ *   - approvals: new/denied ActionAudit rows (tier=approve or escalate, pending)
  *   - sources: SourceHealth + EnvironmentSourceHealth health changes
  */
 
@@ -184,7 +184,7 @@ async function getInitialEvents(
     case 'approvals': {
       const audits = await prismaClient.actionAudit.findMany({
         where: {
-          tier: 'approve',
+          tier: { in: ['approve', 'escalate'] },
           status: 'pending',
         },
         orderBy: { createdAt: 'desc' },

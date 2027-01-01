@@ -13,7 +13,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
-import { gatewayExecutor } from '@/lib/security/action-service'
+import { gatewayExecutor, isRunnable } from '@/lib/security/action-service'
 import { z } from 'zod'
 
 export const dynamic = 'force-dynamic'
@@ -68,6 +68,11 @@ export async function POST(
   if (audit.tier === 'escalate' && action === 'approve'
     && (confirm?.actionType !== audit.actionType || confirm.target !== audit.target)) {
     return NextResponse.json({ error: 'Escalated actions need a second confirmation naming the action and target' }, { status: 400 })
+  }
+
+  // Refuse before the CAS: an attempt that cannot run would consume the row.
+  if (action === 'approve' && !isRunnable(audit.actionType, audit.environmentId)) {
+    return NextResponse.json({ error: 'Orion cannot run this action (no environment or no executor). Handle it by hand, then deny with a note.' }, { status: 409 })
   }
 
   // Atomic CAS: only transition if still pending. Prevents double-execution

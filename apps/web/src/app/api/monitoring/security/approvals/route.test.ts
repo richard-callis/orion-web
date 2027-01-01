@@ -24,10 +24,12 @@ const actionAudit_update = vi.fn(async (args: { data: Record<string, unknown> })
 // Atomic compare-and-set used by the POST route: only transitions a 'pending' row.
 const actionAudit_updateMany = vi.fn(async (_args: unknown) => ({ count: 0 }))
 const containmentRequest_findMany = vi.fn(async (_args: unknown) => [] as unknown[])
+const agent_findMany = vi.fn(async (_args: unknown) => [] as unknown[])
 const gatewayExecutorMock = vi.fn(async (..._a: unknown[]) => ({ success: true, result: 'ok' }))
 
 vi.mock('@/lib/db', () => ({
   prisma: {
+    agent: { findMany: (...a: unknown[]) => agent_findMany(a[0]) },
     containmentRequest: {
       findMany: (...a: unknown[]) => containmentRequest_findMany(a[0]),
     },
@@ -40,7 +42,8 @@ vi.mock('@/lib/db', () => ({
   },
 }))
 
-vi.mock('@/lib/security/action-service', () => ({
+vi.mock('@/lib/security/action-service', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/security/action-service')>(),
   gatewayExecutor: (...a: unknown[]) => gatewayExecutorMock(...a),
 }))
 
@@ -65,6 +68,7 @@ function buildReq(url: string, init?: { body?: unknown }): NextRequest {
 beforeEach(() => {
   actionAudit_findMany.mockReset().mockResolvedValue([])
   containmentRequest_findMany.mockReset().mockResolvedValue([])
+  agent_findMany.mockReset().mockResolvedValue([])
   actionAudit_findUnique.mockReset().mockResolvedValue(null)
   actionAudit_update.mockReset().mockResolvedValue({})
   // Simulate the DB: the CAS only matches while the row is still 'pending'.
@@ -134,7 +138,7 @@ describe('POST /api/monitoring/security/approvals/[id] — accepts pending only 
       status: 'pending', // ← post-B3 starting state
       incidentId: null,
       payload: {},
-      environmentId: null,
+      environmentId: 'env-1',
     })
     actionAudit_update.mockImplementation(async (args: { data: Record<string, unknown> }) => ({
       id: 'audit-1',
@@ -175,7 +179,7 @@ describe('POST /api/monitoring/security/approvals/[id] — accepts pending only 
       status: 'denied', // a terminal state — must not be accepted as pending
       incidentId: null,
       payload: {},
-      environmentId: null,
+      environmentId: 'env-1',
     })
 
     const res = await decideApproval(
@@ -199,7 +203,7 @@ describe('POST /api/monitoring/security/approvals/[id] — accepts pending only 
       status: 'pending',
       incidentId: null,
       payload: {},
-      environmentId: null,
+      environmentId: 'env-1',
     })
     actionAudit_update.mockImplementation(async (args: { data: Record<string, unknown> }) => ({
       id: 'audit-1',
@@ -256,11 +260,35 @@ describe('GET approvals — everything that waits for a person', () => {
 
   it('lists pending containment requests with their environment', async () => {
     containmentRequest_findMany.mockResolvedValue([
-      { id: 'c1', action: 'isolate_host', incident: { rootCauseSummary: 'brute force', environment: { name: 'lab' } } },
+      { id: 'c1', action: 'isolate_host', requestedBy: 'agent-1', incident: { rootCauseSummary: 'brute force', hostKey: 'host-1', attackerKey: '10.0.0.9', severity: 80, status: 'open', environment: { name: 'lab' } } },
+      { id: 'c2', action: 'isolate_host', requestedBy: 'warden', incident: { environment: null } },
     ])
+    agent_findMany.mockResolvedValue([{ id: 'agent-1', name: 'Warden' }])
     const body = await (await listApprovals(buildReq('http://x/api'))).json()
     expect(where(containmentRequest_findMany).status).toBe('pending')
-    expect(body.containment).toEqual([{ id: 'c1', action: 'isolate_host', summary: 'brute force', environment: 'lab' }])
+    expect(body.containment[0]).toEqual({
+      id: 'c1', action: 'isolate_host', requestedBy: 'Warden', summary: 'brute force', environment: 'lab',
+      hostKey: 'host-1', attackerKey: '10.0.0.9', severity: 80, incidentStatus: 'open',
+    })
+    expect(body.containment[1].requestedBy).toBe('warden')
+  })
+
+  it.each([[100, false], [101, true]])('returns at most 100 of each and says when %i rows are cut', async (n, truncated) => {
+    actionAudit_findMany.mockResolvedValue(Array.from({ length: n }, (_, i) => ({ id: `a${i}`, incident: null })))
+    const body = await (await listApprovals(buildReq('http://x/api'))).json()
+    expect(actionAudit_findMany.mock.calls[0]?.[0]).toMatchObject({ take: 101 })
+    expect(containmentRequest_findMany.mock.calls[0]?.[0]).toMatchObject({ take: 101 })
+    expect(body).toMatchObject({ count: 100, truncated })
+  })
+
+  it('marks which rows Orion can run', async () => {
+    actionAudit_findMany.mockResolvedValue([
+      { actionType: 'firewall_block', environmentId: 'env-1' },
+      { actionType: 'firewall_block', environmentId: null },
+      { actionType: 'suppression_add', environmentId: 'env-1' },
+    ].map(r => ({ ...r, incident: null })))
+    const body = await (await listApprovals(buildReq('http://x/api'))).json()
+    expect(body.pending.map((p: { runnable: boolean }) => p.runnable)).toEqual([true, false, false])
   })
 
   it('is admin only', async () => {
@@ -298,6 +326,17 @@ describe('POST approvals/[id] — escalate tier', () => {
     expect((await decide({ action: 'approve', confirm })).status).toBe(409)
     expect(gatewayExecutorMock).not.toHaveBeenCalled()
   })
+
+  it.each([{ environmentId: null }, { actionType: 'infra_wipe' }])(
+    'keeps a row Orion cannot run pending, and lets it be denied (%j)', async (over) => {
+      const blocked = { ...row, ...over }
+      actionAudit_findUnique.mockResolvedValue(blocked)
+      const res = await decide({ action: 'approve', confirm: { actionType: blocked.actionType, target: row.target } })
+      expect(res.status).toBe(409)
+      expect(actionAudit_updateMany).not.toHaveBeenCalled()
+      expect(gatewayExecutorMock).not.toHaveBeenCalled()
+      expect((await (await decide({ action: 'deny' })).json()).status).toBe('denied')
+    })
 
   it('can be denied without the second confirmation', async () => {
     expect((await (await decide({ action: 'deny' })).json()).status).toBe('denied')
