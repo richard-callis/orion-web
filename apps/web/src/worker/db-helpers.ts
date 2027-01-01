@@ -23,8 +23,9 @@ export async function logTaskEvent(taskId: string, eventType: string, content: s
   await prisma.taskEvent.create({ data: { taskId, eventType, content, agentId: agentId ?? null } }).catch(e => err(`[worker] logTaskEvent failed for task ${taskId}: ${e instanceof Error ? e.message : e}`))
 }
 
-export async function postToFeed(agentId: string, content: string, taskId?: string) {
-  await prisma.agentMessage.create({
+/** Best effort: returns false, rather than throwing, when the entry could not be written. */
+export async function postToFeed(agentId: string, content: string, taskId?: string): Promise<boolean> {
+  return prisma.agentMessage.create({
     data: {
       agentId,
       channel:     'agent-feed',
@@ -32,7 +33,7 @@ export async function postToFeed(agentId: string, content: string, taskId?: stri
       messageType: 'task_update',
       threadId:    taskId,
     },
-  }).catch(() => {})
+  }).then(() => true, () => false)
 }
 
 /**
