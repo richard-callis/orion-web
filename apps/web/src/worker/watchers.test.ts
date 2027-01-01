@@ -42,7 +42,9 @@ beforeEach(() => {
   m.update.mockResolvedValue({})
   m.check.mockResolvedValue({ allowed: true })
   m.reserve.mockResolvedValue(100)
-  m.fresh.mockResolvedValue(null)
+  // The re-read before a run finds the agent as it was listed.
+  m.fresh.mockImplementation(async ({ where }) =>
+    (await m.agents.mock.results.at(-1)?.value)?.find((a: { id: string }) => a.id === where.id) ?? null)
   m.feed.mockResolvedValue(true)
   runningWatchers.clear()
 })
@@ -85,6 +87,7 @@ describe('runWatchers', () => {
     await runWatchers()
     expect(m.run).not.toHaveBeenCalled()
     expect(m.feed).toHaveBeenCalledTimes(1)
+    expect(m.update).toHaveBeenCalledTimes(1)
     expect(m.feed.mock.calls[0][1]).toContain('Daily token budget exceeded')
     expect(m.feed.mock.calls[0][1]).toContain('Runs resume at 00:00 UTC or when an admin raises the budget.')
     expect(agent.metadata).not.toHaveProperty('watcherLastRun')
@@ -100,7 +103,7 @@ describe('runWatchers', () => {
     await runWatchers()
     expect(m.run).not.toHaveBeenCalled()
     expect(m.feed).not.toHaveBeenCalled()
-    expect(m.update.mock.calls[0][0].data.metadata).not.toHaveProperty('watcherLastRun')
+    expect(m.update).not.toHaveBeenCalled()
   })
 
   it('remembers the day and the month notice separately', async () => {
@@ -125,17 +128,46 @@ describe('runWatchers', () => {
     expect(m.feed).toHaveBeenCalledTimes(2)
   })
 
+  type Meta = ReturnType<typeof watcher>['metadata']
+  const edited = (meta: Meta, change: object) => ({ metadata: { ...meta, ...change } })
+  const configured = (meta: Meta, change: object) => edited(meta, { contextConfig: { ...meta.contextConfig, ...change } })
+
   it.each([
-    ['archived', { archived: true }],
-    ['run by a later cycle', { watcherLastRun: Date.now() }],
-  ])('leaves alone a watcher that was %s after this cycle listed it', async (_, change) => {
+    ['archived', (meta: Meta) => edited(meta, { archived: true })],
+    ['run by a later cycle', (meta: Meta) => edited(meta, { watcherLastRun: Date.now() })],
+    ['deleted', () => null],
+    ['switched off as persistent', (meta: Meta) => configured(meta, { persistent: false })],
+    ['left without a watch prompt', (meta: Meta) => configured(meta, { watchPrompt: ' ' })],
+  ])('leaves alone a watcher that was %s after this cycle listed it', async (_, now) => {
     const agent = watcher('w', 'ext:chat')
     m.agents.mockResolvedValue([agent])
-    m.fresh.mockResolvedValue({ metadata: { ...agent.metadata, ...change } })
+    m.fresh.mockResolvedValue(now(agent.metadata))
     await runWatchers()
     expect(m.run).not.toHaveBeenCalled()
     expect(m.update).not.toHaveBeenCalled()
     expect([...runningWatchers]).toEqual([])
+  })
+
+  it('runs with the prompts and model the agent has now, not those of the list', async () => {
+    const agent = watcher('w', 'ext:old')
+    m.agents.mockResolvedValue([agent])
+    m.fresh.mockResolvedValue(edited(agent.metadata, {
+      systemPrompt: 'new rules',
+      contextConfig: { ...agent.metadata.contextConfig, llm: 'ext:new', watchPrompt: 'look again' },
+    }))
+    m.resolve.mockImplementation(async (llm: string) => llm)
+    await runWatchers()
+    const ctx = m.run.mock.calls[0][0]
+    expect(ctx.modelId).toBe('ext:new')
+    expect(ctx.systemPrompt).toContain('new rules')
+    expect(ctx.taskDescription).toContain('look again')
+  })
+
+  it('runs the agent as listed when the re-read fails', async () => {
+    m.agents.mockResolvedValue([watcher('w', 'ext:chat')])
+    m.fresh.mockRejectedValue(new Error('connection lost'))
+    await runWatchers()
+    expect(m.run).toHaveBeenCalledTimes(1)
   })
 
   it('does not repeat a notice a later cycle posted while this one was held up', async () => {

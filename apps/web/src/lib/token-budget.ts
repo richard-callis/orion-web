@@ -183,28 +183,29 @@ export async function checkAgentBudget(
       : null,
   ])
 
-  if (dayAgg && agent.tokenBudgetDay != null) {
-    const recorded = (dayAgg._sum.inputTokens ?? 0) + (dayAgg._sum.outputTokens ?? 0)
-    if (recorded + inflight >= agent.tokenBudgetDay) {
-      if (recorded < agent.tokenBudgetDay) return reserved
-      return {
-        allowed: false,
-        period: 'day',
-        reason: `Daily token budget exceeded (used ${recorded.toLocaleString()} / limit ${agent.tokenBudgetDay.toLocaleString()})`,
-      }
+  const dayRecorded = (dayAgg?._sum.inputTokens ?? 0) + (dayAgg?._sum.outputTokens ?? 0)
+  const monthRecorded = (monthAgg?._sum.inputTokens ?? 0) + (monthAgg?._sum.outputTokens ?? 0)
+
+  // Recorded spend first, and the month before the day: it is the one that blocks longer.
+  if (agent.tokenBudgetMonth != null && monthRecorded >= agent.tokenBudgetMonth) {
+    return {
+      allowed: false,
+      period: 'month',
+      reason: `Monthly token budget exceeded (used ${monthRecorded.toLocaleString()} / limit ${agent.tokenBudgetMonth.toLocaleString()})`,
     }
   }
-
-  if (monthAgg && agent.tokenBudgetMonth != null) {
-    const recorded = (monthAgg._sum.inputTokens ?? 0) + (monthAgg._sum.outputTokens ?? 0)
-    if (recorded + inflight >= agent.tokenBudgetMonth) {
-      if (recorded < agent.tokenBudgetMonth) return reserved
-      return {
-        allowed: false,
-        period: 'month',
-        reason: `Monthly token budget exceeded (used ${recorded.toLocaleString()} / limit ${agent.tokenBudgetMonth.toLocaleString()})`,
-      }
+  if (agent.tokenBudgetDay != null && dayRecorded >= agent.tokenBudgetDay) {
+    return {
+      allowed: false,
+      period: 'day',
+      reason: `Daily token budget exceeded (used ${dayRecorded.toLocaleString()} / limit ${agent.tokenBudgetDay.toLocaleString()})`,
     }
+  }
+  if (
+    (agent.tokenBudgetDay != null && dayRecorded + inflight >= agent.tokenBudgetDay) ||
+    (agent.tokenBudgetMonth != null && monthRecorded + inflight >= agent.tokenBudgetMonth)
+  ) {
+    return reserved
   }
 
   return { allowed: true }

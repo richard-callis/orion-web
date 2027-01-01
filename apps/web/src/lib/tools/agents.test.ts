@@ -52,7 +52,9 @@ describe('orion_update_agent', () => {
     ['an agent on another', { agentId: 'me' }, { allowedTools: ['a'] }],
     ['an admin', { userId: 'admin' }, { metadata: { contextConfig: { allowedTools: ['a'] } } }],
   ])('says it cannot change a tool list or contextConfig: %s', async (_, who, change) => {
-    expect(await rewrite(who, change)).toContain('cannot change a tool list or contextConfig. Nothing was updated')
+    const out = await rewrite(who, change)
+    expect(out).toContain('cannot change a tool list or contextConfig. Nothing was updated')
+    expect(out).toContain('PUT /api/agents/<id>')
     expect(agent.update).not.toHaveBeenCalled()
   })
 
@@ -107,6 +109,14 @@ describe('orion_create_agent', () => {
     ['is not an admin', { userId: 'user' }],
   ])('refuses a tool list from a caller that %s', async (_, who) => {
     expect(await create(['a'], who)).toContain('Nothing was created')
+    expect(agent.create).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['names no one', {}],
+    ['is a deleted agent', { agentId: 'gone' }],
+  ])('creates nothing, even without a tool list, for a caller that %s', async (_, who) => {
+    expect(await create(undefined, who)).toContain('Nothing was created')
     expect(agent.create).not.toHaveBeenCalled()
   })
 

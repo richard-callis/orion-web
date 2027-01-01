@@ -25,4 +25,14 @@ describe('checkAgentBudget', () => {
     m.inflight.mockResolvedValueOnce('50000')
     expect(await checkAgentBudget('a')).toEqual({ allowed: false, reason: 'Token budget is reserved by runs in progress' })
   })
+
+  it.each([
+    ['both are used up', 10, null],
+    ['runs in progress hold the day budget and the month one is used up', 1_000, '50000'],
+  ])('names the month when %s', async (_, tokenBudgetDay, inflight) => {
+    m.agent.mockResolvedValue({ tokenBudgetDay, tokenBudgetMonth: 10 })
+    m.used.mockResolvedValue({ _sum: { inputTokens: 8, outputTokens: 2 } })
+    m.inflight.mockResolvedValueOnce(inflight)
+    expect(await checkAgentBudget('a')).toMatchObject({ allowed: false, period: 'month' })
+  })
 })

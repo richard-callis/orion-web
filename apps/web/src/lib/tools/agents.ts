@@ -107,10 +107,12 @@ async function handleCreateAgent(args: unknown, ctx: ToolExecutionContext): Prom
   const contextConfig: Record<string, unknown> = { ...legacyCfg, llm: resolvedLlm, persistent: spec.persistent ?? legacyCfg.persistent ?? false }
 
   // An agent with a tool list (contextConfig.allowedTools) cannot hand out a longer one.
-  // A caller that is not a known agent may set a list only as an admin: fail closed.
+  // Fail closed: a caller that is neither a known agent nor a signed-in person creates
+  // nothing (no list means no limit), and a person may set a list only as an admin.
   const caller = ctx.agentId
     ? await ctx.prisma.agent.findUnique({ where: { id: ctx.agentId }, select: { metadata: true } })
     : null
+  if (!caller && (ctx.agentId || !ctx.userId)) return 'Error: the calling agent is not known. Nothing was created.'
   const own = (caller?.metadata as { contextConfig?: { allowedTools?: unknown } } | null)?.contextConfig?.allowedTools
   const refusal = 'Error: an agent cannot create an agent with tools it does not have itself. Nothing was created. Omit metadata.contextConfig.allowedTools to give the new agent your own list, or pass a subset of it.'
   let limited = false
@@ -151,7 +153,7 @@ async function handleUpdateAgent(args: unknown, ctx: ToolExecutionContext): Prom
   // Checked on the raw arguments: the schema would drop these and report success.
   const raw = parseArgs(args)
   if (['contextConfig', 'allowedTools', 'metadata'].some((key) => raw[key] != null)) {
-    return 'Error: this tool cannot change a tool list or contextConfig. Nothing was updated. An admin changes them through the agent API (PATCH /api/agents/<id>).'
+    return 'Error: this tool cannot change a tool list or contextConfig. Nothing was updated. An admin changes them through the agent API (PUT /api/agents/<id>).'
   }
 
   const spec = parseToolArgs(UpdateAgentArgs, args)
