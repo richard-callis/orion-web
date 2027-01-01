@@ -1,15 +1,16 @@
-import { NextResponse } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
-import { requireServiceAuth } from '@/lib/auth'
-import { NextRequest } from 'next/server'
+import { assertConversationOwner } from '@/lib/conversation-owner'
 
 export const dynamic = 'force-dynamic'
 
 // GET /api/conversations/[id]/traces — Get trace timeline for a conversation
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  try { await requireServiceAuth(req) } catch { return NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
+  const { id } = await params
+  const check = await assertConversationOwner(req, id)
+  if (check instanceof NextResponse) return check
   const traces = await prisma.agentTrace.findMany({
-    where: { conversationId: (await params).id },
+    where: { conversationId: id },
     orderBy: { step: 'asc' },
   })
   return NextResponse.json(traces)

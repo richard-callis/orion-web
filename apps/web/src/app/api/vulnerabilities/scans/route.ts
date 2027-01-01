@@ -1,7 +1,7 @@
 export const dynamic = 'force-dynamic'
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
-import { requireAuth } from '@/lib/auth'
+import { requireAuth, requireWriteAccess } from '@/lib/auth'
 import { z } from 'zod'
 import { runDailyScan, summarizeScan } from '@/jobs/security-scan-vulns'
 
@@ -23,8 +23,9 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
-  try { await requireAuth() } catch {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  try { await requireWriteAccess() } catch (e) {
+    const forbidden = (e as Error).message === 'Forbidden'
+    return NextResponse.json({ error: forbidden ? 'Forbidden' : 'Unauthorized' }, { status: forbidden ? 403 : 401 })
   }
 
   let body: unknown
