@@ -1,0 +1,27 @@
+{
+  "specKit": {
+    "version": "1.4.5",
+    "tag": "v1.4.5",
+    "commit": "6ba8beefff8d6408cadd62038e92d459093e33a8",
+    "source": "https://github.com/github/spec-kit"
+  },
+  "integration": {
+    "key": "claude",
+    "options": "--events false --no-model-invocation"
+  },
+  "extensions": [
+    {
+      "id": "bug",
+      "version": "1.0.2"
+    }
+  ],
+  "presets": [
+    {
+      "id": "factory",
+      "version": "1.0.0"
+    }
+  ],
+  "requires": {
+    "python": "python3 with PyYAML (preset composition)"
+  }
+}
