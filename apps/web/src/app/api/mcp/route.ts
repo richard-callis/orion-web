@@ -21,6 +21,7 @@ import { resolveAgentGateway, type AgentGateway } from '@/lib/agent-gateway'
 import { validateArgsAgainstSchema } from '@/lib/tool-args-validation'
 import type { GatewayTool } from '@/lib/agent-runner/types'
 import { checkToolPermission } from '@/lib/tool-permissions'
+import { allowedToolsOf, listAllows } from '@/lib/agent-allowed-tools'
 import { prisma } from '@/lib/db'
 import { decryptStrict } from '@/lib/encryption'
 // Side-effect import: ensures ALL tools are registered (core + Warden SIEM + GitHub),
@@ -120,10 +121,7 @@ export async function POST(req: NextRequest) {
     }
 
     agentId = agent.id
-    const allowed = (agent.metadata as { contextConfig?: { allowedTools?: unknown } } | null)?.contextConfig?.allowedTools
-    if (Array.isArray(allowed)) {
-      agentAllowedTools = allowed.filter((t): t is string => typeof t === 'string')
-    }
+    agentAllowedTools = allowedToolsOf(agent.metadata)
   } else if (!usedLegacyToken) {
     // No agentId and token didn't match the legacy env var — reject
     return NextResponse.json(
@@ -186,9 +184,7 @@ export async function POST(req: NextRequest) {
           .filter(t => !getToolDefinition(t.name))
           .map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })),
       ]
-      if (agentAllowedTools) {
-        tools = tools.filter(t => agentAllowedTools!.includes(t.name))
-      }
+      tools = tools.filter(t => listAllows(agentAllowedTools, t.name))
       return ok(id, { tools })
     }
 
@@ -201,7 +197,7 @@ export async function POST(req: NextRequest) {
       if (!toolName) return err(id, -32602, 'Missing required param: name')
 
       // Per-agent tool allowlist enforcement — reject tools not in the agent's allowedTools.
-      if (agentAllowedTools && !agentAllowedTools.includes(toolName)) {
+      if (!listAllows(agentAllowedTools, toolName)) {
         return ok(id, {
           content: [{ type: 'text', text: `Error: Tool '${toolName}' is not permitted for this agent.` }],
           isError: true,

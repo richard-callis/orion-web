@@ -3,6 +3,8 @@ import { createRunner } from '@/lib/agent-runner'
 import type { TaskRunContext } from '@/lib/agent-runner'
 import { retrieveKnowledgeContext } from '@/lib/embeddings'
 import { MANAGEMENT_TOOL_DEFS, executeManagedTool } from '@/lib/management-tools'
+import { getToolDefinition } from '@/lib/tool-registry'
+import { allowedToolsOf } from '@/lib/agent-allowed-tools'
 import { getSystemRooms } from '@/lib/seed-system-epic'
 import { getPrompt } from '@/lib/system-prompts'
 import { resolveAgentGateway } from '@/lib/agent-gateway'
@@ -195,9 +197,12 @@ export async function runWatchers() {
         : ''
 
       // Inject tool awareness preamble into watcher system prompt — same as task runner
+      // Name only what this watcher may run. A listed name that ORION doesn't register is a gateway tool.
+      const allowed = allowedToolsOf(meta)
+      const gatewayListed = !allowed || allowed.some(n => !getToolDefinition(n))
       const watcherToolList = [
-        ...managementToolLines(),
-        ...(gateway ? ['- (gateway tools available: kubectl_get, shell_exec, and others connected via environment gateway)'] : []),
+        ...managementToolLines(allowed),
+        ...(gateway && gatewayListed ? ['- (gateway tools available: kubectl_get, shell_exec, and others connected via environment gateway)'] : []),
       ].join('\n')
       const watcherToolsPreamble = await getPrompt('system.task-runner-tools')
       const watcherInjectedPreamble = watcherToolsPreamble.replace('{{toolList}}', watcherToolList)

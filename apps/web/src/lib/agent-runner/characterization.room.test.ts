@@ -153,7 +153,7 @@ describe('callOpenAIChat (room)', () => {
     const outputs = h.prisma.chatMessage.create.mock.calls.map(c => (c[0] as { data: { attachments: { output: string } } }).data.attachments.output)
     expect(outputs).toEqual([
       'Permission denied: no grant. An admin can grant access under Admin → Agents → Tool Permissions.',
-      "Permission denied: tool 'list_tools' is not in this agent's allowed tool list. An admin can grant access under Admin → Agents → Tool Permissions.",
+      'Permission denied: `list_tools` is outside agent "Bot"\'s allowed tool list. An admin can change metadata.contextConfig.allowedTools of this agent (PUT /api/agents/:id).',
     ])
     // Only the allowlisted tool is offered
     expect((http.callsTo('/v1/chat/completions')[0].body as { tools: Array<{ function: { name: string } }> }).tools.map(t => t.function.name)).toEqual(['orion_list_secrets'])
@@ -167,7 +167,27 @@ describe('callOpenAIChat (room)', () => {
     await callOpenAIChat('Bot', 'P', [], [], 'x', 'm', 'http://llm.test', null, { ...toolCtx, allowedTools: new Set<string>() })
     expect(h.executeRegisteredTool).not.toHaveBeenCalled()
     const second = http.callsTo('/v1/chat/completions')[1].body as { messages: Array<{ content: string }> }
-    expect(second.messages.at(-1)!.content).toContain("'zzz_nothing' is not in this agent's allowed tool list")
+    expect(second.messages.at(-1)!.content).toContain('`zzz_nothing` is outside agent "Bot"\'s allowed tool list')
+  })
+
+  it('a listed but unknown name gets only the offered tools back, not the catalog', async () => {
+    http.route('/v1/chat/completions',
+      openaiCompletion({ tool_calls: [{ id: 'a', name: 'zzz_nothing', arguments: '{}' }] }),
+      openaiCompletion({ content: 'done' }),
+    )
+    await callOpenAIChat('Bot', 'P', [], [], 'x', 'm', 'http://llm.test', null, { ...toolCtx, allowedTools: new Set(['orion_list_secrets', 'zzz_nothing']) })
+    expect(h.executeRegisteredTool).not.toHaveBeenCalled()
+    const second = http.callsTo('/v1/chat/completions')[1].body as { messages: Array<{ content: string }> }
+    expect(second.messages.at(-1)!.content).toContain('- orion_list_secrets: list secrets')
+    expect(second.messages.at(-1)!.content).not.toContain('delete_secret')
+  })
+
+  it('summarises only listed gateway tools in the prompt', async () => {
+    http.route('/v1/chat/completions', openaiCompletion({ content: 'ok' }))
+    const gwTools = [{ name: 'kubectl_get', description: 'get', category: 'kube', inputSchema: { type: 'object' } }]
+    await callOpenAIChat('Bot', 'P', [], [], 'x', 'm', 'http://llm.test', null, { ...toolCtx, allowedTools: new Set(['orion_list_secrets']) }, null, gwTools)
+    const body = http.callsTo('/v1/chat/completions')[0].body as { messages: Array<{ content: string }> }
+    expect(body.messages[0].content).not.toContain('Gateway Tool Categories')
   })
 
   it('fake tool call written as prose → correction turn', async () => {
@@ -272,6 +292,12 @@ describe('callClaude (room)', () => {
     expect(body.prompt).toBe('Alice: hi team\nBot: hello\n\nAlice: hi')
     expect(body).toMatchObject({ agentId: 'agent-1', roomId: 'room-1', maxTurns: 6, model: 'claude-x' })
     expect(String(body.systemPrompt)).toContain('## ORION Tools')
+  })
+
+  it('an agent with a tool list gets no CLI built-ins', async () => {
+    http.route('/run/collect', json({ text: 'x' }))
+    await callClaude('Bot', 'P', [], [], 'hi', 'claude-x', true, 'agent-1', 'room-1', undefined, new Set(['orion_list_secrets']))
+    expect(http.callsTo('/run/collect')[0].body).toMatchObject({ agentId: 'agent-1', allowedTools: [] })
   })
 
   it('reported usage wins over the estimate', async () => {

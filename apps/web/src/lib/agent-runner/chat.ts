@@ -12,7 +12,7 @@ import { executeRegisteredTool } from '../tool-registry'
 import { validateToolCallArgs } from '../tool-args-validation'
 import { MANAGEMENT_TOOL_DEFS } from '../management-tools'
 import { checkChatToolPermission } from '../chat-tool-policy'
-import { listAllows } from '../agent-allowed-tools'
+import { listAllows, outsideListReason } from '../agent-allowed-tools'
 import type { GatewayClient } from './gateway-client'
 import { runToolLoop, type LoopEvent, type RunCapAccounting } from './engine/loop'
 import type { ChatProvider, EngineMessage, ToolCallRequest, ToolSpec } from './engine/types'
@@ -180,7 +180,7 @@ function parseArgs(argsRaw: string): Record<string, unknown> {
 export async function runChatTool(call: ToolCallRequest, ctx: ChatToolContext): Promise<string> {
   let args = parseArgs(call.argsRaw)
   const list = ctx.agent?.allowedTools
-  if (!listAllows(list, call.name)) return `Permission denied: \`${call.name}\` is outside this agent's allowed tool list.`
+  if (!listAllows(list, call.name)) return `Permission denied: ${outsideListReason(call.name)}`
 
   if (ctx.validate) {
     const validation = validateToolCallArgs(call.name, args, ctx.gatewaySchemas ?? new Map())
@@ -202,9 +202,8 @@ export async function runChatTool(call: ToolCallRequest, ctx: ChatToolContext): 
       environmentId: ctx.environmentId,
       conversationId: ctx.conversationId,
       prisma,
-      // A sub-agent must run as the listed agent to stay inside its list. No
-      // environment: a sub-agent started from chat gets no gateway.
-      ...(list && call.name === 'spawn_agent' && { agentId: ctx.agent?.id, environmentId: undefined }),
+      // No Agent.id to carry the list, so pass it on: spawn_agent holds its sub-agent to it.
+      allowedTools: list,
     })
   }
   if (ctx.gateway && ctx.environmentId) {

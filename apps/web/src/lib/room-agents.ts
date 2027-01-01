@@ -45,6 +45,7 @@ import { createOpenAIProvider } from './agent-runner/engine/providers/openai'
 import { runToolLoop, type LoopUsage, type LoopEndReason } from './agent-runner/engine/loop'
 import { ProviderHttpError, type EngineMessage, type ToolCallRequest, type ToolSpec } from './agent-runner/engine/types'
 import { validateArgsAgainstSchema } from './tool-args-validation'
+import { allowedToolsOf, outsideListReason, isOutsideListReason } from './agent-allowed-tools'
 
 // ── LLM provider retry (transient network/5xx only) ───────────────────────────
 
@@ -260,6 +261,7 @@ export async function callClaude(
   agentId?: string,
   roomId?: string,
   activeGoal?: string,
+  allowedTools?: Set<string>,
 ): Promise<{ text: string | null; error?: string; inputTokens: number; outputTokens: number }> {
   // Always enable MCP when in a room context — Claude should have the same tool access
   // as OpenAI-compatible agents. maxTurns controls depth; hasTools controls prompt framing.
@@ -278,6 +280,8 @@ export async function callClaude(
     // The OpenAI-compat path enforces this via a forced final call; the Claude/MCP path relies on maxTurns headroom.
     ...(useMcp ? { agentId, roomId, maxTurns: hasTools ? 6 : 3 } : { maxTurns: 1 }),
     ...(modelId ? { model: modelId } : {}),
+    // An agent with a tool list gets no CLI built-ins; /api/mcp limits its ORION tools.
+    ...(allowedTools && { allowedTools: [] }),
   }
   // A useMcp session runs tool calls (including writes) server-side inside
   // the sidecar before returning — it is not safe to retry wholesale like
@@ -421,7 +425,9 @@ export async function callOpenAIChat(
   activeGoal?: string,
 ): Promise<OpenAICallResult> {
   const hasTools = !!toolContext
-  const gatewayCategorySummary = gatewayTools ? buildGatewayCategorySummary(gatewayTools) : ''
+  const gatewayCategorySummary = gatewayTools
+    ? buildGatewayCategorySummary(gatewayTools.filter(t => !toolContext?.allowedTools || toolContext.allowedTools.has(t.name)))
+    : ''
   const sys = buildSystemPrompt(agentName, agentBasePrompt, otherParticipants, hasTools, gatewayCategorySummary, activeGoal)
 
   // Discover context window size for this endpoint (cached after first call)
@@ -459,7 +465,8 @@ export async function callOpenAIChat(
     const perm = await checkToolPermission(name, toolContext?.agentId ?? null, null)
     if (!perm.allowed) {
       if (toolContext?.agentId) auditToolCall({ toolName: name, args, agentId: toolContext.agentId, agentName, outcome: 'denied' })
-      return `Permission denied: ${perm.reason ?? `tool '${name}' is not permitted for this agent`}. An admin can grant access under Admin → Agents → Tool Permissions.`
+      const hint = isOutsideListReason(perm.reason) ? '' : '. An admin can grant access under Admin → Agents → Tool Permissions.'
+      return `Permission denied: ${perm.reason ?? `tool '${name}' is not permitted for this agent`}${hint}`
     }
     const out = await executeRegisteredTool(name, args, {
       agentId: toolContext!.agentId,
@@ -513,7 +520,7 @@ export async function callOpenAIChat(
       // The allowlist is enforced at dispatch too, not only in the advertised
       // tool list — a jailbroken model may emit a name outside it.
       if (allowedTools && !allowedTools.has(call.name)) {
-        result = `Permission denied: tool '${call.name}' is not in this agent's allowed tool list. An admin can grant access under Admin → Agents → Tool Permissions.`
+        result = `Permission denied: ${outsideListReason(call.name, agentName)}`
         if (toolContext?.agentId) auditToolCall({ toolName: call.name, args, agentId: toolContext.agentId, agentName, outcome: 'denied' })
       } else if (registryToolNames.has(call.name)) {
         result = await runRegistryTool(call.name, args)
@@ -524,9 +531,9 @@ export async function callOpenAIChat(
         const resolved = resolveToolName(call.name, allKnownToolNames)
         if (resolved?.confidence === 'high') {
           console.warn(`[room-agents] ${agentName}: auto-correcting hallucinated tool "${call.name}" → "${resolved.name}"`)
-          if (allowedTools && allowedTools.size > 0 && !allowedTools.has(resolved.name)) {
+          if (allowedTools && !allowedTools.has(resolved.name)) {
             // The per-agent allowlist applies to auto-corrected names too
-            result = `Permission denied: tool '${resolved.name}' is not in this agent's allowed tool list.`
+            result = `Permission denied: ${outsideListReason(resolved.name, agentName)}`
           } else if (registryToolNames.has(resolved.name)) {
             // Word-overlap matching has no notion of which tool mutates state — only
             // auto-execute a fuzzy match when the resolved tool is read-only. A
@@ -551,7 +558,10 @@ export async function callOpenAIChat(
           result = `[Note: corrected "${call.name}" → "${resolved.name}"]\n${result}`
         } else {
           // Can't resolve — return the full tool list so the model can self-correct
-          const toolList = await executeRegisteredTool('list_tools', {}, { agentId: toolContext!.agentId, prisma, gateway: undefined }).catch(() => '')
+          // A listed agent is shown only what it was offered, not the whole catalog.
+          const toolList = allowedTools
+            ? tools.map(t => `- ${t.name}: ${t.description}`).join('\n')
+            : await executeRegisteredTool('list_tools', {}, { agentId: toolContext!.agentId, prisma, gateway: undefined }).catch(() => '')
           const suggestion = resolved ? ` Did you mean "${resolved.name}"?` : ''
           result = `Error: tool "${call.name}" does not exist.${suggestion} Use the exact name from the list below — never guess.\n\n${toolList}`
         }
@@ -1009,9 +1019,8 @@ export async function triggerRoomAgentReplies(
       // present, only those tools are exposed (defense in depth: a jailbroken
       // agent can't reach tools outside its whitelist). Backwards compatible:
       // agents without `allowedTools` see the full registry as before.
-      const allowedTools = Array.isArray(contextConfig.allowedTools)
-        ? new Set((contextConfig.allowedTools as unknown[]).filter((t): t is string => typeof t === 'string'))
-        : undefined
+      const list = allowedToolsOf({ contextConfig })
+      const allowedTools = list ? new Set(list) : undefined
 
       // Tool context passed to OpenAI-compatible calls when tools are enabled
       const toolContext = toolsEnabled
@@ -1130,7 +1139,7 @@ export async function triggerRoomAgentReplies(
           // When tools are enabled, the sidecar writes a per-request .mcp.json so Claude
           // calls ORION tools natively via MCP (ORION is the harness, Claude is the brain).
           const claudeModel = llm.startsWith('claude:') ? llm.slice('claude:'.length) : undefined
-          const claudeResult = await callClaude(agent.name, agentBasePrompt, otherParticipants, history, latestTurn, claudeModel, !!toolContext, agent.id, roomId, activeGoal)
+          const claudeResult = await callClaude(agent.name, agentBasePrompt, otherParticipants, history, latestTurn, claudeModel, !!toolContext, agent.id, roomId, activeGoal, allowedTools)
           reply = claudeResult.text
           // tokensUsed mirrors the OpenAI-compat branches' use of prompt_tokens as the
           // cumulative-context-size proxy that drives the compaction threshold check below.

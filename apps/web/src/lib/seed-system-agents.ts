@@ -226,9 +226,8 @@ export const SYSTEM_AGENT_DEFS: SystemAgentDef[] = [
         // Direct write tools (crowdsec_decision_create, etc.) are intentionally
         // excluded — Warden must go through security_propose_action.
         //
-        // When `allowedTools` is present, room-agents.ts filters both gateway and
-        // registry tools down to this list. Agents without `allowedTools` see the
-        // full registry as before (backward compatible).
+        // When `allowedTools` is present the agent may run only these tools, on every
+        // path (see lib/agent-allowed-tools.ts). Agents without it are not narrowed.
         allowedTools: [
           // Policy-gated write entry point (routes through action-service tier matrix)
           'security_propose_action',

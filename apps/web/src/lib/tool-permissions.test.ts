@@ -132,7 +132,7 @@ describe('gateway tools: admin grant rule', () => {
     agentRow = { name: 'Alpha', metadata: { contextConfig: { allowedTools: ['kubectl_get'] } } }
     expect((await check('kubectl_get')).allowed).toBe(true)
     const res = await check('kubectl_delete')
-    expect(res).toEqual({ allowed: false, reason: '`kubectl_delete` is outside agent "Alpha"\'s allowed tool list.' })
+    expect(res).toEqual({ allowed: false, reason: `\`kubectl_delete\` is outside agent "Alpha"'s allowed tool list. An admin can change metadata.contextConfig.allowedTools of this agent (PUT /api/agents/:id).` })
   })
 
   it('archived agent → denied for every tool', async () => {
@@ -186,7 +186,7 @@ describe('the agent\'s own list covers every tool', () => {
     withList(['orion_list_tasks'])
     expect((await check('orion_list_tasks')).allowed).toBe(true)
     for (const t of ['orion_create_task', 'orion_archive_agent']) {
-      expect(await check(t)).toEqual({ allowed: false, reason: `\`${t}\` is outside agent "Alpha"'s allowed tool list.` })
+      expect(await check(t)).toEqual({ allowed: false, reason: `\`${t}\` is outside agent "Alpha"'s allowed tool list. An admin can change metadata.contextConfig.allowedTools of this agent (PUT /api/agents/:id).` })
     }
     expect(db.toolExecutionGrant.findFirst).not.toHaveBeenCalled()
     expect(db.toolApprovalRequest.create).not.toHaveBeenCalled()

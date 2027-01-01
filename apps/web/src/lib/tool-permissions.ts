@@ -26,7 +26,7 @@
 
 import { prisma } from '@/lib/db'
 import { getToolDefinition } from '@/lib/tool-registry'
-import { allowedToolsOf, listAllows } from '@/lib/agent-allowed-tools'
+import { allowedToolsOf, listAllows, outsideListReason } from '@/lib/agent-allowed-tools'
 
 // ── Helper: resolve environmentId from agentId ───────────────────────────────
 
@@ -215,7 +215,7 @@ export async function checkToolPermission(
 
   // The agent's own list comes before every grant and tier rule.
   if (agentState && !listAllows(agentState.allowedTools, toolName)) {
-    return { allowed: false, reason: `\`${toolName}\` is outside agent "${agentState.name}"'s allowed tool list.` }
+    return { allowed: false, reason: outsideListReason(toolName, agentState.name) }
   }
 
   // ── ToolAgentRestriction check ────────────────────────────────────────────

@@ -5,15 +5,17 @@ const h = vi.hoisted(() => {
   const state = { warden: {} as { id: string; novaId: string; mcpToken: string; metadata: Record<string, unknown> } }
   const update = vi.fn(async (a: { data: { metadata: Record<string, unknown> } }) => { state.warden.metadata = a.data.metadata })
   const audit = vi.fn()
+  const create = vi.fn(async (a: { data: Record<string, unknown> }) => ({ id: 'new', ...a.data }))
   const model = { upsert: async () => ({ id: 'x' }), findFirst: async () => null, findUnique: async () => null, findMany: async () => [] }
   const prisma: Record<string, unknown> = new Proxy({
-    agent: { ...model, update, findUnique: async (a: { where: { name?: string } }) => a.where.name === 'Warden' ? structuredClone(state.warden) : { id: 'o', novaId: 'x', mcpToken: 't' } },
+    agent: { ...model, update, create, findUnique: async (a: { where: { name?: string } }) => a.where.name === 'Warden' ? structuredClone(state.warden) : { id: 'o', novaId: 'x', mcpToken: 't' } },
     auditLog: { findFirst: async () => null, create: audit },
     $transaction: async (fn: (tx: unknown) => unknown) => fn(prisma),
   } as Record<string, unknown>, { get: (t, k: string) => t[k] ?? model })
-  return { state, update, audit, prisma }
+  return { state, update, create, audit, prisma }
 })
 vi.mock('./db', () => ({ prisma: h.prisma }))
+vi.mock('./encryption', () => ({ encrypt: (v: string) => v }))
 
 import { ensureSystemAgents, SYSTEM_AGENT_DEFS } from './seed-system-agents'
 
@@ -25,6 +27,13 @@ const stored = (contextConfig: Record<string, unknown>) => {
 beforeEach(() => { h.update.mockClear(); h.audit.mockClear() })
 
 describe("Warden's allowed tools list", () => {
+  it('is marked as settled on a newly created Warden', async () => {
+    h.state.warden = null as never
+    await ensureSystemAgents()
+    expect(h.create).toHaveBeenCalledTimes(1)
+    expect(h.create.mock.calls[0][0].data.metadata).toMatchObject({ contextConfig: { allowedTools: list }, allowedToolsSeeded: true })
+  })
+
   it('is restored when missing, touching nothing else, with an audit entry', async () => {
     stored({ llm: 'ext:m' })
     await ensureSystemAgents()
