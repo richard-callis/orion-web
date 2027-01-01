@@ -81,7 +81,20 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   if (validatedData.metadata !== undefined) {
     // Deep merge metadata so callers can update contextConfig without wiping systemPrompt
     const existingMeta = (existing?.metadata ?? {}) as Record<string, unknown>
-    data.metadata = { ...existingMeta, ...validatedData.metadata }
+    const metadata: Record<string, unknown> = { ...existingMeta, ...validatedData.metadata }
+    // contextConfig merges key by key: a caller that sends some settings must not drop
+    // the others (allowedTools, planBeforeExecute, …). Only an explicit null removes one;
+    // contextConfig: null itself clears them all.
+    const sent = validatedData.metadata.contextConfig
+    if (sent !== undefined && sent !== null) {
+      if (typeof sent !== 'object' || Array.isArray(sent)) {
+        return NextResponse.json({ error: 'metadata.contextConfig must be an object or null' }, { status: 400 })
+      }
+      const merged: Record<string, unknown> = { ...(existingMeta.contextConfig as object | undefined), ...sent }
+      for (const [key, value] of Object.entries(sent)) if (value === null) delete merged[key]
+      metadata.contextConfig = merged
+    }
+    data.metadata = metadata
   }
   const agent = await prisma.agent.update({ where: { id: (await params).id }, data })
   const { mcpToken: _mcpToken, ...safeAgent } = agent
