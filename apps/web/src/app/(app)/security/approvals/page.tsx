@@ -260,7 +260,9 @@ export default function SecurityApprovalsPage() {
               <div><span className="text-text-muted">Environment: </span>{c.environment ?? 'none'}</div>
               <div><span className="text-text-muted">Requested by: </span>{c.requestedBy}</div>
               <div className="flex items-center justify-end gap-2">
-                <span className="text-text-muted mr-auto">Approving marks the incident contained. It does not run the action.</span>
+                <span className="text-text-muted mr-auto">
+                  {c.incidentStatus === 'closed' ? 'The incident is closed: approving only records the decision. It does not run the action.' : 'Approving marks the incident contained. It does not run the action.'}
+                </span>
                 <button
                   onClick={() => decideContainment(c.id, 'reject')}
                   aria-label={`Reject ${c.action} for ${c.summary || c.incidentId}`}

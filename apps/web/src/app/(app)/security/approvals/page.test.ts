@@ -53,6 +53,12 @@ describe('SecurityApprovalsPage', () => {
     expect(html).not.toContain('all clear')
   })
 
+  it('does not promise to contain a closed incident', () => {
+    const html = render({ pending: [], containment: [{ ...request, incidentStatus: 'closed' }] })
+    expect(html).toContain('approving only records the decision')
+    expect(html).not.toContain('Approving marks the incident contained')
+  })
+
   it('says when the list is cut', () => {
     expect(render({ pending: [row], containment: [], truncated: true })).toContain('Showing the oldest 100')
   })
