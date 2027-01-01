@@ -12,7 +12,7 @@
  * regressed — do NOT relax these expectations.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 // ── Prisma double ────────────────────────────────────────────────────────────
 const actionAudit_findMany = vi.fn(async (_args: unknown) => [] as unknown[])
@@ -23,10 +23,14 @@ const actionAudit_update = vi.fn(async (args: { data: Record<string, unknown> })
 }))
 // Atomic compare-and-set used by the POST route: only transitions a 'pending' row.
 const actionAudit_updateMany = vi.fn(async (_args: unknown) => ({ count: 0 }))
+const containmentRequest_findMany = vi.fn(async (_args: unknown) => [] as unknown[])
 const gatewayExecutorMock = vi.fn(async (..._a: unknown[]) => ({ success: true, result: 'ok' }))
 
 vi.mock('@/lib/db', () => ({
   prisma: {
+    containmentRequest: {
+      findMany: (...a: unknown[]) => containmentRequest_findMany(a[0]),
+    },
     actionAudit: {
       findMany: (...a: unknown[]) => actionAudit_findMany(a[0]),
       findUnique: (...a: unknown[]) => actionAudit_findUnique(a[0]),
@@ -60,6 +64,7 @@ function buildReq(url: string, init?: { body?: unknown }): NextRequest {
 
 beforeEach(() => {
   actionAudit_findMany.mockReset().mockResolvedValue([])
+  containmentRequest_findMany.mockReset().mockResolvedValue([])
   actionAudit_findUnique.mockReset().mockResolvedValue(null)
   actionAudit_update.mockReset().mockResolvedValue({})
   // Simulate the DB: the CAS only matches while the row is still 'pending'.
@@ -94,7 +99,7 @@ describe('GET /api/monitoring/security/approvals — pending-status query (B3)',
     const where = (actionAudit_findMany.mock.calls[0]?.[0] as { where: Record<string, unknown> })?.where
     expect(where.status).toBe('pending')
     expect(where.status).not.toBe('denied')
-    expect(where.tier).toBe('approve')
+    expect(where.tier).toEqual({ in: ['approve', 'escalate'] })
   })
 
   it('returns pending rows in the response payload', async () => {
@@ -226,5 +231,76 @@ describe('POST /api/monitoring/security/approvals/[id] — accepts pending only 
     )
     expect(res.status).toBe(401)
     expect(actionAudit_findUnique).not.toHaveBeenCalled()
+  })
+})
+
+describe('GET approvals — everything that waits for a person', () => {
+  const where = (m: typeof actionAudit_findMany) => (m.mock.calls[0]?.[0] as { where: Record<string, unknown> }).where
+
+  afterEach(() => { vi.unstubAllEnvs() })
+
+  it.each(['', 'env-web'])('lists all environments without ?env (ENVIRONMENT_ID=%j)', async (own) => {
+    vi.stubEnv('ENVIRONMENT_ID', own)
+    actionAudit_findMany.mockResolvedValue([{ id: 'a1', tier: 'escalate', environment: { name: 'lab' }, incident: null }])
+    const body = await (await listApprovals(buildReq('http://x/api'))).json()
+    expect(where(actionAudit_findMany)).not.toHaveProperty('environmentId')
+    expect(where(containmentRequest_findMany)).not.toHaveProperty('incident')
+    expect(body.pending[0]).toMatchObject({ tier: 'escalate', environment: 'lab' })
+  })
+
+  it('filters both lists by an explicit ?env', async () => {
+    await listApprovals(buildReq('http://x/api?env=env-1'))
+    expect(where(actionAudit_findMany).environmentId).toBe('env-1')
+    expect(where(containmentRequest_findMany).incident).toEqual({ environmentId: 'env-1' })
+  })
+
+  it('lists pending containment requests with their environment', async () => {
+    containmentRequest_findMany.mockResolvedValue([
+      { id: 'c1', action: 'isolate_host', incident: { rootCauseSummary: 'brute force', environment: { name: 'lab' } } },
+    ])
+    const body = await (await listApprovals(buildReq('http://x/api'))).json()
+    expect(where(containmentRequest_findMany).status).toBe('pending')
+    expect(body.containment).toEqual([{ id: 'c1', action: 'isolate_host', summary: 'brute force', environment: 'lab' }])
+  })
+
+  it('is admin only', async () => {
+    requireAdminMock.mockRejectedValue(new Error('MFA verification required'))
+    expect((await listApprovals(buildReq('http://x/api'))).status).toBe(401)
+    expect(containmentRequest_findMany).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST approvals/[id] — escalate tier', () => {
+  const row = {
+    id: 'audit-1', actionType: 'firewall_block', target: '10.0.0.0/16', tier: 'escalate',
+    status: 'pending', incidentId: null, payload: {}, environmentId: 'env-1',
+  }
+  const confirm = { actionType: row.actionType, target: row.target }
+  const decide = (body: unknown) => decideApproval(buildReq('http://x/api', { body }), { params: Promise.resolve({ id: row.id }) })
+
+  beforeEach(() => { actionAudit_findUnique.mockResolvedValue(row) })
+
+  it.each([undefined, { ...confirm, target: '10.0.0.0/8' }, { ...confirm, actionType: 'investigate' }])(
+    'does not run or transition without a matching confirmation (%j)', async (bad) => {
+      expect((await decide({ action: 'approve', confirm: bad })).status).toBe(400)
+      expect(actionAudit_updateMany).not.toHaveBeenCalled()
+      expect(gatewayExecutorMock).not.toHaveBeenCalled()
+    })
+
+  it('runs once with the confirmation, recording the approver', async () => {
+    expect((await decide({ action: 'approve', confirm })).status).toBe(200)
+    expect((actionAudit_updateMany.mock.calls[0]?.[0] as { data: unknown }).data).toMatchObject({ approvedBy: 'admin' })
+    expect(gatewayExecutorMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not run when another request already decided it (double click)', async () => {
+    actionAudit_updateMany.mockResolvedValue({ count: 0 })
+    expect((await decide({ action: 'approve', confirm })).status).toBe(409)
+    expect(gatewayExecutorMock).not.toHaveBeenCalled()
+  })
+
+  it('can be denied without the second confirmation', async () => {
+    expect((await (await decide({ action: 'deny' })).json()).status).toBe('denied')
+    expect(gatewayExecutorMock).not.toHaveBeenCalled()
   })
 })

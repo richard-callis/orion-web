@@ -4,6 +4,7 @@ import { useState } from 'react'
 import useSWR from 'swr'
 import { apiFetch, errorMessage } from '@/lib/api'
 import { useToast } from '@/components/ui/Toast'
+import { useConfirm } from '@/components/ui/ConfirmDialog'
 import { ShieldAlert, CheckCircle, XCircle, Clock, RefreshCw, AlertTriangle, Loader2 } from 'lucide-react'
 
 interface Approval {
@@ -15,6 +16,7 @@ interface Approval {
   incidentId: string | null
   payload: unknown
   createdAt: string
+  environment: string | null
   incident: {
     severity: number
     summary: string | null
@@ -22,26 +24,60 @@ interface Approval {
   } | null
 }
 
+interface Containment {
+  id: string
+  action: string
+  justification: string
+  requestedBy: string
+  incidentId: string
+  createdAt: string
+  summary: string | null
+  environment: string | null
+}
+
 export default function SecurityApprovalsPage() {
   const toast = useToast()
-  const { data, isLoading: loading, isValidating, error, mutate } = useSWR<{ pending?: Approval[] }>('/api/monitoring/security/approvals')
+  const confirm = useConfirm()
+  const { data, isLoading: loading, isValidating, error, mutate } = useSWR<{ pending?: Approval[]; containment?: Containment[] }>('/api/monitoring/security/approvals')
   const approvals = data?.pending ?? []
+  const containment = data?.containment ?? []
   const [acting, setActing] = useState<string | null>(null)
   const [note, setNote] = useState<Record<string, string>>({})
   const [filter, setFilter] = useState<'pending' | 'all'>('pending')
   const load = () => { void mutate() }
 
-  const act = async (id: string, action: 'approve' | 'deny') => {
+  const act = async ({ id, tier, actionType, target, environment }: Approval, action: 'approve' | 'deny') => {
+    const escalated = tier === 'escalate' && action === 'approve'
+    if (escalated && !await confirm({
+      title: 'Confirm escalated action',
+      message: `Run ${getActionLabel(actionType)} (${actionType}) on ${target}?\nEnvironment: ${environment ?? 'none'}`,
+      confirmLabel: 'Run action',
+    })) return
     setActing(id)
     try {
-      await apiFetch(`/api/monitoring/security/approvals/${id}`, {
+      const res = await apiFetch<{ status: string; result?: string }>(`/api/monitoring/security/approvals/${id}`, {
         method: 'POST',
-        body: { action, note: note[id] ?? '' },
+        body: { action, note: note[id] ?? '', ...(escalated ? { confirm: { actionType, target } } : {}) },
       })
-      toast.success(action === 'approve' ? 'Action approved' : 'Action denied')
+      // An approved action that the gateway could not run still answers 200.
+      if (res.status === 'failed') toast.error(`Approved, but the action failed: ${res.result}`)
+      else toast.success(action === 'approve' ? 'Action approved' : 'Action denied')
     } catch (e) {
       // A failed approve/deny used to be silent — the card just stayed put
       toast.error(`Failed to ${action}: ${errorMessage(e)}`)
+    } finally {
+      await mutate()
+      setActing(null)
+    }
+  }
+
+  const decideContainment = async (id: string, decision: 'approve' | 'reject') => {
+    setActing(id)
+    try {
+      await apiFetch(`/api/monitoring/security/containment/${id}/${decision}`, { method: 'POST' })
+      toast.success(decision === 'approve' ? 'Containment approved' : 'Containment rejected')
+    } catch (e) {
+      toast.error(`Failed to ${decision}: ${errorMessage(e)}`)
     } finally {
       await mutate()
       setActing(null)
@@ -88,7 +124,7 @@ export default function SecurityApprovalsPage() {
         <div className="flex items-center justify-center h-32">
           <Loader2 size={20} className="animate-spin text-accent" />
         </div>
-      ) : approvals.length === 0 ? (
+      ) : approvals.length === 0 && containment.length === 0 ? (
         <div className="rounded-lg border border-border-subtle bg-bg-card px-4 py-12 text-center text-sm text-text-muted">
           No pending approvals — all clear.
         </div>
@@ -120,6 +156,9 @@ export default function SecurityApprovalsPage() {
                     <div className="text-xs text-text-secondary">
                       <span className="text-text-muted">Target: </span>
                       <code className="font-mono">{a.target}</code>
+                    </div>
+                    <div className="text-xs text-text-secondary">
+                      <span className="text-text-muted">Environment: </span>{a.environment ?? 'none'}
                     </div>
 
                     {/* Incident context */}
@@ -157,14 +196,14 @@ export default function SecurityApprovalsPage() {
                     className="w-full px-2 py-1.5 text-xs bg-bg-raised border border-border-subtle rounded-sm text-text-primary placeholder:text-text-muted focus:outline-hidden focus:border-accent transition-colors"
                   />
                   <button
-                    onClick={() => act(a.id, 'deny')}
+                    onClick={() => act(a, 'deny')}
                     disabled={acting === a.id}
                     className="flex items-center gap-1 px-3 py-1.5 rounded-sm text-xs font-medium text-status-error border border-status-error/30 hover:bg-status-error/10 transition-colors disabled:opacity-50 shrink-0"
                   >
                     <XCircle size={12} /> Deny
                   </button>
                   <button
-                    onClick={() => act(a.id, 'approve')}
+                    onClick={() => act(a, 'approve')}
                     disabled={acting === a.id}
                     className="flex items-center gap-1 px-3 py-1.5 rounded-sm text-xs font-medium bg-status-healthy/15 text-status-healthy border border-status-healthy/30 hover:bg-status-healthy/25 transition-colors disabled:opacity-50 shrink-0"
                   >
@@ -176,6 +215,37 @@ export default function SecurityApprovalsPage() {
                     Approve
                   </button>
                 </div>
+              </div>
+            </div>
+          ))}
+          {containment.map(c => (
+            <div key={c.id} className="rounded-lg border-2 border-orange-500 bg-orange-500/5 p-4 space-y-2 text-xs text-text-secondary">
+              <div className="flex items-center gap-2">
+                <Clock size={12} className="text-orange-400" />
+                <span className="font-semibold text-orange-400">PENDING CONTAINMENT</span>
+                <span className="text-[10px] text-text-muted ml-auto">{new Date(c.createdAt).toLocaleString()}</span>
+              </div>
+              <code className="block text-sm font-medium text-accent">{c.action}</code>
+              <div className="whitespace-pre-wrap break-words">{c.justification}</div>
+              <div><span className="text-text-muted">Incident: </span>{c.summary || c.incidentId}</div>
+              <div><span className="text-text-muted">Environment: </span>{c.environment ?? 'none'}</div>
+              <div><span className="text-text-muted">Requested by: </span>{c.requestedBy}</div>
+              <div className="flex items-center justify-end gap-2">
+                <span className="text-text-muted mr-auto">Approving marks the incident contained. It does not run the action.</span>
+                <button
+                  onClick={() => decideContainment(c.id, 'reject')}
+                  disabled={acting === c.id}
+                  className="flex items-center gap-1 px-3 py-1.5 rounded-sm font-medium text-status-error border border-status-error/30 hover:bg-status-error/10 transition-colors disabled:opacity-50 shrink-0"
+                >
+                  <XCircle size={12} /> Reject
+                </button>
+                <button
+                  onClick={() => decideContainment(c.id, 'approve')}
+                  disabled={acting === c.id}
+                  className="flex items-center gap-1 px-3 py-1.5 rounded-sm font-medium bg-status-healthy/15 text-status-healthy border border-status-healthy/30 hover:bg-status-healthy/25 transition-colors disabled:opacity-50 shrink-0"
+                >
+                  <CheckCircle size={12} /> Approve
+                </button>
               </div>
             </div>
           ))}
