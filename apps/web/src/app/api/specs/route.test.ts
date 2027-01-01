@@ -67,6 +67,11 @@ describe('GET /api/specs', () => {
     expect((await get()).body.specs[0].waitingForOwner).toEqual({ kind: 'merge' })
   })
 
+  it('takes the docs PR link from the spec row', async () => {
+    h.rows = [spec('a', { status: 'planned', docsPrUrl: pr(1), stages: [stage('spec'), stage('plan'), stage('tasks')] })]
+    expect((await get()).body.specs[0].waitingForOwner).toEqual({ kind: 'merge' })
+  })
+
   it('lists a PR that several stages share once', async () => {
     const shared = { prUrl: pr(1) }
     h.rows = [spec('a', { docsPrUrl: pr(1), stages: [stage('spec', shared), stage('plan', shared), stage('tasks', shared)] })]
