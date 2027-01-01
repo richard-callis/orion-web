@@ -100,6 +100,7 @@ describe('staleInProgressWhere', () => {
     const legacyCutoff = new Date('2026-09-26T11:30:00Z')
     expect(staleInProgressWhere(now, legacyCutoff)).toEqual({
       status: 'in_progress',
+      NOT: { AND: [{ kind: 'bug' }, { claimedBy: null }] },
       OR: [
         { heartbeatAt: { lt: new Date(now.getTime() - TASK_HEARTBEAT_STALE_MS) } },
         { heartbeatAt: null, updatedAt: { lt: legacyCutoff } },

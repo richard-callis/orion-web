@@ -11,13 +11,14 @@ vi.mock('@/lib/db', () => ({
     sourceHealth: { findMany: async () => [{ source: 'vault_reach', lastSeenAt: new Date('2026-11-29T08:00:00Z'), staleAfterMs: 180_000, environmentId: null }] },
     environmentSourceHealth: { findMany: async () => [] },
     securityEvent: { findMany: async ({ where }: any) => db.events.filter(e => e.type === where.type && where.source.in.includes(e.source) && e.lastSeen >= where.lastSeen.gte) },
-    bug: {
-      findMany: async ({ where }: any) => db.bugs.filter(b => (where.fingerprint ? where.fingerprint.in.includes(b.fingerprint) : true)),
-      findFirst: async () => db.bugs.find(b => b.status === 'open' && b.severity === 'high' && !b.fixRequestRef) ?? null,
-      create: async ({ data }: any) => { db.bugs.push({ id: `bug${db.bugs.length + 1}`, createdAt: new Date(), fixRequestRef: null, ...data }) },
-      update: async ({ where, data }: any) => { Object.assign(db.bugs.find(b => b.id === where.id)!, data) },
-    },
   },
+}))
+vi.mock('@/lib/bugs', () => ({
+  // The send query is the one with a task filter.
+  listBugs: async ({ where }: any) => db.bugs.filter(b => where.task ? b.severity === 'high' && !b.fixRequestRef
+    : !where.fingerprint || where.fingerprint.in.includes(b.fingerprint)),
+  createBug: async (data: any) => { db.bugs.push({ id: `bug${db.bugs.length + 1}`, createdAt: new Date(), fixRequestRef: null, ...data }) },
+  updateBug: async (id: string, data: any) => { Object.assign(db.bugs.find(b => b.id === id)!, data) },
 }))
 vi.mock('@/lib/token-budget', () => ({ recordTokenUsage: vi.fn() }))
 vi.mock('@/lib/dispatcher-requests', () => ({

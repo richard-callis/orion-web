@@ -151,7 +151,7 @@ export async function matchAndInjectSkills(
 
 async function getActiveTasksSection(): Promise<string> {
   const tasks = await prisma.task.findMany({
-    where: { status: { in: ['pending', 'running'] } },
+    where: { kind: 'task', status: { in: ['pending', 'running'] } },
     select: { id: true, title: true, description: true, plan: true, priority: true, status: true },
     orderBy: { priority: 'desc' },
     take: 20,

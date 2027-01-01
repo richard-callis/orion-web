@@ -7,6 +7,7 @@ const db = vi.hoisted(() => ({ bugs: [] as Row[], agents: [{ id: 'alpha-id', nam
 const matches = (b: Row, where: Row): boolean => Object.entries(where).every(([k, v]: [string, any]) => {
   if (k === 'OR') return v.some((w: Row) => matches(b, w))
   if (k === 'AND') return v.every((w: Row) => matches(b, w))
+  if (k === 'task') return true // the Task filter; lib/bugs.db.test.ts runs it for real
   if (v && typeof v === 'object' && !(v instanceof Date)) {
     if ('in' in v) return v.in.includes(b[k])
     if ('gte' in v) return b[k] != null && b[k] >= v.gte
@@ -18,14 +19,13 @@ const matches = (b: Row, where: Row): boolean => Object.entries(where).every(([k
 vi.mock('@/lib/db', () => ({
   prisma: {
     agent: { findUnique: async ({ where }: any) => db.agents.find(a => a.name === where.name) ?? null },
-    bug: {
-      // orderBy [{ fixRequestedAt asc, nulls first }, { createdAt asc }]
-      findFirst: async ({ where }: any) => db.bugs.filter(b => matches(b, where))
-        .sort((a, b) => (a.fixRequestedAt?.getTime() ?? -Infinity) - (b.fixRequestedAt?.getTime() ?? -Infinity) || a.createdAt - b.createdAt)[0] ?? null,
-      findMany: async ({ where }: any) => db.bugs.filter(b => matches(b, where)),
-      update: async ({ where, data }: any) => { db.updates++; if (where.id === db.failBugId) throw new Error('db down'); Object.assign(db.bugs.find(b => b.id === where.id)!, data) },
-    },
   },
+}))
+vi.mock('@/lib/bugs', () => ({
+  // orderBy [{ fixRequestedAt asc, nulls first }, { createdAt asc }]
+  listBugs: async ({ where }: any) => db.bugs.filter(b => matches(b, where))
+    .sort((a, b) => (a.fixRequestedAt?.getTime() ?? -Infinity) - (b.fixRequestedAt?.getTime() ?? -Infinity) || a.createdAt - b.createdAt),
+  updateBug: async (id: string, data: any) => { db.updates++; if (id === db.failBugId) throw new Error('db down'); Object.assign(db.bugs.find(b => b.id === id)!, data) },
 }))
 vi.mock('@/lib/token-budget', () => ({
   recordTokenUsage: async (...a: any[]) => { if (db.failUsage) throw new Error('db down'); db.usage.push({ a }) },

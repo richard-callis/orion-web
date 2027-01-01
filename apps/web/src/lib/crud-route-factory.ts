@@ -8,7 +8,7 @@ import { requireServiceAuth } from '@/lib/auth'
 type Caller = any
 
 export function makeCrudRoutes(config: {
-  model: string
+  model: string | { findMany: (args: any) => Promise<unknown>; create: (args: any) => Promise<unknown> }
   createSchema: ZodType
   requireAuth?: boolean                  // default true
   include?: object
@@ -21,6 +21,9 @@ export function makeCrudRoutes(config: {
   afterCreate?: (record: unknown, caller: Caller) => Promise<void>
 }) {
   const needsAuth = config.requireAuth !== false
+  // A Prisma model name, or an object with the two calls for rows that are more than one model.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const delegate = (): any => typeof config.model === 'string' ? (prisma as any)[config.model] : config.model
 
   return {
     GET: async (req: NextRequest) => {
@@ -39,7 +42,7 @@ export function makeCrudRoutes(config: {
         where.createdBy = caller.id
       }
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const records = await (prisma as any)[config.model].findMany({
+      const records = await delegate().findMany({
         ...(Object.keys(where).length ? { where } : {}),
         ...(config.orderBy !== undefined ? { orderBy: config.orderBy } : {}),
         ...(config.include ? { include: config.include } : {}),
@@ -69,7 +72,7 @@ export function makeCrudRoutes(config: {
       const data = config.transformData ? config.transformData(raw, caller) : raw
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const record = await (prisma as any)[config.model].create({
+      const record = await delegate().create({
         data,
         ...(config.include ? { include: config.include } : {}),
       })

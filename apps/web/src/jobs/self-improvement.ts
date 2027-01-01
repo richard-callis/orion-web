@@ -39,7 +39,7 @@
  * (a subscription estimate, not a bill).
  */
 import type { Prisma } from '@prisma/client'
-import { prisma } from '@/lib/db'
+import { listBugs, updateBug, type Bug } from '@/lib/bugs'
 import { recordTokenUsage } from '@/lib/token-budget'
 import {
   createRequest, dispatcherConfig, isDispatcherConfigured, listRequests,
@@ -53,7 +53,6 @@ const RETRY_AFTER_ERROR_MS = 60 * 60 * 1000
 const MAX_PROBLEM = 8000
 const MAX_EVIDENCE_TEXT = 20000
 
-type Bug = Prisma.BugGetPayload<object>
 export interface SelfImprovementResult { skipped?: string; synced: number; sent: string | null }
 
 let warnedNotConfigured = false
@@ -104,7 +103,7 @@ async function syncBug(bug: Bug, requests: DispatcherRequest[], agentId: AgentId
     dirty = true
     console.info(`[self-improvement] resolved ${bug.id}: fix merged${newest.pr_url ? ` ${newest.pr_url}` : ''}`)
   }
-  if (dirty) await prisma.bug.update({ where: { id: bug.id }, data: next as Prisma.BugUpdateInput })
+  if (dirty) await updateBug(bug.id, next)
 }
 
 function requestBody(bug: Bug) {
@@ -120,9 +119,10 @@ function requestBody(bug: Bug) {
 }
 
 async function sendOne(now: Date): Promise<string | null> {
-  const bug = await prisma.bug.findFirst({
+  // Pending covers triaged too, which the find below drops. A bug an agent holds is not also sent.
+  const candidates = await listBugs({
     where: {
-      source: 'self-diagnosis', status: 'open', fixRequestRef: null, lastSeenAt: { gte: new Date(now.getTime() - DAY_MS) },
+      source: 'self-diagnosis', task: { is: { status: 'pending', assignedAgent: null } }, fixRequestRef: null, lastSeenAt: { gte: new Date(now.getTime() - DAY_MS) },
       AND: [
         { OR: [{ severity: { in: ['high', 'critical'] } }, { severity: 'medium', occurrences: { gte: 3 } }] },
         { OR: [{ fixRequestedAt: null }, { fixRequestedAt: { lt: new Date(now.getTime() - RETRY_AFTER_ERROR_MS) } }] },
@@ -130,24 +130,22 @@ async function sendOne(now: Date): Promise<string | null> {
     },
     orderBy: [{ fixRequestedAt: { sort: 'asc', nulls: 'first' } }, { createdAt: 'asc' }],
   })
+  const bug = candidates.find(b => b.status === 'open')
   if (!bug) return null
   const res = await createRequest(requestBody(bug))
   if (res.ok) {
     const { task_id, branch } = res.request
-    await prisma.bug.update({
-      where: { id: bug.id },
-      data: {
-        fixRequestRef: bug.id, fixRequestedAt: now, fixTaskId: task_id, fixBranch: branch,
-        fixState: res.outcome === 'accepted' ? (res.request.state || 'requested') : 'requested',
-        ...(res.outcome === 'duplicate' && res.request.pr_url ? { fixPrUrl: res.request.pr_url } : {}),
-      },
+    await updateBug(bug.id, {
+      fixRequestRef: bug.id, fixRequestedAt: now, fixTaskId: task_id, fixBranch: branch,
+      fixState: res.outcome === 'accepted' ? (res.request.state || 'requested') : 'requested',
+      ...(res.outcome === 'duplicate' && res.request.pr_url ? { fixPrUrl: res.request.pr_url } : {}),
     })
     console.info(`[self-improvement] asked the dispatcher to fix ${bug.id} (${res.outcome}, task ${task_id})`)
     return bug.id
   }
   // A failed send (an error, or a 400 that may be about this Bug's content) goes behind the other Bugs for an hour,
   // so it does not block the queue every run. fixRequestRef stays unset: the Bug is never burned.
-  if (res.reason === 'error' || res.reason === 'invalid') await prisma.bug.update({ where: { id: bug.id }, data: { fixRequestedAt: now } })
+  if (res.reason === 'error' || res.reason === 'invalid') await updateBug(bug.id, { fixRequestedAt: now })
   console.warn(`[self-improvement] request for ${bug.id} not sent: ${res.reason}${res.status ? ` (HTTP ${res.status})` : ''}${res.detail ? `: ${res.detail}` : ''}`)
   return null
 }
@@ -170,7 +168,7 @@ export async function runSelfImprovement(now = new Date()): Promise<SelfImprovem
   const repo = dispatcherConfig()?.repo
   const byRef = new Map<string, DispatcherRequest[]>()
   for (const r of overview.requests) if (r.repo === repo) byRef.set(r.ref, [...(byRef.get(r.ref) ?? []), r])
-  const bugs = await prisma.bug.findMany({ where: { source: 'self-diagnosis', id: { in: [...byRef.keys()] } } })
+  const bugs = await listBugs({ where: { source: 'self-diagnosis', id: { in: [...byRef.keys()] } } })
   const agentId = agentResolver('self-improvement')
   let synced = 0
   for (const bug of bugs) {

@@ -318,6 +318,8 @@ model Feature {
 
 model Task {
   id                String             @id @default(cuid())
+  kind              String             @default("task") // task | bug (a bug also has a Bug row)
+  bug               Bug?
   title             String
   description       String?            @db.Text
   plan              String?            @db.Text
@@ -597,7 +599,12 @@ model VerificationToken {
 
 model Bug {
   id             String    @id @default(cuid())
-  title          String
+  // The bug's Task (kind "bug"), which holds title, description, state and assignee; see lib/bugs.ts.
+  taskId         String?   @unique
+  task           Task?     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  // title, description, status and assignedUserId are old columns: unread since the move to Task,
+  // kept until part 2 (bugs on the Tasks pages) is live, then dropped.
+  title          String    @default("")
   description    String?   @db.Text
   severity       String    @default("medium") // low | medium | high | critical
   status         String    @default("open") // open | triaged | in_progress | resolved | closed

@@ -23,6 +23,7 @@ async function handleListTasks(args: unknown, ctx: ToolExecutionContext): Promis
   const sinceDate = since ? new Date(since) : undefined
   const tasks = await ctx.prisma.task.findMany({
     where: {
+      kind: 'task',
       status: { in: statuses as any },
       ...(unassigned_only ? { assignedAgent: null, assignedUserId: null } : {}),
       ...(assigned_agent_id ? { assignedAgent: assigned_agent_id } : {}),

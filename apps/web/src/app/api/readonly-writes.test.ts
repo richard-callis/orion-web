@@ -23,6 +23,7 @@ vi.mock('@/lib/db', () => ({
 }))
 vi.mock('@/jobs/security-scan-vulns', () => ({ runDailyScan: vi.fn(), summarizeScan: vi.fn() }))
 vi.mock('@/lib/seed-system-epic', () => ({ addActiveAdminsToRoom: vi.fn() }))
+vi.mock('@/lib/bugs', () => ({ updateBug: async () => ({}), deleteBug: async () => {} }))
 
 import * as bug from './bugs/[id]/route'
 import * as suites from './eval-suites/route'

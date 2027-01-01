@@ -333,6 +333,8 @@
 | Field | Type | Attributes | Notes |
 |---|---|---|---|
 | id | String | `@id @default(cuid())` |  |
+| kind | String | `@default("task")` | task \| bug (a bug also has a Bug row) |
+| bug | → Bug? |  |  |
 | title | String |  |  |
 | description | String? | `@db.Text` |  |
 | plan | String? | `@db.Text` |  |
@@ -588,7 +590,9 @@
 | Field | Type | Attributes | Notes |
 |---|---|---|---|
 | id | String | `@id @default(cuid())` |  |
-| title | String |  |  |
+| taskId | String? | `@unique` |  |
+| task | → Task? | `@relation(fields: [taskId], references: [id], onDelete: Cascade)` |  |
+| title | String | `@default("")` |  |
 | description | String? | `@db.Text` |  |
 | severity | String | `@default("medium")` | low \| medium \| high \| critical |
 | status | String | `@default("open")` | open \| triaged \| in_progress \| resolved \| closed |
