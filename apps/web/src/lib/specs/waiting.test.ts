@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { waitingForOwner, type WaitingFacts, type WaitingForOwner } from './waiting'
 
 const stage = (name: string, state: string, by: string | null = null, ui: string | null = null) =>
-  ({ stage: name, state, gateState: null as string | null, approvedByUserId: by, uiApprovedByUserId: ui })
+  ({ stage: name, state, gateState: null as string | null, approvedByUserId: by, uiApprovedByUserId: ui, prUrl: null as string | null })
 const slice = (state: string, gateState: string | null = null, prUrl: string | null = 'https://git.example.com/pr/1') => ({ state, gateState, prUrl })
 const done = (name: string) => stage(name, 'approved', 'admin-1')
 const ALL = [done('spec'), done('plan'), done('tasks')]
@@ -29,7 +29,10 @@ const CASES: [string, Partial<WaitingFacts>, WaitingForOwner][] = [
   ['skipped spec stage before a ready plan', { stages: [stage('spec', 'approved'), stage('plan', 'ready')] }, approve('spec')],
   ['plan ready before its spec is written', { stages: [stage('spec', 'running'), stage('plan', 'ready')] }, null],
   ['blocked', { status: 'blocked', stages: [stage('spec', 'ready')] }, { kind: 'blocked' }],
-  ['blocked slice, status not derived again yet', { status: 'in progress', stages: ALL, slices: [slice('blocked', 'stuck')] }, { kind: 'blocked' }],
+  ['blocked slice, status not derived again yet', { status: 'in progress', stages: ALL, slices: [slice('blocked', 'stuck')] }, { kind: 'blocked', url: MERGE.url }],
+  ['blocked slice without a PR link', { status: 'blocked', stages: ALL, slices: [slice('blocked', 'stuck', null)] }, { kind: 'blocked' }],
+  ['approval links the stage PR before the docs PR', { stages: [{ ...stage('spec', 'ready'), prUrl: MERGE.url }], docsPrUrl: DOCS }, { ...approve('spec'), url: MERGE.url }],
+  ['approval falls back to the docs PR', { stages: [stage('spec', 'ready')], docsPrUrl: DOCS }, { ...approve('spec'), url: DOCS }],
   ['paused', { status: 'paused', stages: [stage('spec', 'ready')] }, null],
   ['done', { status: 'done', stages: ALL, slices: [slice('merged', 'approved')] }, null],
   ['abandoned', { status: 'abandoned', stages: [stage('spec', 'stale')] }, null],

@@ -10,7 +10,7 @@ export type WaitingForOwner = { kind: 'answer_questions' | 'approve' | 'blocked'
 export interface WaitingFacts {
   status: string
   source: string
-  stages: readonly { stage: string; state: string; gateState: string | null; approvedByUserId: string | null; uiApprovedByUserId: string | null }[]
+  stages: readonly { stage: string; state: string; gateState: string | null; approvedByUserId: string | null; uiApprovedByUserId: string | null; prUrl: string | null }[]
   slices: readonly { state: string; gateState: string | null; prUrl: string | null }[]
   docsPrUrl: string | null
   /** parseClarifications of spec.md; null = not known (no row stores it). */
@@ -22,7 +22,8 @@ const NOTHING: readonly string[] = ['done', 'paused', 'superseded', 'abandoned']
 
 export function waitingForOwner({ status, source, stages, slices, docsPrUrl, clarifications }: WaitingFacts): WaitingForOwner {
   if (NOTHING.includes(status)) return null
-  if (status === 'blocked' || slices.some(s => s.state === 'blocked')) return { kind: 'blocked' }
+  const blocked = slices.find(s => s.state === 'blocked')
+  if (status === 'blocked' || blocked) return { kind: 'blocked', ...(blocked?.prUrl && { url: blocked.prUrl }) }
   const find = (name: StageName) => stages.find(s => s.stage === name)
   const isIn = (name: StageName, states: string[]) => states.includes(find(name)?.state ?? '')
   if (clarifications?.ok && clarifications.markers.length && isIn('spec', ['ready', 'stale', 'approved'])) return { kind: 'answer_questions', stage: 'spec' }
@@ -42,7 +43,9 @@ export function waitingForOwner({ status, source, stages, slices, docsPrUrl, cla
   }
   // Up to the first open stage: an earlier one that was skipped may need a person before it.
   for (const stage of STAGES.slice(0, open + 1)) {
-    if (planStage(stage, facts).action === 'needs_approval') return { kind: 'approve', stage }
+    if (planStage(stage, facts).action !== 'needs_approval') continue
+    const url = find(stage)?.prUrl ?? docsPrUrl
+    return { kind: 'approve', stage, ...(url && { url }) }
   }
 
   // A slice PR that passed the gate, or (approved tasks, still "planned") a docs PR that passed it or has no gate state stored.

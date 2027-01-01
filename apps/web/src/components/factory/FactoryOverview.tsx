@@ -9,31 +9,35 @@ import { ErrorBanner } from '@/components/ui/ErrorBanner'
 import { useFeatures, type Feature } from '@/hooks/useFeatures'
 
 const DOCS = { spec: 'description', plan: 'plan', tasks: 'task list' } as const
-const STAGES = ['spec', 'plan', 'tasks'] as const
+const STATUS: Record<string, string> = { requested: 'Requested', draft: 'Being planned', clarified: 'Being planned', planned: 'Being planned', tasked: 'Ready to build', 'in progress': 'In progress' }
 const CARD = 'rounded-lg border border-border-subtle bg-bg-card overflow-hidden'
 const H2 = 'text-[15px] font-semibold text-text-primary'
+const ROW = 'grid grid-cols-[minmax(0,1fr)_auto] @2xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1.1fr)_120px_104px] items-center gap-x-5 gap-y-2.5 px-4 md:px-5 py-3.5 border-t first:border-t-0 border-border-subtle'
+const PROGRESS_CELL = 'order-2 col-span-2 @2xl:order-none @2xl:col-span-1'
+const SPENT_CELL = 'order-3 col-span-2 @2xl:order-none @2xl:col-span-1'
+const STATUS_CELL = 'order-1 @2xl:order-none justify-self-end'
 
 function safeLink(url: string | undefined, gitOrigin: string | null) {
   try { return url && new URL(url).origin === gitOrigin ? url : null } catch { return null }
 }
 
 /** One waiting feature in plain words, with a link only where a stored pull request leads to it. */
-function ask({ title, waitingForOwner: w, prLinks }: Feature) {
-  const linkFrom = (from: string) => prLinks.find(l => l.from === from)?.url
+function ask({ title, waitingForOwner: w, slices }: Feature) {
   if (w?.kind === 'approve') {
     const doc = DOCS[w.stage ?? 'spec']
-    return { title: `Approve the ${doc} for ${title}`, waits: 'this feature waits until you approve', button: `Read the ${doc}`, url: linkFrom(w.stage ?? 'spec') ?? linkFrom('docs') }
+    return { title: `Approve the ${doc} for ${title}`, waits: 'this feature waits until you approve', button: `Read the ${doc}`, url: w.url }
   }
-  if (w?.kind === 'merge') return { title: `Merge a pull request for ${title}`, waits: 'it passed review and is not merged yet', button: 'Review', url: w.url }
+  if (w?.kind === 'merge') return { title: `Merge a pull request for ${title}`, waits: 'this pull request is ready to merge', button: 'Open pull request', url: w.url }
   if (w?.kind === 'answer_questions') return { title: `Answer questions about ${title}`, waits: 'this feature waits until you answer' }
-  return { title: `${title} is blocked`, waits: 'this feature is stuck until you look at it' }
+  const stuck = slices.total > 0 ? 'a step' : 'this feature'
+  return { title: `${title} is blocked`, waits: `${stuck} is stuck until you look at it`, button: 'Open pull request', url: w?.url }
 }
 
 function NeedsYou({ features, gitOrigin }: { features: Feature[]; gitOrigin: string | null }) {
   const waiting = features.filter(f => f.waitingForOwner)
   if (!waiting.length) return <section className={cn(CARD, 'px-4 md:px-5 py-4')}><h2 className={H2}>Nothing needs you</h2></section>
   return (
-    <section className={cn(CARD, 'border-needs-border')}>
+    <section className={cn(CARD, '@container border-needs-border')}>
       <h2 className="flex items-center gap-3 px-4 md:px-5 py-4 bg-needs-bg text-xl font-semibold text-text-primary">
         <span className="min-w-10 h-10 px-2 rounded-lg bg-status-warning text-on-needs font-mono text-[22px] font-bold flex items-center justify-center">{waiting.length}</span>
         {waiting.length === 1 ? 'thing needs you' : 'things need you'}
@@ -43,13 +47,13 @@ function NeedsYou({ features, gitOrigin }: { features: Feature[]; gitOrigin: str
           const item = ask(feature)
           const href = safeLink(item.url, gitOrigin)
           return (
-            <li key={feature.id} className="flex items-center gap-3 px-4 md:px-5 py-3.5 border-t border-border-subtle">
-              <div className="flex-1 min-w-0 wrap-break-word">
+            <li key={feature.id} className="flex flex-col items-stretch gap-3 @lg:flex-row @lg:items-center px-4 md:px-5 py-3.5 border-t border-border-subtle">
+              <div className="@lg:flex-1 min-w-0 wrap-break-word">
                 <div className="text-[15px] font-semibold text-text-primary">{item.title}</div>
                 <div className="mt-0.5 text-[13px] text-text-secondary">{feature.repo} · {item.waits}</div>
               </div>
               {href && (
-                <a href={href} target="_blank" rel="noopener noreferrer" className={cn(buttonVariants({ size: 'md' }), 'min-h-11 md:min-w-[104px] shrink-0 font-semibold text-on-accent')}>
+                <a href={href} target="_blank" rel="noopener noreferrer" aria-label={`${item.button}: ${feature.title} (opens in a new tab)`} className={cn(buttonVariants({ size: 'md' }), 'min-h-11 md:min-w-[104px] shrink-0 font-semibold text-on-accent')}>
                   {item.button}
                 </a>
               )}
@@ -62,9 +66,8 @@ function NeedsYou({ features, gitOrigin }: { features: Feature[]; gitOrigin: str
 }
 
 /** What the factory is doing for a feature right now, or null. */
-function running({ stages, slices }: Feature) {
-  const doc = STAGES.find(s => stages[s] === 'running')
-  if (doc) return `writing the ${DOCS[doc]}`
+function running({ runningStage, slices }: Feature) {
+  if (runningStage) return `writing the ${DOCS[runningStage]}`
   return slices.running ? `writing code, ${slices.running} ${slices.running === 1 ? 'step' : 'steps'}` : null
 }
 
@@ -92,16 +95,19 @@ function RunningNow({ features }: { features: Feature[] }) {
 function FeatureRow({ feature: f }: { feature: Feature }) {
   const { merged, total, running: active } = f.slices
   const done = total ? `${merged} of ${total} steps done` : 'No steps yet'
+  const invalid = Object.values(f.stages).includes('invalid')
   const [label, tone] = f.waitingForOwner ? ['Needs you', 'bg-needs-chip text-needs-text']
+    : invalid ? ['Error', '']
+    : f.status === 'paused' ? ['Paused', 'text-text-muted']
     : running(f) ? ['Running', 'bg-run-bg text-run-text']
-    : [f.status === 'paused' ? 'Paused' : 'Open', 'text-text-muted']
+    : [STATUS[f.status] ?? 'Open', 'text-text-muted']
   return (
-    <li className="grid grid-cols-[minmax(0,1fr)_auto] @2xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1.1fr)_120px_104px] items-center gap-x-5 gap-y-2.5 px-4 md:px-5 py-3.5 border-t first:border-t-0 border-border-subtle">
+    <li className={ROW}>
       <div className="min-w-0 wrap-break-word">
         <div className="text-[15px] font-semibold text-text-primary">{f.title}</div>
         <div className="text-[13px] text-text-secondary">{f.repo}</div>
       </div>
-      <div className="order-2 col-span-2 @2xl:order-none @2xl:col-span-1 grid gap-1.5">
+      <div className={cn(PROGRESS_CELL, 'grid gap-1.5')}>
         <span className="text-[13px] text-text-secondary">{done}</span>
         <div aria-hidden="true" className="flex gap-[3px]">
           {Array.from({ length: total }, (_, i) => (
@@ -109,17 +115,26 @@ function FeatureRow({ feature: f }: { feature: Feature }) {
           ))}
         </div>
       </div>
-      <div className="order-3 col-span-2 @2xl:order-none @2xl:col-span-1 text-[13px] text-text-secondary">
-        <span className="font-mono text-text-primary">${f.spendUsd.toFixed(2)}</span> spent
+      <div className={cn(SPENT_CELL, 'text-[13px] text-text-secondary')}>
+        {f.spendUsd === null ? 'No cost recorded' : <><span className="font-mono text-text-primary">${f.spendUsd.toFixed(2)}</span> spent</>}
       </div>
-      <Badge className={cn('order-1 @2xl:order-none justify-self-end whitespace-nowrap', tone)}>{label}</Badge>
+      <Badge tone={label === 'Error' ? 'red' : 'muted'} className={cn(STATUS_CELL, 'whitespace-nowrap', tone)}>{label}</Badge>
     </li>
   )
 }
 
+const Bar = ({ className }: { className: string }) => <div className={cn('h-3 max-w-full rounded-xs bg-border-visible', className)} />
+
 const Skeleton = () => (
-  <div role="status" aria-label="Loading" className={CARD}>
-    {[0, 1, 2].map(i => <div key={i} className="skeleton-row h-16 m-3 rounded-sm bg-bg-raised motion-safe:animate-pulse" />)}
+  <div role="status" aria-label="Loading" className={cn(CARD, '@container')}>
+    {[0, 1, 2].map(i => (
+      <div key={i} className={cn(ROW, 'skeleton-row motion-safe:animate-pulse')}>
+        <div className="grid gap-2"><Bar className="w-40" /><Bar className="w-24" /></div>
+        <div className={cn(PROGRESS_CELL, 'grid gap-2')}><Bar className="w-28" /><Bar className="h-1.5 w-full" /></div>
+        <Bar className={cn(SPENT_CELL, 'w-20')} />
+        <Bar className={cn(STATUS_CELL, 'h-5 w-20')} />
+      </div>
+    ))}
   </div>
 )
 

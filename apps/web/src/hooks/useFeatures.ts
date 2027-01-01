@@ -10,8 +10,9 @@ export interface Feature {
   repo: string
   status: string
   stages: Record<'spec' | 'plan' | 'tasks', string | null>
+  runningStage: 'spec' | 'plan' | 'tasks' | null
   slices: { merged: number; running: number; total: number }
-  spendUsd: number
+  spendUsd: number | null
   prLinks: { from: string; url: string }[]
   waitingForOwner: WaitingForOwner
 }
