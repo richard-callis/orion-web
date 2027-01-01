@@ -120,20 +120,35 @@ their three files from what the code does today.
 2. An approved architecture stands for the tables, containers and dependencies it names.
 3. One shared private repo, `factory/products`, holds all products' design files.
 4. Starting limits: 5 repos per product, 1 product in design at a time.
-5. The mock of the factory pages is approved (section 10).
+5. The design of the factory pages is approved (section 10).
 
-## 10. The pages (mock approved 2027-01-01)
+## 10. The pages (design approved 2027-01-01)
 
-One menu entry, **Factory**, with a count of what waits for the owner. All in Orion's existing dark theme.
+One menu entry, **Factory**, with a count of what needs the owner. Orion's existing dark theme, Inter and JetBrains Mono.
+
+**Colour has one meaning each.** Amber `#ffa630`: needs the owner (also a limit reached). Cyan (the accent): the one primary action, and running. Green `#4ade80`: done. Red `#f87171`: destructive, an error, or over a limit. Primary buttons use dark text on the accent, for contrast.
 
 | Page | Shows | Does |
 |---|---|---|
-| Overview | First a panel "Waiting for you: N", one line and one button per item; then Products (now, progress, spent of limit, status); then Running now and today's spend against the daily limit | New product; open an item |
-| New product | Steps: idea, questions, product design, plan. The idea as free text; each question as two or more choices with one marked Suggested | Write the product design; use all suggestions |
-| Approve the plan | The projects and why there are not more, what each needs (login, memory budget, tables, libraries), milestones with cost, what the approval covers and what still stops for the owner, the spending limit | Approve; ask for changes; drop the product |
-| Product | Roadmap as milestones with each feature's state, projects with peak memory against budget, spend, what the owner approves | Pause; stop |
-| Feature | Steps: spec, plan, task list, build, done. The spec as readable text; its open questions first, then approval, cost against the limit | Answer; approve; ask for changes; drop; pause |
-| Projects | Each repo: product, setup state, when its rules were last approved, whether Orion may work there | Add a project; the three setup steps |
+| Overview | "N things need you" (or "Nothing needs you"): per item what is asked, what waits on it, for how long, one button. Then Products (one progress block per feature, spent of limit, status). Beside them today's spend against the daily limit, and what runs now | New product (off, with the reason, while another is in design); pause everything |
+| New product | Steps idea, questions, product design, plan. Each question says what it decides; each choice says what it leads to; one is marked Suggested, none is preselected | Answer, in the owner's own words too; use the suggestions for the rest |
+| Approve the product design | Laid out like Feature: the text, its open questions, the decision | Approve; ask for changes; drop |
+| Approve the plan | Projects and why not more, what each needs, milestones with cost, what the approval covers and what still stops for the owner | Set the spending limit; approve; ask for changes; drop |
+| Product | What needs the owner here; the roadmap with the current milestone open and each feature's state, project and cost; projects with peak memory against budget; spend; the approval mode | Pause; stop; change the limit or the mode |
+| Feature | Steps description, plan, task list, build, done. Open questions first; then the description, with each undecided point marked in place; cost against the limit | Answer; approve; ask for changes; pause; drop |
+| Projects | Each project: product, setup state, when its rules were last approved, whether Orion may work there | Add a project; the three setup steps; the switch |
 
-Approve stays disabled while a question is open. Wording is plain: "feature", "project" and "task list", not
-"slice", "repo" or "stage". Until products exist (P1 to P6), Overview lists features in place of products.
+Rules:
+
+1. Words on screen: feature, project, description, task list, step, pull request. Never spec, repo, stage or slice.
+2. Approve opens only when the answers are in the text, since an approval binds to exact text.
+3. The spending limit is required to approve a plan, filled in at about 1.5 times the estimate.
+4. Pausing or dropping a feature makes the features that depend on it wait; the confirmation names them first.
+5. A feature stuck in review offers: try again, change the description, drop it.
+6. Turning "Orion may work here" off lets the running task finish and starts nothing new.
+7. Pause everything stops new work in all products; running tasks finish.
+8. Stop and Drop are red, apart from ordinary actions, and confirm with what is lost and what is kept.
+9. Phone is its own layout: bottom tabs with Factory in place of Notes (Notes moves to the menu), needs-you first, then spend, products, running; rows become cards; targets at least 44px.
+10. Every page has loading, empty, error, paused and limit-reached states.
+
+Until products exist (P1 to P6), Overview lists features in place of products.
