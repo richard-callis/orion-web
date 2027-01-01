@@ -22,6 +22,8 @@ type Spec = Prisma.SpecGetPayload<{ include: typeof include }>
 class Refused extends Error {
   constructor(message: string, readonly status = 409) { super(message) }
 }
+/** The one refusal of a read whose message the pages may show as it is. */
+class FilesChanged extends Refused {}
 const json = (error: string, status: number) => NextResponse.json({ error }, { status })
 
 type Act = (req: NextRequest, userId: string, body: Record<string, unknown>, spec: Spec, stage: StageName) => Promise<string>
@@ -57,21 +59,30 @@ async function readFeature(repo: string, docsBranch: string | null, dir: string)
     const text = async (name: string) => {
       const file = await reader.readFile(ref, `specs/${dir}/${name}`)
       // Another request's fetch may have moved the ref since the listing.
-      if (file && !files.some(f => f.path === `specs/${dir}/${name}` && f.sha === file.sha)) throw new Refused('the files changed while being read; reload')
+      if (file && !files.some(f => f.path === `specs/${dir}/${name}` && f.sha === file.sha)) throw new FilesChanged('the files changed while being read; reload')
       return file?.content.toString()
     }
-    const [spec, plan, tasks] = [await text('spec.md'), await text('plan.md'), await text('tasks.md')]
+    // An unreadable file counts as missing: the others are still read, and the planner refuses what needs it.
+    const main = (name: string) => text(name).catch((e: unknown) => {
+      if (e instanceof GitReadError && (e.code === 'too-large' || e.code === 'invalid-input')) return undefined
+      throw e
+    })
+    const [spec, plan, tasks] = [await main('spec.md'), await main('plan.md'), await main('tasks.md')]
     const clarifications = spec === undefined ? { ok: false as const, errors: [] } : parseClarifications(spec)
-    const filesOk = { spec: clarifications.ok, plan: plan !== undefined, tasks: tasks !== undefined && parseTasks(tasks).ok }
+    const parsed = tasks === undefined ? undefined : parseTasks(tasks)
+    const filesOk = { spec: clarifications.ok, plan: plan !== undefined, tasks: !!parsed?.ok }
+    // The parsers' messages hold line numbers and validated ids, never file text.
+    const errors = { spec: clarifications.ok ? [] : clarifications.errors, plan: [], tasks: parsed && !parsed.ok ? parsed.errors : [] }
     const onMain = ref === 'main' && spec !== undefined && plan !== undefined && tasks !== undefined
-    return { files, clarifications, filesOk, onMain }
+    const mainHas = async (other: string) => (await reader.listFiles('main', `specs/${other}`)).length > 0
+    return { files, clarifications, filesOk, errors, onMain, text, mainHas }
   } catch (e) {
     if (!(e instanceof Error) || e instanceof Refused) throw e
-    const code = e instanceof GitReadError ? e.code : undefined
-    if (code === 'ref-not-found' || code === 'too-large' || code === 'invalid-input') throw new Refused('the files cannot be read from the repo')
     // Our own errors' messages are written to be acted on; any other's may quote a secret.
     const why = e instanceof SpecKeyError || e instanceof GitReadError ? e.message : `${e.name}${(e as { code?: string }).code ? ` ${(e as { code?: string }).code}` : ''}`
-    console.warn(`[spec-approval] ${repo}: read failed (${why})`)
+    console.warn(`[spec-read] ${repo}: read failed (${why})`)
+    const code = e instanceof GitReadError ? e.code : undefined
+    if (code === 'ref-not-found' || code === 'too-large' || code === 'invalid-input') throw new Refused('the files cannot be read from the repo')
     throw new Refused('the repo could not be read', 503)
   }
 }
@@ -215,3 +226,6 @@ async function requestChanges(req: NextRequest, userId: string, body: Record<str
     return settle(tx, req, userId, now, stage, 'requested', facts, 'factory.stage.request_changes', () => ({ stage, ...lengths }))
   })
 }
+
+// The detail API reads through these, so the shas it shows are the ones approve accepts.
+export { FilesChanged, readFeature, Refused }
