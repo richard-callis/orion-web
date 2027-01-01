@@ -302,6 +302,7 @@ logAudit({
 | `tool_approve` | Tool execution approved by admin |
 | `tool_revoke` | Tool access revoked |
 | `factory.stage.approve` | Admin approves a spec stage |
+| `factory.stage.request_changes` | Admin requests changes to a spec stage or answers its open questions (lengths only, not the text) |
 
 ### Hash Chain (Tamper Evidence)
 

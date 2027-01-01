@@ -105,6 +105,7 @@ export type AuditAction =
   | 'notes.setting.change'
   | 'factory.setting.change'
   | 'factory.stage.approve'
+  | 'factory.stage.request_changes'
   | 'vault_unseal'
   | 'vault_reseal'
   | 'password_reset'
