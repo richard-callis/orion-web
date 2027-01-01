@@ -1,5 +1,6 @@
 /**
- * Budget enforcement for interactive LLM entry points (room agents, agent chat).
+ * Budget enforcement for interactive LLM entry points (room agents, agent chat)
+ * and timed watcher runs.
  *
  * Previously only worker.ts task runs called checkAgentBudget(): room agents
  * recorded usage but never checked it, and direct agent chat neither recorded
@@ -21,7 +22,8 @@ import {
   recordTokenUsage,
 } from './token-budget'
 
-// Interactive turns are much smaller than task runs — hold less headroom.
+// Interactive turns are much smaller than task runs — hold less headroom. Watcher runs
+// use the task runners, so they pass the task reservation instead.
 const INTERACTIVE_RESERVATION_TOKENS =
   parseInt(process.env.BUDGET_INTERACTIVE_RESERVATION_TOKENS ?? '', 10) || 10_000
 
@@ -41,7 +43,10 @@ export interface BudgetedRun {
  * Start a budgeted run for an agent. With no agentId there is no per-agent
  * budget to enforce, so the run is allowed and nothing is recorded.
  */
-export async function beginBudgetedRun(agentId: string | null | undefined): Promise<BudgetedRun | BudgetDenied> {
+export async function beginBudgetedRun(
+  agentId: string | null | undefined,
+  reserveTokens = INTERACTIVE_RESERVATION_TOKENS,
+): Promise<BudgetedRun | BudgetDenied> {
   if (!agentId) {
     return { allowed: true, finish: async () => {} }
   }
@@ -61,7 +66,7 @@ export async function beginBudgetedRun(agentId: string | null | undefined): Prom
   let check: Awaited<ReturnType<typeof checkAgentBudget>>
   try {
     check = await checkAgentBudget(agentId)
-    if (check.allowed) reserved = await reserveBudgetTokens(agentId, INTERACTIVE_RESERVATION_TOKENS)
+    if (check.allowed) reserved = await reserveBudgetTokens(agentId, reserveTokens)
   } finally {
     await releaseBudgetLock(agentId, lockToken)
   }

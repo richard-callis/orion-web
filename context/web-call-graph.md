@@ -219,7 +219,7 @@ runWatchers()
        if watcherLastRun[id] + watchIntervalMin * 60s > now: skip
        │
        ├─ beginBudgetedRun(agentId)   ← over budget: skip, one feed entry per UTC day/month
-       │    (finish() records the reported usage + model on success and failure)
+       │    (finish() records the reported, else estimated, usage + model on success and failure)
        ├─ buildSystemSnapshot()
        │    ├─ prisma.task.findMany({ where: { status: { in: ['pending','running','failed'] } } })
        │    ├─ prisma.agent.findMany()

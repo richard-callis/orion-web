@@ -9,6 +9,7 @@ import { resolveAgentGateway } from '@/lib/agent-gateway'
 import { getAgentsMd } from '@/lib/agents-md'
 import { notArchivedAgentWhere } from '@/lib/agent-filters'
 import { beginBudgetedRun, type BudgetedRun } from '@/lib/llm-budget'
+import { DEFAULT_RESERVATION_TOKENS, estimateTokens } from '@/lib/token-budget'
 import { log, err } from './log'
 import { postToFeed } from './db-helpers'
 import { resolveModelId } from './model'
@@ -173,29 +174,48 @@ export async function runWatchers() {
       continue
     }
 
-    log(`Running watcher: "${agent.name}"`)
     runningWatchers.add(agent.id)
+
+    // The list is as old as this cycle, which a slow watcher can hold up for a long time
+    // while later cycles run: check this agent again as it is now.
+    const reread = await prisma.agent
+      .findUnique({ where: { id: agent.id }, select: { metadata: true } })
+      .catch(() => null)
+    const current = (reread?.metadata ?? meta) as Record<string, unknown>
+    if (current.archived === true || Date.now() - ((current.watcherLastRun as number | undefined) ?? 0) < intervalMs) {
+      runningWatchers.delete(agent.id)
+      continue
+    }
+    log(`Running watcher: "${agent.name}"`)
 
     let budget: BudgetedRun | undefined
     let modelId: string | undefined
-    let budgetNotice: string | undefined
+    let budgetNotice: Partial<Record<'day' | 'month', string>> | undefined
+    let skipped = false
+    let started = false
+    let watcherSystemPrompt = ''
+    let enrichedPrompt = ''
+    let output = ''
     const usage = { input: 0, output: 0 }
 
     // The setup is inside the try too: a failure there must release the watcher and
     // not stop the ones after it.
     try {
-      const gate = await beginBudgetedRun(agent.id)
+      const gate = await beginBudgetedRun(agent.id, DEFAULT_RESERVATION_TOKENS)
       if (!gate.allowed) {
+        skipped = true
         log(`Skipping watcher "${agent.name}" — ${gate.reason}`)
         if (gate.period) {
           // One feed entry per budget period (UTC day or month), not one per cycle.
-          const key = `${gate.period}:${new Date().toISOString().slice(0, gate.period === 'day' ? 10 : 7)}`
-          if (meta.watcherBudgetNotice !== key) {
-            await postToFeed(agent.id, `⛔ **${agent.name}** watcher runs are skipped: ${gate.reason}`)
-            budgetNotice = key
+          const key = new Date().toISOString().slice(0, gate.period === 'day' ? 10 : 7)
+          const sent = current.watcherBudgetNotice as Record<string, string> | undefined
+          if (sent?.[gate.period] !== key) {
+            const resumes = gate.period === 'day' ? 'at 00:00 UTC' : 'on the 1st of next month (UTC)'
+            const posted = await postToFeed(agent.id, `⛔ **${agent.name}** watcher runs are skipped: ${gate.reason}. Runs resume ${resumes} or when an admin raises the budget.`)
+            if (posted) budgetNotice = { [gate.period]: key }
           }
         }
-        continue // the finally below still records lastRun and releases the watcher
+        continue // the finally below releases the watcher; lastRun stays, so the next poll retries
       }
       budget = gate
 
@@ -232,7 +252,7 @@ export async function runWatchers() {
         ? `\n\n## Environment-Specific Instructions (from AGENTS.md)\n${watcherAgentsMd}`
         : ''
 
-      const watcherSystemPrompt = watcherInjectedPreamble + '\n\n' + systemPrompt + watcherAgentsMdSection + wikiContext
+      watcherSystemPrompt = watcherInjectedPreamble + '\n\n' + systemPrompt + watcherAgentsMdSection + wikiContext
 
       // Build system room context block so agents know where to post
       const roomLines = Object.entries({
@@ -262,7 +282,7 @@ export async function runWatchers() {
       // The agent receives all data it needs as context — no outbound calls required.
       // Mutations go through tool calls (orion_assign_task, orion_create_agent, etc.)
       // executed server-side with full attribution (SOC2 [A-001]).
-      const enrichedPrompt = [watchPrompt, roomContext, priorDirectivesBlock, ``, snapshot].join('\n')
+      enrichedPrompt = [watchPrompt, roomContext, priorDirectivesBlock, ``, snapshot].join('\n')
 
       const ctx: TaskRunContext = {
         taskId:          `watch:${agent.id}`,
@@ -284,7 +304,7 @@ export async function runWatchers() {
       }
 
       const runner = createRunner(modelId)
-      let output = ''
+      started = true
       for await (const event of runner.run(ctx)) {
         if (event.type === 'text')  output += event.content
         if (event.type === 'usage') {
@@ -308,10 +328,16 @@ export async function runWatchers() {
       err(`Watcher "${agent.name}" failed: ${e}`)
       await postToFeed(agent.id, `❌ **${agent.name}** watcher error: ${e}`)
     } finally {
-      // Success or failure, what the run used counts against the agent's budget.
+      // Success or failure, what the run used counts against the agent's budget. A run that
+      // reported nothing (a failed or timed-out Claude run) is estimated, not counted as free.
+      if (started && usage.input === 0 && usage.output === 0) {
+        usage.input  = estimateTokens(watcherSystemPrompt + enrichedPrompt)
+        usage.output = estimateTokens(output)
+      }
       await budget?.finish(usage.input, usage.output, modelId)
-      // Always update lastRun (even on error) so a failing watcher respects
-      // its interval instead of retrying every 60s until it succeeds.
+      // Update lastRun even on error, so a failing watcher respects its interval
+      // instead of retrying every 60s until it succeeds. A run the budget check
+      // skipped leaves it alone.
       // BUG 6 fix: `agent.metadata` here is a snapshot from the START of this
       // watcher run, which can take minutes. Whole-object writing that stale
       // snapshot back would silently clobber any concurrent edit made during
@@ -322,13 +348,14 @@ export async function runWatchers() {
         where: { id: agent.id },
         select: { metadata: true },
       }).catch(() => null)
+      const stored = ((freshAgent?.metadata ?? agent.metadata) ?? {}) as Record<string, unknown>
       await prisma.agent.update({
         where: { id: agent.id },
         data: {
           metadata: {
-            ...((freshAgent?.metadata ?? agent.metadata) as object ?? {}),
-            watcherLastRun: Date.now(),
-            ...(budgetNotice && { watcherBudgetNotice: budgetNotice }),
+            ...stored,
+            ...(!skipped && { watcherLastRun: Date.now() }),
+            ...(budgetNotice && { watcherBudgetNotice: { ...(stored.watcherBudgetNotice as object | undefined), ...budgetNotice } }),
           }
         }
       }).catch(() => { /* non-critical — next run will re-calculate from old lastRun */ })

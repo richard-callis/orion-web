@@ -83,7 +83,7 @@ const RESERVATION_TTL_SEC = 60 * 60
 // Conservative estimate of tokens a single task run might consume, used only to
 // hold budget headroom between the check and the real spend write. Overridable
 // via env for deployments with very large/small typical task token usage.
-const DEFAULT_RESERVATION_TOKENS =
+export const DEFAULT_RESERVATION_TOKENS =
   parseInt(process.env.BUDGET_RESERVATION_ESTIMATE_TOKENS ?? '', 10) || 50_000
 
 function inflightKey(agentId: string): string {
@@ -129,7 +129,8 @@ export async function releaseBudgetReservation(agentId: string, amount: number):
  * calendar month, then compares against tokenBudgetDay / tokenBudgetMonth.
  *
  * Returns { allowed: true } when under budget or no budget is set.
- * Returns { allowed: false, reason: '...', period } when a limit is exceeded.
+ * Returns { allowed: false, reason: '...', period } when recorded usage reaches a limit,
+ * and no period when it is only reached by counting in-flight reservations.
  *
  * SOC2: [H-TOCTOU] Callers MUST hold the per-agent budget lock before calling
  * this function to prevent concurrent tasks reading the same stale usage total.
@@ -165,6 +166,8 @@ export async function checkAgentBudget(
   // burst of concurrent task starts can't all pass against the same stale total.
   const inflight = inflightRaw ? parseInt(inflightRaw, 10) || 0 : 0
 
+  const reserved = { allowed: false, reason: 'Token budget is reserved by runs in progress' }
+
   const [dayAgg, monthAgg] = await Promise.all([
     agent.tokenBudgetDay != null
       ? prisma.agentTokenUsage.aggregate({
@@ -181,23 +184,25 @@ export async function checkAgentBudget(
   ])
 
   if (dayAgg && agent.tokenBudgetDay != null) {
-    const used = (dayAgg._sum.inputTokens ?? 0) + (dayAgg._sum.outputTokens ?? 0) + inflight
-    if (used >= agent.tokenBudgetDay) {
+    const recorded = (dayAgg._sum.inputTokens ?? 0) + (dayAgg._sum.outputTokens ?? 0)
+    if (recorded + inflight >= agent.tokenBudgetDay) {
+      if (recorded < agent.tokenBudgetDay) return reserved
       return {
         allowed: false,
         period: 'day',
-        reason: `Daily token budget exceeded (used ${used.toLocaleString()} / limit ${agent.tokenBudgetDay.toLocaleString()})`,
+        reason: `Daily token budget exceeded (used ${recorded.toLocaleString()} / limit ${agent.tokenBudgetDay.toLocaleString()})`,
       }
     }
   }
 
   if (monthAgg && agent.tokenBudgetMonth != null) {
-    const used = (monthAgg._sum.inputTokens ?? 0) + (monthAgg._sum.outputTokens ?? 0) + inflight
-    if (used >= agent.tokenBudgetMonth) {
+    const recorded = (monthAgg._sum.inputTokens ?? 0) + (monthAgg._sum.outputTokens ?? 0)
+    if (recorded + inflight >= agent.tokenBudgetMonth) {
+      if (recorded < agent.tokenBudgetMonth) return reserved
       return {
         allowed: false,
         period: 'month',
-        reason: `Monthly token budget exceeded (used ${used.toLocaleString()} / limit ${agent.tokenBudgetMonth.toLocaleString()})`,
+        reason: `Monthly token budget exceeded (used ${recorded.toLocaleString()} / limit ${agent.tokenBudgetMonth.toLocaleString()})`,
       }
     }
   }

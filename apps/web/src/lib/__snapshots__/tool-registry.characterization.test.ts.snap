@@ -272,7 +272,7 @@ exports[`tool registry characterization > registers the same tools, in the same 
   {
     "availableIn": "both",
     "category": "agents",
-    "description": "Update an existing agent's role, description, system prompt, LLM, or review timestamp. Use this to improve agents based on observed performance — sharpen their prompts, fix their role description, or reassign their LLM. Also call this with mentorReviewedAt to record that you have reviewed an agent even if no prompt change was needed. As an agent you cannot change ANOTHER agent's system prompt, LLM, contextConfig or tool list, and you cannot change your own tool list; only an admin can.",
+    "description": "Update an agent. As an agent you can change your own role, description, system prompt and LLM, and record mentorReviewedAt on any agent; changing another agent's role, description, system prompt or LLM is for admins only. Tool lists and contextConfig cannot be changed with this tool.",
     "hasHandler": true,
     "inputSchema": {
       "properties": {
