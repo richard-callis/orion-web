@@ -24,6 +24,7 @@ vi.mock('@/lib/tool-permissions', () => ({
 }))
 vi.mock('../db', () => ({
   prisma: {
+    agent: { findUnique: vi.fn(async () => null) },
     externalModel: {
       findFirst: vi.fn(async () => ({ baseUrl: 'http://ollama.test', timeoutSecs: 30 })),
       findUnique: vi.fn(async () => null),

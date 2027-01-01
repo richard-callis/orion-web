@@ -39,8 +39,11 @@ const h = vi.hoisted(() => {
 vi.mock('@/lib/db', () => ({ prisma: h.prisma }))
 vi.mock('@/lib/system-prompts', () => ({ getPrompt: vi.fn(async () => 'TASK'), interpolate: (t: string) => t }))
 vi.mock('@/lib/tool-registry', () => ({
-  getToolDefinition: () => undefined,          // every tool in these tests is a gateway tool
-  validateToolArgs: () => ({ valid: false, errors: ['registry stub should not be used for gateway tools'] }),
+  // every tool in these tests is a gateway tool, except the registered orion_* ones
+  getToolDefinition: (name: string) => name.startsWith('orion_') ? { tier: 'write' } : undefined,
+  validateToolArgs: (name: string) => name.startsWith('orion_')
+    ? { valid: true, errors: [] }
+    : { valid: false, errors: ['registry stub should not be used for gateway tools'] },
   getAllTools: () => [],
   executeRegisteredTool: vi.fn(),
 }))
@@ -49,10 +52,16 @@ vi.mock('@/lib/embeddings', () => ({
   hybridSearch: vi.fn(), generateEmbedding: vi.fn(), skillVectorSearch: vi.fn(async () => []), ownerFilterWhere: () => ({}),
 }))
 vi.mock('@/lib/encryption', () => ({ decryptStrict: (v: string) => v }))
+vi.mock('@/lib/llm-budget', async (orig) => ({
+  ...(await orig<typeof import('../llm-budget')>()),
+  beginBudgetedRun: vi.fn(async () => ({ allowed: true, finish: vi.fn() })),
+}))
 
 import { openaiRunner } from './openai-runner'
 import { ollamaRunner } from './ollama-runner'
-import { streamOpenAIChat } from '../claude'
+import { streamOpenAIChat, streamAgentChat } from '../claude'
+import { runChatTool } from './chat'
+import { executeRegisteredTool } from '@/lib/tool-registry'
 
 const GW_TOOLS = [
   { name: 'kubectl_get', description: 'get', inputSchema: { type: 'object', properties: { resource: { type: 'string' } }, required: ['resource'] } },
@@ -237,5 +246,46 @@ describe('OpenAI chat — gateway tools (human chat rules unchanged)', () => {
     expect(chunks[1]).toEqual({ type: 'tool_result', tool: 'kubectl_get', output: 'Tool validation failed for kubectl_get: Unknown tool: "kubectl_get". Check the tool schema and retry with correct arguments.' })
     expect(http.callsTo('gw.test')).toHaveLength(0)
     expect(executed).toHaveLength(0)
+  })
+})
+
+describe("an agent's own tool list", () => {
+  const listed = (allowedTools: string[]) => h.prisma.agent.findUnique.mockImplementation(async () => ({ name: 'Alpha', metadata: { contextConfig: { allowedTools } } }))
+  const call = (name: string, args = '{}') => openaiCompletion({ tool_calls: [{ id: name, name, arguments: args }] })
+  const offered = (path: string) => ((http.callsTo(path)[0].body as { tools?: Array<{ function: { name: string } }> }).tools ?? []).map(t => t.function.name)
+
+  it.each([['openai', openaiRunner], ['ollama', ollamaRunner]] as const)('%s task run: offers and executes only listed tools', async (kind, runner) => {
+    listed(['orion_list_tasks'])
+    const execute = vi.fn(async () => 'ran')
+    const defs = ['orion_list_tasks', 'orion_create_task'].map(name => ({ name, description: name, inputSchema: { type: 'object' as const, properties: {} } }))
+    const path = kind === 'openai' ? '/v1/chat/completions' : '/api/chat'
+    const turn = kind === 'openai' ? call('orion_create_task') : ollamaChat({ tool_calls: [{ name: 'orion_create_task', arguments: {} }] })
+    http.route(path, turn, kind === 'openai' ? openaiCompletion({ content: 'ok' }) : ollamaChat({ content: 'ok' }))
+    const [r] = results(await collect(runner.run({ ...taskCtx(), managementTools: { definitions: defs, execute } })))
+    expect(r).toContain("outside agent \"Alpha\"'s allowed tool list")
+    expect(execute).not.toHaveBeenCalled()
+    expect(offered(path)).toEqual(['orion_list_tasks'])
+  })
+
+  it('agent chat: offers and executes only listed tools', async () => {
+    h.prisma.user.findUnique.mockImplementation(async () => ({ role: 'admin', active: true }))
+    h.prisma.environment.findFirst.mockImplementation(async () => ({ id: 'env-1', gatewayUrl: 'http://gw.test', gatewayToken: 'gwt' }))
+    http.route('/chat/completions',
+      stream(openaiSSE([{ tool_calls: [{ index: 0, id: 'a', function: { name: 'kubectl_delete', arguments: '{"resource":"pod","name":"x"}' } }] }])),
+      stream(openaiSSE([{ content: 'ok' }])),
+    )
+    const chunks = await collectUntilTerminal(streamAgentChat('x', 'c1', 'P', [], { llm: 'ext:m', allowedTools: ['kubectl_get'] }, 'agent-1', 'u1'))
+    expect(chunks.find(c => c.type === 'tool_result')?.output).toContain("outside this agent's allowed tool list")
+    expect(offered('/chat/completions')).toEqual(['kubectl_get'])
+    expect(executed).toHaveLength(0)
+  })
+
+  it('a sub-agent started from chat runs as the listed agent, without a gateway', async () => {
+    h.prisma.user.findUnique.mockImplementation(async () => ({ role: 'admin', active: true }))
+    await runChatTool({ id: 'a', name: 'spawn_agent', argsRaw: '{}' }, {
+      userId: 'u1', environmentId: 'env-1', conversationId: 'c1', gateway: null, validate: false,
+      agent: { id: 'agent-1', allowedTools: ['spawn_agent'] }, registryNames: new Set(['spawn_agent']),
+    })
+    expect(executeRegisteredTool).toHaveBeenCalledWith('spawn_agent', {}, expect.objectContaining({ agentId: 'agent-1', environmentId: undefined }))
   })
 })

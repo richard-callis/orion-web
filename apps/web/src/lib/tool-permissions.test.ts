@@ -179,6 +179,30 @@ describe('registry tools (tier rules unchanged)', () => {
   })
 })
 
+describe('the agent\'s own list covers every tool', () => {
+  const withList = (allowedTools: string[]) => { agentRow = { name: 'Alpha', metadata: { contextConfig: { allowedTools } } } }
+
+  it('denies a registered tool outside the list, before any grant or approval request', async () => {
+    withList(['orion_list_tasks'])
+    expect((await check('orion_list_tasks')).allowed).toBe(true)
+    for (const t of ['orion_create_task', 'orion_archive_agent']) {
+      expect(await check(t)).toEqual({ allowed: false, reason: `\`${t}\` is outside agent "Alpha"'s allowed tool list.` })
+    }
+    expect(db.toolExecutionGrant.findFirst).not.toHaveBeenCalled()
+    expect(db.toolApprovalRequest.create).not.toHaveBeenCalled()
+  })
+
+  it('an empty list means no tools', async () => {
+    withList([])
+    for (const t of ['orion_list_tasks', 'orion_create_task', 'kubectl_get']) expect((await check(t)).allowed).toBe(false)
+  })
+
+  it('a sub-agent of an untrusted task is gated like its parent', async () => {
+    db.task.findFirst.mockResolvedValue({ id: 't-webhook' })
+    expect((await check('orion_create_task', 'agent-1', 'env-1', 'subagent-1')).allowed).toBe(false)
+  })
+})
+
 describe('untrusted tasks', () => {
   beforeEach(() => {
     db.task.findUnique.mockResolvedValue({ metadata: { untrusted: true, source: 'webhook' } })

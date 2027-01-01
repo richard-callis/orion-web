@@ -512,7 +512,7 @@ export async function callOpenAIChat(
 
       // The allowlist is enforced at dispatch too, not only in the advertised
       // tool list — a jailbroken model may emit a name outside it.
-      if (allowedTools && allowedTools.size > 0 && !allowedTools.has(call.name)) {
+      if (allowedTools && !allowedTools.has(call.name)) {
         result = `Permission denied: tool '${call.name}' is not in this agent's allowed tool list. An admin can grant access under Admin → Agents → Tool Permissions.`
         if (toolContext?.agentId) auditToolCall({ toolName: call.name, args, agentId: toolContext.agentId, agentName, outcome: 'denied' })
       } else if (registryToolNames.has(call.name)) {

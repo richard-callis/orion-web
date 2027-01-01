@@ -10,6 +10,7 @@ import { describeRunnerError } from './abort'
 import { buildTaskPrompt } from './task-prompt'
 import { validateToolCallArgs } from '@/lib/tool-args-validation'
 import { checkToolPermission } from '@/lib/tool-permissions'
+import { listAllows, loadAllowedTools } from '@/lib/agent-allowed-tools'
 import { runToolLoop, withTrimmedHistory } from './engine/loop'
 import type { ChatProvider, ToolCallRequest, ToolSpec } from './engine/types'
 
@@ -85,10 +86,13 @@ export async function* runTask(
   }
 
   // Plan-only turns get no tools at all — the model can only describe what it would do.
-  const tools: ToolSpec[] = ctx.planOnly ? [] : [
+  // An agent with its own tool list is offered only those (and checked again per call).
+  const allowed = await loadAllowedTools(ctx.agentId)
+  const offered: ToolSpec[] = ctx.planOnly ? [] : [
     ...(ctx.managementTools?.definitions ?? []).map(t => ({ name: t.name, description: t.description, parameters: t.inputSchema })),
     ...gatewayTools.map(t => ({ name: t.name, description: t.description, parameters: t.inputSchema })),
   ]
+  const tools = offered.filter(t => listAllows(allowed, t.name))
 
   const taskPrompt = await buildTaskPrompt(ctx)
   const gatewaySchemas = new Map<string, unknown>(gatewayTools.map(t => [t.name, t.inputSchema]))

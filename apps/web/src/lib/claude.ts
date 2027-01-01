@@ -22,8 +22,9 @@ import { GatewayClient } from './agent-runner/gateway-client'
 import type { GatewayTool } from './agent-runner/types'
 import {
   ChatRun, buildFullContextSnapshot, chatMessages, streamChatLoop, streamPlainChat, registryChatToolSpecs, dedupeTools,
-  type StreamChunk, type ChatHistory, type ToolCallLogEntry,
+  type StreamChunk, type ChatHistory, type ToolCallLogEntry, type ChatToolContext,
 } from './agent-runner/chat'
+import { allowedToolsOf, listAllows } from './agent-allowed-tools'
 import { createOpenAIProvider } from './agent-runner/engine/providers/openai'
 import { createOllamaProvider, buildOllamaOptions } from './agent-runner/engine/providers/ollama'
 import { createGeminiProvider } from './agent-runner/engine/providers/gemini'
@@ -396,6 +397,7 @@ async function* streamOllamaPlain(
 async function* streamOllamaTools(
   run: ChatRun, systemPrompt: string, history: ChatHistory, model: string,
   baseUrl: string | undefined, gw: ChatGateway, abortSignal: AbortSignal | undefined, userId: string | undefined, sampling: OllamaSampling,
+  agent?: ChatToolContext['agent'],
 ): AsyncGenerator<StreamChunk> {
   await run.trace({ type: 'text_generation', content: run.prompt, fullContext: buildFullContextSnapshot(systemPrompt, history, gw.tools) })
   const cfg = await resolveOllama(model, baseUrl, undefined, sampling)
@@ -403,6 +405,7 @@ async function* streamOllamaTools(
 
   const role = await getChatUserRole(userId)
   const tools = filterToolsForRole([...gw.tools.map(toSpec), ...OLLAMA_LOCAL_TOOLS], role, t => t.name)
+    .filter(t => listAllows(agent?.allowedTools, t.name))
   const cap = new RunTokenCap(await getRunTokenCap())
 
   yield* streamChatLoop({
@@ -413,7 +416,7 @@ async function* streamOllamaTools(
     maxTurns: 15,
     signal: abortSignal,
     toolCtx: {
-      userId, environmentId: gw.environmentId, conversationId: run.conversationId, gateway: gw.client,
+      userId, environmentId: gw.environmentId, conversationId: run.conversationId, gateway: gw.client, agent,
       validate: false, registryNames: OLLAMA_LOCAL_NAMES, adaptArgs: adaptOllamaToolArgs,
     },
     runCap: {
@@ -469,6 +472,7 @@ async function* streamOpenAIChatCore(
   abortSignal: AbortSignal | undefined,
   userId: string | undefined,
   sampling: OpenAISampling = {},
+  agent?: ChatToolContext['agent'],
 ): AsyncGenerator<StreamChunk> {
   await run.trace({ type: 'text_generation', content: run.prompt, fullContext: buildFullContextSnapshot(systemPrompt, history, gw.tools) })
 
@@ -476,6 +480,7 @@ async function* streamOpenAIChatCore(
   // is never offered tools this user can't run (readonly → no tools at all).
   const role = await getChatUserRole(userId)
   const tools = filterToolsForRole(dedupeTools([...registryChatToolSpecs(), ...gw.tools.map(toSpec)]), role, t => t.name)
+    .filter(t => listAllows(agent?.allowedTools, t.name))
 
   const extraBody: Record<string, unknown> = {}
   if (sampling.temperature != null) extraBody.temperature = sampling.temperature
@@ -502,7 +507,7 @@ async function* streamOpenAIChatCore(
     maxTurns: 10,
     signal: abortSignal,
     toolCtx: {
-      userId, environmentId: gw.environmentId, conversationId: run.conversationId, gateway: gw.client,
+      userId, environmentId: gw.environmentId, conversationId: run.conversationId, gateway: gw.client, agent,
       validate: true, gatewaySchemas: new Map(gw.tools.map(t => [t.name, t.inputSchema])),
     },
     runCap: {
@@ -645,6 +650,7 @@ async function* streamAgentChatInner(
   // fallback to any connected environment, which exposed that gateway to
   // agents with no assignment. readonly users never get tools.
   const toolsAllowed = canUseTools(await getChatUserRole(userId))
+  const agent = { id: agentId, allowedTools: allowedToolsOf({ contextConfig }) }
 
   const loadAgentGateway = async (): Promise<ChatGateway | null> => {
     if (!toolsAllowed) return null
@@ -659,7 +665,7 @@ async function* streamAgentChatInner(
     try {
       const client = new GatewayClient(env.gatewayUrl, env.gatewayToken, humanActor(userId))
       const tools = await client.listTools()
-      return tools.length ? { tools, client, environmentId: env.id } : null
+      return tools.length ? { tools: tools.filter(t => listAllows(agent.allowedTools, t.name)), client, environmentId: env.id } : null
     } catch {
       return null
     }
@@ -701,7 +707,7 @@ async function* streamAgentChatInner(
     if (provider === 'ollama') {
       if (gw) {
         const systemPrompt = await getSystemPrompt(gw.tools.map(t => t.name), agentSystemPrompt + activeTasks, conversationId, knowledgeContext)
-        yield* streamOllamaTools(run, systemPrompt, trimmedHistory, model, baseUrl, gw, undefined, userId, sampling)
+        yield* streamOllamaTools(run, systemPrompt, trimmedHistory, model, baseUrl, gw, undefined, userId, sampling, agent)
       } else {
         yield* streamOllamaPlain(run, agentSystemPrompt + activeTasks + noGwSuffix + kcSection, trimmedHistory, model, baseUrl, timeoutSecs, sampling)
       }
@@ -729,6 +735,7 @@ ${readClusterContext()}${activeTasks}${kcSection}`
       { client: gw?.client ?? null, tools: gw?.tools ?? [], environmentId: gw?.environmentId },
       undefined, userId,
       { temperature: sampling.temperature, topP: sampling.topP, seed: sampling.seed },
+      agent,
     )
     return
   }

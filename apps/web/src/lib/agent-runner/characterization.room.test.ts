@@ -159,6 +159,17 @@ describe('callOpenAIChat (room)', () => {
     expect((http.callsTo('/v1/chat/completions')[0].body as { tools: Array<{ function: { name: string } }> }).tools.map(t => t.function.name)).toEqual(['orion_list_secrets'])
   })
 
+  it('an empty list denies every call, including the list_tools fallback for unknown names', async () => {
+    http.route('/v1/chat/completions',
+      openaiCompletion({ tool_calls: [{ id: 'a', name: 'zzz_nothing', arguments: '{}' }] }),
+      openaiCompletion({ content: 'done' }),
+    )
+    await callOpenAIChat('Bot', 'P', [], [], 'x', 'm', 'http://llm.test', null, { ...toolCtx, allowedTools: new Set<string>() })
+    expect(h.executeRegisteredTool).not.toHaveBeenCalled()
+    const second = http.callsTo('/v1/chat/completions')[1].body as { messages: Array<{ content: string }> }
+    expect(second.messages.at(-1)!.content).toContain("'zzz_nothing' is not in this agent's allowed tool list")
+  })
+
   it('fake tool call written as prose → correction turn', async () => {
     http.route('/v1/chat/completions',
       openaiCompletion({ content: 'kubectl_get_pods' }),
