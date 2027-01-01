@@ -162,7 +162,8 @@ token is an HTTPS password, which ArgoCD would never match to the SSH URL.
 
 The spec-driven factory's git reader has its own read-only SSH deploy key on
 each repo it reads, apart from the environment credentials above. GitHub and the
-bundled Gitea only.
+bundled Gitea only. The worker uses it to read specs, and the web process when a
+stage is approved.
 
 - **Stored** encrypted in `FactoryRepoKey`, one row per repo (`owner/name`).
 - **Titled** `orion-spec-reader` on GitHub and `orion-spec-reader-<rand>` on the
@@ -181,8 +182,8 @@ expect (the `gitea-data` volume was recreated, say), delete the repo's row:
 DELETE FROM "FactoryRepoKey" WHERE slug = 'owner/name';
 ```
 
-Each process keeps the host keys it read for 10 minutes, so restart the worker,
-or wait that long, before the next fetch. The next fetch mints a new key; remove
+Each process keeps the host keys it read for 10 minutes, so restart `orion` and
+`orion-worker`, or wait that long, before the next fetch. The next fetch mints a new key; remove
 the old one from the repo if it is still listed.
 
 The `spec-sync` job reads `DISPATCHER_REQUESTS_REPO` and every `FactoryRepo`
