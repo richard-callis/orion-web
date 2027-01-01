@@ -25,7 +25,7 @@ describe('planStage', () => {
   it.each(['spec', 'plan', 'tasks'] as const)('%s: skips only with the approval off; on, or stale, needs a person', stage => {
     expect(plan(stage)).toEqual({ action: 'skip' })
     expect(plan(stage, { approvalOn: true })).toEqual(needs('approval is turned on'))
-    expect(plan(stage, { stages: STALE[stage] })).toEqual(needs('files changed after this stage was approved or skipped'))
+    expect(plan(stage, { stages: STALE[stage] })).toEqual(needs('files changed, or changes were requested to an earlier stage, after this stage was approved or skipped'))
   })
 
   it('never skips the spec of a bug or discord request, nor any stage of an unknown source', () => {
