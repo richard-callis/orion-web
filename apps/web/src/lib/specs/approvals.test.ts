@@ -19,6 +19,8 @@ vi.mock('./deploy-key', () => ({ SpecKeyError: class SpecKeyError extends Error 
 } }))
 
 import { POST as approve } from '@/app/api/specs/[id]/stages/[stage]/approve/route'
+import { POST as requestChanges } from '@/app/api/specs/[id]/stages/[stage]/request-changes/route'
+import { Prisma } from '@prisma/client'
 import { SpecKeyError } from './deploy-key'
 
 const sha = (body: string) => createHash('sha1').update(body).digest('hex')
@@ -30,13 +32,14 @@ const FILES = {
 const shas = (...names: string[]) => Object.fromEntries(names.map(n => [path(n), sha(FILES[path(n)])]))
 const SPEC = { shas: shas('spec.md'), uiChange: false }
 
-let data: { spec: any; stages: any[]; audit: any[] }
+let data: { spec: any; stages: any[]; audit: any[]; slices?: any[] }
 let queue: Promise<unknown>
-const load = () => structuredClone({ ...data.spec, stages: data.stages, slices: [] })
+const load = () => structuredClone({ ...data.spec, stages: data.stages, slices: data.slices ?? [] })
 const client = {
   spec: { findUnique: async ({ where }: any) => (where.id === 's1' ? load() : null), findUniqueOrThrow: async () => load(), update: async (a: any) => Object.assign(data.spec, a.data) },
   specStage: { updateMany: async ({ where, data: next }: any) => {
-    const rows = data.stages.filter(s => s.id === where.id && s.state === where.state)
+    const is = (value: unknown, want: any) => want === undefined || (want.in ? want.in.includes(value) : value === want)
+    const rows = data.stages.filter(s => is(s.id, where.id) && is(s.stage, where.stage) && is(s.state, where.state) && is(s.pendingAction, where.pendingAction))
     rows.forEach(r => Object.assign(r, next, { updatedAt: new Date(r.updatedAt.getTime() + 1) }))
     return { count: rows.length }
   } },
@@ -204,5 +207,145 @@ describe('approve', () => {
     expect(data.spec.status).toBe('planned') // not tasked until the docs PR merges
     h.refs.main = { [path('spec.md')]: '# Merged' }
     expect(await post(approve, 'spec', SPEC)).toEqual([409, `the files differ from the ones shown: ${path('spec.md')}; reload`])
+  })
+})
+
+describe('request changes', () => {
+  const COMMENT = { comment: 'Please split the second step' }
+  const ASKED = '# A\n[NEEDS CLARIFICATION: who signs?]\n[NEEDS CLARIFICATION: how long?]'
+  const answers = (question = 'who signs?', answer = 'an admin') => ({ answers: [{ question, answer }] })
+  const approveAll = async () => {
+    await post(approve, 'spec', { ...SPEC, uiChange: true })
+    for (const name of ['plan', 'tasks']) await post(approve, name, { shas: shas(`${name}.md`) })
+    data.audit = []
+  }
+
+  it('records the comment, clears the approval and marks later approved stages stale', async () => {
+    await approveAll()
+    expect(await post(requestChanges, 'spec', COMMENT)).toEqual([200, ''])
+    expect(stage('spec')).toMatchObject({
+      state: 'requested', pendingAction: 'request_changes', pendingComment: COMMENT.comment,
+      approvedByUserId: null, approvedAt: null, approvedShas: Prisma.DbNull, uiApprovedByUserId: null, uiApprovedAt: null,
+    })
+    expect([stage('plan').state, stage('tasks').state, data.spec.status]).toEqual(['stale', 'stale', 'requested'])
+    expect(data.audit).toMatchObject([{ userId: 'admin-1', action: 'factory.stage.request_changes', target: 'spec:s1' }])
+    expect(data.audit[0].detail).toEqual({ stage: 'spec', commentLength: COMMENT.comment.length })
+    expect(JSON.stringify(data.audit)).not.toContain(COMMENT.comment)
+  })
+
+  it('leaves earlier stages, their UI approval and unapproved later stages alone', async () => {
+    await approveAll()
+    stage('tasks').state = 'ready'
+    expect(await post(requestChanges, 'plan', COMMENT)).toEqual([200, ''])
+    expect(stage('spec')).toMatchObject({ state: 'approved', uiApprovedByUserId: 'admin-1' })
+    expect([stage('plan').state, stage('tasks').state, data.spec.status]).toEqual(['requested', 'ready', 'clarified'])
+    expect(stage('plan')).toMatchObject({ approvedByUserId: null, approvedAt: null, approvedShas: Prisma.DbNull, pendingAction: 'request_changes' })
+  })
+
+  it('records answers to open questions as readable text, and audits only their lengths', async () => {
+    h.refs.main[path('spec.md')] = ASKED
+    const body = { answers: [...answers().answers, ...answers('how long?', 'a week').answers] }
+    expect(await post(requestChanges, 'spec', body)).toEqual([200, ''])
+    expect(stage('spec')).toMatchObject({ state: 'requested', pendingAction: 'answer', pendingComment: 'Q: who signs?\nA: an admin\n\nQ: how long?\nA: a week' })
+    expect(data.audit[0].detail).toEqual({ stage: 'spec', answerLengths: [8, 6] })
+    expect(JSON.stringify(data.audit)).not.toMatch(/who signs|an admin|a week/)
+  })
+
+  it('refuses an answer to a question that is not open, and answers for another stage', async () => {
+    h.refs.main[path('spec.md')] = ASKED
+    expect(await post(requestChanges, 'spec', answers('who pays?'))).toEqual([409, 'a question is not open in spec.md; reload'])
+    expect(await post(requestChanges, 'plan', answers())).toEqual([400, 'answers are for the spec stage'])
+    delete h.refs.main[path('spec.md')]
+    expect(await post(requestChanges, 'spec', answers())).toEqual([409, 'spec.md is missing or cannot be read'])
+    untouched()
+  })
+
+  it('refuses two answers to one question', async () => {
+    h.refs.main[path('spec.md')] = ASKED
+    const body = { answers: [...answers('who signs?', 'yes').answers, ...answers('who signs?', 'no').answers] }
+    expect(await post(requestChanges, 'spec', body)).toEqual([400, 'each question may be answered once'])
+    untouched()
+  })
+
+  it('records an answer to a marker without a question', async () => {
+    h.refs.main[path('spec.md')] = '[NEEDS CLARIFICATION]'
+    expect(await post(requestChanges, 'spec', answers(''))).toEqual([200, ''])
+    expect(stage('spec').pendingComment).toBe('Q: (marker without a question)\nA: an admin')
+  })
+
+  const ten = Array.from({ length: 10 }, (_, i) => `q${i}?`)
+  it.each([
+    ['a comment of 4000 characters', [], { comment: 'x'.repeat(4000) }],
+    ['10 answers', ten, { answers: ten.map(question => ({ question, answer: 'yes' })) }],
+    ['a question of 500 and an answer of 1000 characters', ['q'.repeat(500)], answers('q'.repeat(500), 'x'.repeat(1000))],
+    ['a question of 300 emoji', ['\u{1F600}'.repeat(300)], answers('\u{1F600}'.repeat(300))],
+  ])('accepts %s', async (_name, asked, body) => {
+    h.refs.main[path('spec.md')] = asked.map(q => `[NEEDS CLARIFICATION:${q}]`).join('\n')
+    expect(await post(requestChanges, 'spec', body)).toEqual([200, ''])
+  })
+
+  it.each([
+    ['nothing', {}], ['both', { ...COMMENT, ...answers() }], ['an empty comment', { comment: '  ' }], ['a long comment', { comment: 'x'.repeat(4001) }],
+    ['a non-string', { comment: 5 }], ['a NUL', { comment: 'a\0b' }], ['no answers', { answers: [] }], ['11 answers', { answers: Array(11).fill(answers().answers[0]) }],
+    ['a null answer', { answers: [null] }], ['a long question', answers('q'.repeat(501))], ['a long answer', answers('who signs?', 'x'.repeat(1001))], ['an empty answer', answers('who signs?', '')],
+  ])('answers 400 to %s', async (_name, body) => {
+    h.refs.main[path('spec.md')] = ASKED
+    expect((await post(requestChanges, 'spec', body))[0]).toBe(400)
+    untouched()
+  })
+
+  it('refuses non-admins', async () => {
+    h.denial = 'Unauthorized'
+    expect((await post(requestChanges, 'spec', COMMENT))[0]).toBe(401)
+    Object.assign(h, { denial: '', userId: '' })
+    expect((await post(requestChanges, 'spec', COMMENT))[0]).toBe(403)
+    untouched()
+  })
+
+  it.each(['paused', 'blocked', 'superseded', 'abandoned'])('refuses a %s spec', async status => {
+    data.spec.status = status
+    expect(await post(requestChanges, 'spec', COMMENT)).toEqual([409, `the spec is ${status}`])
+    expect(data.audit).toHaveLength(0)
+  })
+
+  it('refuses a missing, requested, running or already pending stage', async () => {
+    for (const state of ['requested', 'running']) {
+      stage('spec').state = state
+      expect(await post(requestChanges, 'spec', COMMENT)).toEqual([409, `the spec stage is ${state}`])
+    }
+    Object.assign(stage('spec'), { state: 'ready', pendingAction: 'resend' })
+    expect(await post(requestChanges, 'spec', COMMENT)).toEqual([409, 'the spec stage already has a pending action'])
+    data.stages.shift()
+    expect(await post(requestChanges, 'spec', COMMENT)).toEqual([409, 'the spec stage is missing'])
+    expect(data.audit).toHaveLength(0)
+  })
+
+  it.each(['requested', 'running', 'in_review', 'merged', 'blocked', 'skipped'])('refuses once a slice is %s', async state => {
+    data.slices = [{ state: 'waiting' }, { state }]
+    expect(await post(requestChanges, 'spec', COMMENT)).toEqual([409, 'work has started on a slice'])
+    untouched()
+  })
+
+  it('refuses once a waiting or ready slice has a dispatcher request', async () => {
+    data.slices = [{ state: 'ready', dispatcherRef: 'sk-1-s1' }]
+    expect(await post(requestChanges, 'spec', COMMENT)).toEqual([409, 'work has started on a slice'])
+    untouched()
+  })
+
+  it('judges the slices again under the lock', async () => {
+    data.slices = [{ state: 'ready' }]
+    vi.spyOn(client.spec, 'findUniqueOrThrow').mockImplementationOnce(async () => ({ ...load(), slices: [{ state: 'requested' }] }))
+    expect(await post(requestChanges, 'spec', COMMENT)).toEqual([409, 'work has started on a slice'])
+    untouched()
+  })
+
+  it.each([['approval', [approve, requestChanges]], ['request', [requestChanges, approve]]] as const)('lets only the first through when the %s races ahead', async (_name, routes) => {
+    const lock = vi.spyOn(client, '$queryRaw')
+    // Both read the stage before either writes.
+    const results = await Promise.all(routes.map(r => post(r, 'spec', r === approve ? SPEC : COMMENT)))
+    expect(results.map(r => r[0]).sort()).toEqual([200, 409])
+    expect(results.find(r => r[0] === 409)![1]).toBe('the spec changed meanwhile; reload')
+    expect(data.audit).toHaveLength(1)
+    expect(String(lock.mock.calls[0])).toContain('FOR UPDATE')
   })
 })
