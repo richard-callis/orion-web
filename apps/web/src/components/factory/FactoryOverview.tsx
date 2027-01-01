@@ -1,12 +1,14 @@
 'use client'
 
 /** The Factory overview (SK-W11): what needs the owner, what runs now, and the open features. Read only. */
+import Link from 'next/link'
 import { Badge } from '@/components/ui/Badge'
 import { buttonVariants } from '@/components/ui/Button'
 import { cn } from '@/components/ui/cn'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { ErrorBanner } from '@/components/ui/ErrorBanner'
 import { useFeatures, type Feature } from '@/hooks/useFeatures'
+import { safeLink } from './SafeMarkdown'
 
 const DOCS = { spec: 'description', plan: 'plan', tasks: 'task list' } as const
 const STATUS: Record<string, string> = { requested: 'Requested', draft: 'Being planned', clarified: 'Being planned', planned: 'Being planned', tasked: 'Ready to build', 'in progress': 'In progress' }
@@ -16,10 +18,6 @@ const ROW = 'grid grid-cols-[minmax(0,1fr)_auto] @2xl:grid-cols-[minmax(0,1.5fr)
 const PROGRESS_CELL = 'order-2 col-span-2 @2xl:order-none @2xl:col-span-1'
 const SPENT_CELL = 'order-3 col-span-2 @2xl:order-none @2xl:col-span-1'
 const STATUS_CELL = 'order-1 @2xl:order-none justify-self-end'
-
-function safeLink(url: string | undefined, gitOrigin: string | null) {
-  try { return url && new URL(url).origin === gitOrigin ? url : null } catch { return null }
-}
 
 /** One waiting feature in plain words, with a link only where a stored pull request leads to it. */
 function ask({ title, waitingForOwner: w }: Feature) {
@@ -48,7 +46,7 @@ function NeedsYou({ features, gitOrigin }: { features: Feature[]; gitOrigin: str
           return (
             <li key={feature.id} className="flex flex-col items-stretch gap-3 @lg:flex-row @lg:items-center px-4 md:px-5 py-3.5 border-t border-border-subtle">
               <div className="@lg:flex-1 min-w-0 wrap-break-word">
-                <div className="text-[15px] font-semibold text-text-primary">{item.title}</div>
+                <Link href={`/factory/${feature.id}`} className="inline-block min-h-11 md:min-h-0 text-[15px] font-semibold text-text-primary hover:underline">{item.title}</Link>
                 <div className="mt-0.5 text-[13px] text-text-secondary">{feature.repo} · {item.waits}</div>
               </div>
               {href && (
@@ -101,9 +99,9 @@ function FeatureRow({ feature: f }: { feature: Feature }) {
     : running(f) ? ['Running', 'bg-run-bg text-run-text']
     : [STATUS[f.status] ?? 'Open', 'text-text-muted']
   return (
-    <li className={ROW}>
+    <li className={cn(ROW, 'relative hover:bg-bg-raised')}>
       <div className="min-w-0 wrap-break-word">
-        <div className="text-[15px] font-semibold text-text-primary">{f.title}</div>
+        <Link href={`/factory/${f.id}`} className="block text-[15px] font-semibold text-text-primary after:absolute after:inset-0">{f.title}</Link>
         <div className="text-[13px] text-text-secondary">{f.repo}</div>
       </div>
       <div className={cn(PROGRESS_CELL, 'grid gap-1.5')}>
