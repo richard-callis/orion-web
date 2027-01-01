@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 
-type Row = { key: string; group: string; label: string; description: string; type: string; default: unknown; value: unknown; edited: boolean; missing: boolean; invalid: boolean; min?: number; max?: number }
+type Row = { key: string; group: string; label: string; description: string; type: string; default: unknown; value: unknown; edited: boolean; missing: boolean; invalid: boolean; min?: number; max?: number; offWarning?: string }
 
 /** Settings → Discord & alerting: every registry setting, editable as JSON, with reset to the seeded default. */
 export default function DiscordSettingsPage() {
@@ -62,6 +62,7 @@ export default function DiscordSettingsPage() {
                   <button className="px-3 py-1 rounded-sm bg-accent text-white text-sm disabled:opacity-50" disabled={drafts[r.key] === undefined || busy !== null} onClick={() => save(r)}>Save</button>
                   <button className="px-3 py-1 rounded-sm border border-border-subtle text-sm disabled:opacity-50" disabled={!(r.edited || r.missing || r.invalid) || busy !== null} onClick={() => send(r.key, { reset: true })}>Reset to default</button>
                 </div>
+                {r.offWarning && (drafts[r.key] ?? JSON.stringify(r.value)).trim() === 'false' && <p role="alert" className="text-xs text-status-warning">{r.offWarning}</p>}
                 <p className="text-xs text-text-muted">Default {JSON.stringify(r.default)}{r.type === 'int' && r.min !== undefined && ` · ${r.min} to ${r.max}`}{msg[r.key] && <span className="ml-2">{msg[r.key]}</span>}</p>
               </div>
             ))}

@@ -10,8 +10,9 @@
  * recorded then (failed read, restart, busy dispatcher, time budget) is picked up by a
  * catch-up over the stored events of the last 30 days: at the first run, then hourly, at most 20 builds a pass.
  *
- * Ingest is off unless DISPATCHER_EVENTS_URL and DISPATCHER_EVENTS_TOKEN are set; the one-time rewrite
- * of stored events and build errors always runs (worker only).
+ * Ingest is off unless DISPATCHER_EVENTS_URL and DISPATCHER_EVENTS_TOKEN are set, and while the setting
+ * factory.logs.enabled is off (the cursor stays where it is); the one-time rewrite of stored events and
+ * build errors always runs (worker only).
  * `agent_text` is written by agents: untrusted data, stored and never acted on.
  * Text is scrubbed of secrets before it is stored; rows stored before that are rewritten once.
  * The cursor and stream name are protocol values and are kept as sent.
@@ -21,6 +22,7 @@ import { prisma } from '@/lib/db'
 import { readJson } from '@/lib/dispatcher-http'
 import { getBuild } from '@/lib/dispatcher-requests'
 import { ownSecrets, scrubSecrets } from '@/lib/redact'
+import { getSetting } from '@/lib/settings-registry'
 import { isStopping } from '@/worker/state'
 
 const WAIT_S = 25
@@ -43,6 +45,7 @@ let scrubNotBefore = 0
 let notBefore = 0
 let failures = 0
 let warnedNotConfigured = false
+let saidSwitchedOff = false
 let nextCatchUp = 0
 const lastTried = new Map<string, number>() // build id -> when it was last asked for
 
@@ -210,6 +213,14 @@ async function scrubStoredEvents(): Promise<void> {
   }
 }
 
+/** Read before every request, so switching it applies without a restart. A failed read gives the default, on. */
+async function captureOn(): Promise<boolean> {
+  const on = await getSetting<boolean>('factory.logs.enabled', { cached: false })
+  if (!on && !saidSwitchedOff) console.warn('[dispatcher-events] off: the setting factory.logs.enabled is switched off')
+  saidSwitchedOff = !on
+  return on
+}
+
 export async function runDispatcherEvents(): Promise<void> {
   // Also when ingest is off: what is already stored still needs it. A failure does not stop ingest.
   if (Date.now() >= scrubNotBefore) await scrubStoredEvents().catch(e => {
@@ -225,7 +236,7 @@ export async function runDispatcherEvents(): Promise<void> {
     }
     return
   }
-  if (Date.now() < notBefore) return
+  if (!(await captureOn()) || Date.now() < notBefore) return
   try {
     // Checked here because fetch's own error quotes the URL, password included.
     let parsed: URL | undefined
@@ -234,7 +245,7 @@ export async function runDispatcherEvents(): Promise<void> {
       throw new Error('DISPATCHER_EVENTS_URL must be an http(s) URL without credentials')
     }
     if (Date.now() >= nextCatchUp) await catchUp(url, token)
-    for (let i = 0; i < MAX_BATCHES && !isStopping(); i++) {
+    for (let i = 0; i < MAX_BATCHES && !isStopping() && (i === 0 || await captureOn()); i++) {
       const more = await step(url, token)
       failures = 0
       if (!more) break
