@@ -192,7 +192,7 @@ describe('approve', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     h.fail = error
     expect(await post(approve, 'spec', SPEC)).toEqual([503, 'the repo could not be read'])
-    expect(warn.mock.calls).toEqual([[`[spec-approval] example/app: read failed (${logged})`]])
+    expect(warn.mock.calls).toEqual([[`[spec-read] example/app: read failed (${logged})`]])
     untouched()
   })
 

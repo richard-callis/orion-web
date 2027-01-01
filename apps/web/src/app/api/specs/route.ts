@@ -5,6 +5,7 @@
 import { NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/auth'
 import { prisma } from '@/lib/db'
+import { isRunning } from '@/lib/specs/running'
 import { spendUsd } from '@/lib/specs/spend'
 import { waitingForOwner } from '@/lib/specs/waiting'
 
@@ -13,9 +14,6 @@ export const dynamic = 'force-dynamic'
 /** The page size of the response (context/api-routes.md), not a behaviour to tune. */
 const LIMIT = 100
 const CLOSED = ['done', 'superseded', 'abandoned']
-
-/** Sync leaves 'running' on a row whose request is in review, paused or ended; gateState tells them apart. */
-const isRunning = (r: { state: string; gateState: string | null }) => r.state === 'running' && (r.gateState ?? 'running') === 'running'
 
 export async function GET() {
   try { await requireAdmin() } catch (e) {
