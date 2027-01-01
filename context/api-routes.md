@@ -134,9 +134,10 @@ lib/k8s.ts internal state:
 | GET/PUT | `/admin/system-prompts/[key]` | `systemPrompt.upsert()` | |
 | GET | `/admin/audit-log` | `auditLog.findMany()` | |
 
-### `/api/specs` (admin; records only; stage, `Spec.status` and `factory.stage.approve` audit in one transaction)
+### `/api/specs` (admin; the POST only records: stage, `Spec.status` and `factory.stage.approve` audit in one transaction)
 | Method | Route | External | Returns |
 |--------|-------|----------|---------|
+| GET | `/specs` (`spec.findMany` with stages and slices; all open specs, i.e. not done, superseded or abandoned) | — | `{ specs, total }`, at most 100 specs, newest spec, stage or slice change first; each `{ id, ref, title, repo, status, stages: {spec, plan, tasks}, slices: {merged, total}, spendUsd, prLinks: [{from, url}], waitingForOwner: null \| {kind, stage?} }`; `answer_questions` is not returned yet (open questions are only in git); 401, 403 |
 | POST | `/specs/[id]/stages/[stage]/approve` `{ shas: {"specs/<dir>/<file>": blobSha}, uiChange? }` (`shas`: every bound file of the stage (docs/design/spec-driven-factory.md §3.4); `uiChange`: boolean, required for the spec stage, ignored otherwise) | git fetch (read-only deploy key) | `{ ok, status }`; 400, 401, 403, 404, 409, 503 |
 
 ### `/api/health`
