@@ -1,0 +1,17 @@
+schema_version: "1.0"
+
+preset:
+  id: factory
+  name: "Factory slices"
+  version: "1.0.0"
+  description: "Adds slice headers (depends, Files, estimate) to the tasks template"
+
+requires:
+  speckit_version: ">=1.4.5"
+
+provides:
+  templates:
+    - type: template
+      name: tasks-template
+      file: templates/tasks-template.md
+      strategy: prepend

@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { NextRequest } from 'next/server'
 import { fakeDb } from '@/lib/security/dco-fake-db.testutil'
@@ -52,6 +53,15 @@ describe('software factory settings', () => {
   it('the app registry and the bootstrap script load the same seed files', async () => {
     const { loadSettings } = await import(/* @vite-ignore */ resolve(__dirname, '../../prisma/seed/seed-settings.mjs'))
     expect(loadSettings().map((d: { key: string }) => d.key).sort()).toEqual(r.SETTINGS.map(d => d.key).sort())
+  })
+  it('seeding an empty database stores every factory setting, and a second run changes nothing', async () => {
+    const seeded: { key: string; default: unknown }[] = JSON.parse(readFileSync(resolve(__dirname, '../../prisma/seed/factory-settings.json'), 'utf8')).settings
+    const stored = () => Object.fromEntries(h.db.t.systemSetting.map((row: { key: string; value: unknown }) => [row.key, row.value]))
+    expect(await r.seedSettings()).toEqual(expect.arrayContaining(seeded.map(d => d.key)))
+    const first = stored()
+    for (const d of seeded) expect([d.key, first[d.key]]).toEqual([d.key, d.default])
+    expect(await r.seedSettings()).toEqual([])
+    expect(stored()).toEqual(first)
   })
   it('seeding adds the keys an upgrade is missing and keeps an edited one', async () => {
     await store('factory.enabled', true)
