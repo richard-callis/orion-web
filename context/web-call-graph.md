@@ -213,11 +213,13 @@ runningTasks: Set<string>   ← add taskId on start, delete on done/failed
 ```
 runWatchers()
   │
-  ├─ prisma.agent.findMany({ where: { metadata: { persistent: true } } })
+  ├─ prisma.agent.findMany({ where: non-human, not archived })
   │
-  └─ for each watcher agent:
+  └─ for each persistent watcher agent:
        if watcherLastRun[id] + watchIntervalMin * 60s > now: skip
        │
+       ├─ beginBudgetedRun(agentId)   ← over budget: skip, one feed entry per UTC day/month
+       │    (finish() records the reported usage + model on success and failure)
        ├─ buildSystemSnapshot()
        │    ├─ prisma.task.findMany({ where: { status: { in: ['pending','running','failed'] } } })
        │    ├─ prisma.agent.findMany()

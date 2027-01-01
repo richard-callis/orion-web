@@ -28,7 +28,8 @@ const INTERACTIVE_RESERVATION_TOKENS =
 const LOCK_RETRIES = 5
 const LOCK_RETRY_MS = 200
 
-export type BudgetDenied = { allowed: false; reason: string }
+/** `period` is set only when a budget is used up, not when the check was merely busy. */
+export type BudgetDenied = { allowed: false; reason: string; period?: 'day' | 'month' }
 
 export interface BudgetedRun {
   allowed: true
@@ -57,14 +58,14 @@ export async function beginBudgetedRun(agentId: string | null | undefined): Prom
   }
 
   let reserved = 0
-  let check: { allowed: boolean; reason?: string }
+  let check: Awaited<ReturnType<typeof checkAgentBudget>>
   try {
     check = await checkAgentBudget(agentId)
     if (check.allowed) reserved = await reserveBudgetTokens(agentId, INTERACTIVE_RESERVATION_TOKENS)
   } finally {
     await releaseBudgetLock(agentId, lockToken)
   }
-  if (!check.allowed) return { allowed: false, reason: check.reason ?? 'Token budget exceeded' }
+  if (!check.allowed) return { allowed: false, reason: check.reason ?? 'Token budget exceeded', period: check.period }
 
   let finished = false
   return {

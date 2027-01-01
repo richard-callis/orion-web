@@ -97,7 +97,20 @@ async function handleCreateAgent(args: unknown, ctx: ToolExecutionContext): Prom
   const legacyCfg      = (legacyMeta.contextConfig ?? {}) as Record<string, unknown>
   const resolvedLlm    = spec.llm ?? (legacyCfg.llm as string | undefined) ?? defaultLlm
   const resolvedPrompt = spec.systemPrompt ?? (legacyMeta.systemPrompt as string | undefined) ?? ''
-  const contextConfig  = { ...legacyCfg, llm: resolvedLlm, persistent: spec.persistent ?? legacyCfg.persistent ?? false }
+  const contextConfig: Record<string, unknown> = { ...legacyCfg, llm: resolvedLlm, persistent: spec.persistent ?? legacyCfg.persistent ?? false }
+
+  // An agent with a tool list (contextConfig.allowedTools) cannot hand out a longer one.
+  if (ctx.agentId) {
+    const caller = await ctx.prisma.agent.findUnique({ where: { id: ctx.agentId }, select: { metadata: true } })
+    const own = (caller?.metadata as { contextConfig?: { allowedTools?: unknown } } | null)?.contextConfig?.allowedTools
+    if (Array.isArray(own)) {
+      const wanted = contextConfig.allowedTools ?? own
+      if (!Array.isArray(wanted) || wanted.some((t) => !own.includes(t))) {
+        return 'Error: an agent cannot create an agent with tools it does not have itself. Nothing was created. Omit contextConfig.allowedTools to give the new agent your own list, or pass a subset of it.'
+      }
+      contextConfig.allowedTools = wanted
+    }
+  }
   const metadata       = { ...legacyMeta, systemPrompt: resolvedPrompt, contextConfig }
 
   const created = await ctx.prisma.agent.create({
@@ -123,9 +136,23 @@ const UpdateAgentArgs = z.object({
   mentorReviewedAt: z.string().nullish(),
 })
 
+/** A person's own admin session: no agent is acting and the signed-in user is an active admin. */
+async function isAdminPerson(ctx: ToolExecutionContext): Promise<boolean> {
+  if (ctx.agentId || !ctx.userId) return false
+  const user = await ctx.prisma.user.findUnique({ where: { id: ctx.userId }, select: { role: true, active: true } })
+  return user?.role === 'admin' && user.active !== false
+}
+
 async function handleUpdateAgent(args: unknown, ctx: ToolExecutionContext): Promise<string> {
   const spec = parseToolArgs(UpdateAgentArgs, args)
   if (!spec.agent_id) return 'Error: agent_id is required'
+
+  // Instructions and contextConfig (llm is the only part of it this tool writes). Checked
+  // by who is calling, and fails closed: a call that names no one is not a person.
+  const rewrites = spec.systemPrompt != null || spec.llm != null
+  if (rewrites && spec.agent_id !== ctx.agentId && !(await isAdminPerson(ctx))) {
+    return "Error: only an admin can change another agent's system prompt or LLM; an agent cannot. Nothing was updated. Resend without systemPrompt and llm (role, description and mentorReviewedAt are allowed), and ask an admin to make the change."
+  }
 
   const existing = await ctx.prisma.agent.findUnique({
     where:  { id: spec.agent_id },
@@ -137,8 +164,8 @@ async function handleUpdateAgent(args: unknown, ctx: ToolExecutionContext): Prom
   const existingCfg  = (existingMeta.contextConfig ?? {}) as Record<string, unknown>
 
   const updatedMeta: Record<string, unknown> = { ...existingMeta }
-  if (spec.systemPrompt    !== undefined) updatedMeta.systemPrompt    = spec.systemPrompt
-  if (spec.llm             !== undefined) updatedMeta.contextConfig   = { ...existingCfg, llm: spec.llm }
+  if (spec.systemPrompt    != null)       updatedMeta.systemPrompt    = spec.systemPrompt
+  if (spec.llm             != null)       updatedMeta.contextConfig   = { ...existingCfg, llm: spec.llm }
   if (spec.mentorReviewedAt !== undefined) updatedMeta.mentorReviewedAt = spec.mentorReviewedAt
 
   const data: Record<string, unknown> = { metadata: updatedMeta }
@@ -146,7 +173,7 @@ async function handleUpdateAgent(args: unknown, ctx: ToolExecutionContext): Prom
   if (spec.description !== undefined) data.description = spec.description
 
   await ctx.prisma.agent.update({ where: { id: spec.agent_id }, data })
-  if (spec.systemPrompt !== undefined) {
+  if (spec.systemPrompt != null) {
     await auditLog(ctx.agentId ?? ctx.userId, `✏️ Updated agent **${existing.name}** system prompt (${spec.agent_id})`)
   }
   return `Updated agent "${existing.name}" (${spec.agent_id})`
@@ -208,7 +235,7 @@ export const orionListAgentsTool: ToolDefinition = {
 
 export const orionCreateAgentTool: ToolDefinition = {
   name: 'orion_create_agent',
-  description: 'Create a new agent. Use only when no existing agent is suitable for the required work.',
+  description: 'Create a new agent. Use only when no existing agent is suitable for the required work. If you have a tool list of your own, the new agent cannot have tools outside it.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -231,7 +258,7 @@ export const orionCreateAgentTool: ToolDefinition = {
 
 export const orionUpdateAgentTool: ToolDefinition = {
   name: 'orion_update_agent',
-  description: 'Update an existing agent\'s role, description, system prompt, LLM, or review timestamp. Use this to improve agents based on observed performance — sharpen their prompts, fix their role description, or reassign their LLM. Also call this with mentorReviewedAt to record that you have reviewed an agent even if no prompt change was needed.',
+  description: 'Update an existing agent\'s role, description, system prompt, LLM, or review timestamp. Use this to improve agents based on observed performance — sharpen their prompts, fix their role description, or reassign their LLM. Also call this with mentorReviewedAt to record that you have reviewed an agent even if no prompt change was needed. As an agent you cannot change ANOTHER agent\'s system prompt, LLM, contextConfig or tool list, and you cannot change your own tool list; only an admin can.',
   inputSchema: {
     type: 'object',
     properties: {

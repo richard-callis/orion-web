@@ -7,6 +7,8 @@ import { getSystemRooms } from '@/lib/seed-system-epic'
 import { getPrompt } from '@/lib/system-prompts'
 import { resolveAgentGateway } from '@/lib/agent-gateway'
 import { getAgentsMd } from '@/lib/agents-md'
+import { notArchivedAgentWhere } from '@/lib/agent-filters'
+import { beginBudgetedRun, type BudgetedRun } from '@/lib/llm-budget'
 import { log, err } from './log'
 import { postToFeed } from './db-helpers'
 import { resolveModelId } from './model'
@@ -147,7 +149,7 @@ export async function runWatchers() {
   }
 
   const watchers = await prisma.agent.findMany({
-    where: { type: { not: 'human' } },
+    where: { type: { not: 'human' }, ...notArchivedAgentWhere() },
     take: 200,
   })
 
@@ -174,11 +176,31 @@ export async function runWatchers() {
     log(`Running watcher: "${agent.name}"`)
     runningWatchers.add(agent.id)
 
+    let budget: BudgetedRun | undefined
+    let modelId: string | undefined
+    let budgetNotice: string | undefined
+    const usage = { input: 0, output: 0 }
+
     // The setup is inside the try too: a failure there must release the watcher and
     // not stop the ones after it.
     try {
+      const gate = await beginBudgetedRun(agent.id)
+      if (!gate.allowed) {
+        log(`Skipping watcher "${agent.name}" — ${gate.reason}`)
+        if (gate.period) {
+          // One feed entry per budget period (UTC day or month), not one per cycle.
+          const key = `${gate.period}:${new Date().toISOString().slice(0, gate.period === 'day' ? 10 : 7)}`
+          if (meta.watcherBudgetNotice !== key) {
+            await postToFeed(agent.id, `⛔ **${agent.name}** watcher runs are skipped: ${gate.reason}`)
+            budgetNotice = key
+          }
+        }
+        continue // the finally below still records lastRun and releases the watcher
+      }
+      budget = gate
+
       const systemPrompt = (meta.systemPrompt as string | undefined) ?? 'You are a monitoring agent.'
-      const modelId = await resolveModelId(cfg.llm)
+      modelId = await resolveModelId(cfg.llm)
       const agentGw = await resolveAgentGateway(agent.id)
       const gateway = agentGw ? { url: agentGw.url, token: agentGw.token } : null
 
@@ -265,6 +287,10 @@ export async function runWatchers() {
       let output = ''
       for await (const event of runner.run(ctx)) {
         if (event.type === 'text')  output += event.content
+        if (event.type === 'usage') {
+          usage.input  += event.inputTokens
+          usage.output += event.outputTokens
+        }
         if (event.type === 'error') throw new Error(event.error)
       }
 
@@ -282,6 +308,8 @@ export async function runWatchers() {
       err(`Watcher "${agent.name}" failed: ${e}`)
       await postToFeed(agent.id, `❌ **${agent.name}** watcher error: ${e}`)
     } finally {
+      // Success or failure, what the run used counts against the agent's budget.
+      await budget?.finish(usage.input, usage.output, modelId)
       // Always update lastRun (even on error) so a failing watcher respects
       // its interval instead of retrying every 60s until it succeeds.
       // BUG 6 fix: `agent.metadata` here is a snapshot from the START of this
@@ -299,7 +327,8 @@ export async function runWatchers() {
         data: {
           metadata: {
             ...((freshAgent?.metadata ?? agent.metadata) as object ?? {}),
-            watcherLastRun: Date.now()
+            watcherLastRun: Date.now(),
+            ...(budgetNotice && { watcherBudgetNotice: budgetNotice }),
           }
         }
       }).catch(() => { /* non-critical — next run will re-calculate from old lastRun */ })

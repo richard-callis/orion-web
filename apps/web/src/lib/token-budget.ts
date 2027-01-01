@@ -129,7 +129,7 @@ export async function releaseBudgetReservation(agentId: string, amount: number):
  * calendar month, then compares against tokenBudgetDay / tokenBudgetMonth.
  *
  * Returns { allowed: true } when under budget or no budget is set.
- * Returns { allowed: false, reason: '...' } when a limit is exceeded.
+ * Returns { allowed: false, reason: '...', period } when a limit is exceeded.
  *
  * SOC2: [H-TOCTOU] Callers MUST hold the per-agent budget lock before calling
  * this function to prevent concurrent tasks reading the same stale usage total.
@@ -137,7 +137,7 @@ export async function releaseBudgetReservation(agentId: string, amount: number):
  */
 export async function checkAgentBudget(
   agentId: string,
-): Promise<{ allowed: boolean; reason?: string }> {
+): Promise<{ allowed: boolean; reason?: string; period?: 'day' | 'month' }> {
   const agent = await prisma.agent.findUnique({
     where: { id: agentId },
     select: { tokenBudgetDay: true, tokenBudgetMonth: true },
@@ -185,6 +185,7 @@ export async function checkAgentBudget(
     if (used >= agent.tokenBudgetDay) {
       return {
         allowed: false,
+        period: 'day',
         reason: `Daily token budget exceeded (used ${used.toLocaleString()} / limit ${agent.tokenBudgetDay.toLocaleString()})`,
       }
     }
@@ -195,6 +196,7 @@ export async function checkAgentBudget(
     if (used >= agent.tokenBudgetMonth) {
       return {
         allowed: false,
+        period: 'month',
         reason: `Monthly token budget exceeded (used ${used.toLocaleString()} / limit ${agent.tokenBudgetMonth.toLocaleString()})`,
       }
     }
