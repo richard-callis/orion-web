@@ -74,18 +74,18 @@ export function formFromAgent(agent: Agent): AgentForm {
   }
 }
 
-/** Metadata for a (non-human) agent; `withWatcher` includes the persistent-watcher settings. */
-function agentMetadata(form: AgentForm, withWatcher: boolean) {
+/** Metadata for a (non-human) agent; `isEdit` includes the persistent-watcher settings. */
+function agentMetadata(form: AgentForm, isEdit: boolean) {
+  // The server merges contextConfig on edit, so a setting switched off must be sent as null.
+  const off = isEdit ? null : undefined
   return {
     systemPrompt: form.systemPrompt || undefined,
     contextConfig: {
       llm: form.modelId,
-      ...(withWatcher && form.persistent && {
-        persistent: true,
-        watchPrompt: form.watchPrompt,
-        watchIntervalMin: form.watchIntervalMin,
-      }),
-      ...(form.tools && { tools: true }),
+      ...(isEdit && form.persistent
+        ? { persistent: true, watchPrompt: form.watchPrompt, watchIntervalMin: form.watchIntervalMin }
+        : { persistent: off, watchPrompt: off, watchIntervalMin: off }),
+      tools: form.tools ? true : off,
     },
   }
 }

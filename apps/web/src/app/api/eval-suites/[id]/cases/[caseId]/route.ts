@@ -6,7 +6,8 @@ export async function PUT(
   req: NextRequest,
   { params }: { params: Promise<{ id: string; caseId: string }> }
 ) {
-  await requireServiceAuth(req)
+  const caller = await requireServiceAuth(req)
+  if (caller?.role === 'readonly') return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   let body: {
     title?: string
@@ -40,7 +41,8 @@ export async function DELETE(
   req: NextRequest,
   { params }: { params: Promise<{ id: string; caseId: string }> }
 ) {
-  await requireServiceAuth(req)
+  const caller = await requireServiceAuth(req)
+  if (caller?.role === 'readonly') return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   await prisma.evalCase.delete({ where: { id: (await params).caseId } })
   return NextResponse.json({ ok: true })
