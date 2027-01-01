@@ -1,11 +1,13 @@
 # Design: factory monitoring and complete logs
 
-Status: proposal, revision 1 · 2026-12-26 · docs only. Builds on `spec-driven-factory.md`, `factory-build-deploy.md`, `dispatcher-in-orion.md` and the event ingester (PR #72: `DispatcherEvent`, `DispatcherCursor`, `DispatcherGap`; not on `main` when this was written). Goal (owner): a factory in Orion that can monitor the agent dispatcher and keep complete logs of all coding work.
+Status: **approved for ingesting everything of the coding agents** (task brief, output, full transcripts, attempts, gate rounds, findings, costs) and for learning from it (§13), revision 2 · 2027-01-01 · docs only. Owner, 2027-01-01: "I want the prompts and outputs to be ingested, and that way the AI can learn what is working and what isn't working". **Not decided:** interactive Claude Code sessions (§10). Slices marked **done** in §11 are on `main`.
+
+Builds on `spec-driven-factory.md`, `factory-build-deploy.md`, `dispatcher-in-orion.md` and the event ingester (`DispatcherEvent`, `DispatcherCursor`, `DispatcherGap`; on `main`). Goal (owner): a factory in Orion that can monitor the agent dispatcher and keep complete logs of all coding work.
 
 **Not verified:** the dispatcher is another repo and was not read. What it serves and keeps comes from the task brief; the response shapes, what it has already pruned, whether gate reviews leave transcripts, and whether it keeps build logs must be checked by whoever builds §2.
 
 **Do first; data is being lost meanwhile:**
-1. Merge PR #72 and set `DISPATCHER_EVENTS_URL` and `_TOKEN`. The dispatcher deletes events after 30 days.
+1. The event ingester is on `main` (E1a); it runs only where `DISPATCHER_EVENTS_URL` and `_TOKEN` are set. The dispatcher deletes events after 30 days.
 2. On each machine used for interactive Claude Code, raise `cleanupPeriodDays`. Local transcripts are deleted after 30 days by default.
 
 ## 1. What "complete logs" includes
@@ -14,7 +16,7 @@ Status: proposal, revision 1 · 2026-12-26 · docs only. Builds on `spec-driven-
 
 | Item | Can Orion get it today? | Orion keeps it in |
 |---|---|---|
-| Events | **Yes**, `/api/v1/events`, last 30 days only | `DispatcherEvent` (exists, PR #72) |
+| Events | **Yes**, `/api/v1/events`, last 30 days only | `DispatcherEvent` (written today, scrubbed) |
 | Task: state, summary, PR, gate state, usage | **Yes** by id (`/tasks/<id>`). **Partly** for finding ids: from events, and the newest 100 tasks. Complete listing: **N1** | `FactoryTask` |
 | Live output | **Yes**, last 500 lines (`/tasks/<id>/log`); not a transcript | `FactoryTask.logTail` |
 | Gate rounds and findings | **No** (only current state and round): **N2** | `FactoryGateRound`, `FactoryFinding` |
@@ -22,9 +24,11 @@ Status: proposal, revision 1 · 2026-12-26 · docs only. Builds on `spec-driven-
 | Full transcripts (build, fix, review) | **No**: **N3** (manifest) and **N4** (bytes) | `FactoryTranscript` + object store |
 | Daily usage | **Yes**, `/api/v1/usage`, at most 90 days; the cap is `max_usd_per_day` from `/api/v1/requests` (`DISPATCHER_REQUESTS_*`) | `FactoryUsageDay` |
 | Runners | **Yes**, `/api/v1/runners`, current state only | latest snapshot |
-| Builds: result, digests | **Partly**, from events. Full records and build logs: **N5** | `FactoryBuild` (slice E1b of the build/deploy design, as split by PR #72); logs in `FactoryBuildLog` + object store |
-| PRs, reviews, merges, CI statuses, direct pushes | **Yes**, from the git provider, no dispatcher change (Orion's client needs list methods). Repos: every repo seen in a dispatcher task or event, plus `FactoryRepo` rows. A direct push is a default-branch commit that belongs to no PR | `FactoryChange` |
+| Builds: result, digests | **Partly**: result and digests of each build an image event names (`/api/v1/builds/<id>`, done). A full list and build logs: **N5** | `FactoryBuild` (written today); logs in `FactoryBuildLog` + object store |
+| PRs, reviews, merges, CI statuses, direct pushes | **Yes**, from the git provider, no dispatcher change (list methods: done for Gitea and GitHub, not GitLab). Repos: every repo seen in a dispatcher task or event, plus `FactoryRepo` rows. A direct push is a default-branch commit that belongs to no PR | `FactoryChange` |
 | Specs, approvals, slices | Already Orion's (`Spec*`); joined by `taskId` and by every task id in the row's `usage` | existing |
+
+The tables of L3a and L3b exist on `main`, but nothing writes them yet; of the factory log tables only `DispatcherEvent` (with its cursor and gaps) and `FactoryBuild` are written.
 
 Each `FactoryTask` records, per item, `captured`, `pending`, `too large`, `purged`, `off` (capture disabled), `lost` or `not available`, so "complete" is something the screen shows rather than assumes. Deploy history is out of scope here.
 
@@ -62,7 +66,7 @@ About 2.3 GB of database and 31 GB of objects. If transcripts, dispatcher and in
 
 **Retention: keep forever** (every retention setting defaults to 0 = never delete). No existing purge job may touch these tables.
 
-**Backups must change first.** Where `mc` is installed, `deploy/backup.sh` mirrors all of MinIO into a new timestamped directory on every run and never prunes those copies; a 30 GB bucket would add 30 GB a night. It must sync the log bucket into one directory without deletions (owner-only path, own PR), and `restore.sh` must restore that directory too. The directory is `factory-logs` in the backup directory; the deletion list is the object `deletions.jsonl` in the bucket, one JSON object per line with `reason` and, unless there was never an object, `key` (`deploy/factory-logs-lib.sh`). The one exception to "without deletions": the purge, retention, re-scrub and reconcile jobs list in the bucket each key they deleted (keys are never reused), with the source id (transcript, build, session part, or the task, attempt, gate round, finding or event whose text was purged) and the reason (purge, retention, re-scrub or unreferenced; an unreferenced object has no source id), and the next `backup.sh` run removes those copies. A re-scrub entry also holds the replacement object's key, sizes, stored sha256, redaction count and wrapped data key. `restore.sh` skips keys on the deletion list. A reconcile step (L9d) then marks each row whose object is missing: `purged` if its source id is listed with reason purge or retention, whatever the dispatcher still has; otherwise, if the missing key is listed with reason re-scrub, the row is pointed at the replacement named there (following later re-scrubs) when that object exists; otherwise `pending` if the dispatcher still has it, else `lost`. It also purges again the text of every row listed with reason purge. The archive jobs never fetch a source id listed with reason purge or retention. A session part that still holds its bytes in Postgres stays `pending`, unless it is listed with reason purge or retention: then the bytes are cleared and it is marked `purged`. A part deleted by purge or retention before it reached the bucket is listed by source id without a key, and the job that moves parts skips listed ids. The reconcile step also reports objects that no row refers to. It deletes them only after 31 days without a row, when no daily dump that could hold their data key is left, or when an admin confirms. Database dumps grow with the tables; watch the backup directory (daily dumps for 30 days, plus up to 10 pre-deploy dumps).
+**Backups** (changed by L1, done). Where `mc` is installed, `deploy/backup.sh` mirrors MinIO into a new timestamped directory on every run and never prunes those copies; a 30 GB bucket would add 30 GB a night. So it leaves the log bucket out of that mirror and syncs it into one directory without deletions, and `restore.sh` restores that directory too. The directory is `factory-logs` in the backup directory; the deletion list is the object `deletions.jsonl` in the bucket, one JSON object per line with `reason` and, unless there was never an object, `key` (`deploy/factory-logs-lib.sh`). The one exception to "without deletions": the purge, retention, re-scrub and reconcile jobs list in the bucket each key they deleted (keys are never reused), with the source id (transcript, build, session part, or the task, attempt, gate round, finding or event whose text was purged) and the reason (purge, retention, re-scrub or unreferenced; an unreferenced object has no source id), and the next `backup.sh` run removes those copies. A re-scrub entry also holds the replacement object's key, sizes, stored sha256, redaction count and wrapped data key. `restore.sh` skips keys on the deletion list. A reconcile step (L9d) then marks each row whose object is missing: `purged` if its source id is listed with reason purge or retention, whatever the dispatcher still has; otherwise, if the missing key is listed with reason re-scrub, the row is pointed at the replacement named there (following later re-scrubs) when that object exists; otherwise `pending` if the dispatcher still has it, else `lost`. It also purges again the text of every row listed with reason purge. The archive jobs never fetch a source id listed with reason purge or retention. A session part that still holds its bytes in Postgres stays `pending`, unless it is listed with reason purge or retention: then the bytes are cleared and it is marked `purged`. A part deleted by purge or retention before it reached the bucket is listed by source id without a key, and the job that moves parts skips listed ids. The reconcile step also reports objects that no row refers to. It deletes them only after 31 days without a row, when no daily dump that could hold their data key is left, or when an admin confirms. Database dumps grow with the tables; watch the backup directory (daily dumps for 30 days, plus up to 10 pre-deploy dumps).
 
 ## 4. Backfill, and what is already lost
 
@@ -92,17 +96,17 @@ L12 adds a `factory_alert` event type to `notify()` and to the channel form. Exi
 
 A `factory-logs` entry on the Source Health panel shows not configured, healthy, stale or down. L12 excludes it from the security stale check and from self-diagnosis (`staleSources` in `jobs/self-diagnosis-sources.ts`, which would file a high-severity Bug and could send the dispatcher its own outage to fix), and alerts on it itself. It is separate from the existing `dispatcher_reach` check, which probes the requests API. These are operational alerts only. Security detection stays with the outside checker of `dispatcher-in-orion.md` C6: **these logs are not evidence**, because a compromised Orion can alter them. The hashes catch corruption, not an attacker.
 
-**Cost accounting.** Every dispatcher attempt's tokens must reach `AgentTokenUsage` exactly once. One shared helper becomes the only writer for dispatcher work, with one stored baseline per task id, seeded from `Bug.fixUsage` and `SpecStage`/`SpecSlice.usage`. The baseline is a `FactoryTaskUsage` row (task id, token totals recorded so far), locked and updated in the same transaction as the `AgentTokenUsage` row. Per-attempt data only splits the growth since that baseline; the sum recorded for a task never exceeds its total. `FactoryTaskUsage` rows are never deleted by `logs.retentionDays.records` (they hold only an id and numbers). The task sync calls it (per attempt with N3, otherwise from the task's usage total). Self-improvement and `spec-sync` (SK-W6) call the same helper, so usage is still recorded when the task sync is off or not configured, and never twice. Rows carry the attempt's end time (`recordTokenUsage` gains an optional date) and go under a dedicated system agent without a token budget, not Alpha; interactive sessions go under a second one. `cost_usd` is a subscription estimate, and is labelled so.
+**Cost accounting.** Every dispatcher attempt's tokens must reach `AgentTokenUsage` exactly once. One shared helper becomes the only writer for dispatcher work, with one stored baseline per task id, seeded from `Bug.fixUsage` and `SpecStage`/`SpecSlice.usage`. The baseline is a `FactoryTaskUsage` row (task id, token totals recorded so far), locked and updated in the same transaction as the `AgentTokenUsage` row. Per-attempt data only splits the growth since that baseline; the sum recorded for a task never exceeds its total. `FactoryTaskUsage` rows are never deleted by `logs.retentionDays.records` (they hold only an id and numbers). The task sync calls it (per attempt with N3, otherwise from the task's usage total). Self-improvement and `spec-sync` (SK-W6) call the same helper, so usage is still recorded when the task sync is off or not configured, and never twice. Rows carry the attempt's end time (`recordTokenUsage` gains an optional date) and go under a dedicated system agent without a token budget, not Alpha; interactive sessions go under a second one. `cost_usd` is a subscription estimate, and is labelled so. Until L7, `lib/dispatcher-usage.ts` records dispatcher usage under Alpha, against baselines on the Bug and spec rows.
 
 ## 6. Secrets and untrusted agent text
 
 Agents read files and environments, so any log may hold a secret, and everything in it was written or influenced by an agent.
 
-- **Scrub before storing**, in one function used by every ingest path (events, task text, findings, tails, build logs, transcripts, sessions): private key blocks, known token formats, `Authorization` headers, credentials in URLs, secret-named `key=value` pairs, and Orion's own secret values. The existing `lib/redact.ts` patterns are too narrow for this. PR #72 stores events unscrubbed; the slice that adds the scrubber also rewrites existing rows.
+- **Scrub before storing**, in one function used by every ingest path (events, task text, findings, tails, build logs, transcripts, sessions): private key blocks, known token formats, `Authorization` headers, credentials in URLs, secret-named `key=value` pairs, and Orion's own secret values. This is `scrubSecrets` in `lib/redact.ts` (done): event ingest uses it for events and build errors, rows stored earlier were rewritten, and every later ingest path must call it. It does not read the extra prefixes of §9 yet (L4).
 - Scrubbing is best effort, so transcripts stay admin-only and encrypted anyway. A hit is counted, shown, and raises a "rotate this" alert that names the type and place, never the value.
-- When patterns change, a job re-scrubs stored content. An admin can purge one record's content; the row and hash remain, and the purge is audited. No ingest path writes the content of an item that is marked `purged` or listed with reason purge (§3), also after a cursor reset or a restore. A purge of text held only in Postgres (task, attempt, gate round, finding, event) is written to the deletion list too, by source id. A purge also deletes the object's old versions and its copy in the backup directory (§3); copies in database dumps go when those expire.
+- When patterns change, a job re-scrubs stored content. An admin can purge one record's content; the row and hash remain, and the purge is audited. No ingest path writes the content of an item that is marked `purged` or listed with reason purge (§3), also after a cursor reset or a restore. A purge of text held only in Postgres (task, attempt, gate round, finding, event) is written to the deletion list too, by source id. A purge also deletes the object's old versions and its copy in the backup directory (§3); copies in database dumps go when those expire. A purged record is also dropped from lessons' evidence (§13).
 - Orion stores only the scrubbed copy. The dispatcher's originals are §12 question 1.
-- **Untrusted text** is shown as escaped plain text (no HTML, no images, no clickable links from content). It is never put in a prompt, and is excluded from notes, embeddings, dream synthesis and knowledge graph. No agent or MCP tool reads these tables in v1.
+- **Untrusted text** is shown as escaped plain text (no HTML, no images, no clickable links from content). Raw records are never put in an agent's prompt, and are excluded from notes, embeddings, dream synthesis and knowledge graph. No agent or MCP tool reads these tables. One worker job reads them with a model that has no tools, and only lesson text the owner approved reaches an agent (§13).
 - Input is bounded: size caps before and after decompression, line-by-line parsing, a bad line is kept as text. Fixtures and docs use synthetic data only; real logs never enter this public repo.
 
 ## 7. Who may see it
@@ -120,6 +124,7 @@ Every screen has these states: loading; empty ("no tasks yet"); not configured (
 - **Transcript:** reached from an attempt or session; a paged list of turns (prompt, reply, tool call, result), long content folded, search within, download of the scrubbed file. A turn opens in full.
 - **Changes** (PRs, merges, direct pushes) and **Builds:** each row opens a detail view with its tasks, findings, digests or log, and a link to the git provider.
 - **Costs:** by day, repo, model and kind of work. A row opens the tasks and attempts that make it up. Read from `FactoryAttempt`, `FactoryUsageDay` and, if sessions are captured, the usage stored on `FactorySession`, not `AgentTokenUsage`, which is purged after 400 days. A day with only a daily total says that per-task detail is not available.
+- **Measures** and **Lessons** (§13), admin-only: a measure row opens the tasks it counts; a lesson row opens its text, evidence tasks, status and before/after.
 - **Sessions** (if captured): interactive sessions by date, machine label and repo; a row opens the transcript.
 
 ## 9. Settings (group "Factory logs", admin UI, effective without restart)
@@ -144,7 +149,11 @@ Capture does not depend on `factory.enabled`. Turning `logs.enabled` off also st
 | `monitor.silentMinutes` / `.taskHours` / `.spendPct` | 10 / 4 / 80 | alert thresholds: 1–1440 / 1–168 / 1–100 |
 | `monitor.archiveHours` | 24 | 1–168; alert on a transcript not archived |
 
+The settings of the learning jobs are in §13.
+
 ## 10. Interactive Claude Code sessions: owner decision
+
+**Open:** the owner has not decided. The approval above covers the coding agents only, and the learning of §13 does not read sessions.
 
 | Option | How | For | Against |
 |---|---|---|---|
@@ -157,16 +166,16 @@ B uploads only sessions whose working directory is a repo on the allow-list, bec
 
 ## 11. Slices (each under about 300 added lines, in order)
 
-E1a is PR #72. "Owner" marks paths only the owner merges, each in its own PR.
+E1a is the event ingester, done. **Done** means on `main` on 2027-01-01. "Owner" marks paths only the owner merges, each in its own PR.
 
 | # | Repo | Slice | After |
 |---|---|---|---|
-| L1 | orion-web | `backup.sh` syncs the log bucket into one directory, leaves it out of the timestamped mirror and removes only listed deletions; `restore.sh` restores it (owner) | – |
-| L2 | orion-web | Scrubber; applied to event ingest; rewrite of stored events (owner: security) | E1a |
-| L3a | orion-web | Migration: `FactoryTask`, `FactoryTaskUsage`, `FactoryUsageDay`, `FactoryAttempt` (owner) | – |
-| L3b | orion-web | Migration: `FactoryGateRound`, `FactoryFinding`, `FactoryTranscript`, `FactoryBuildLog` (build id, object key, sizes, hashes, wrapped data key, status) (owner) | L3a |
+| L1 **done** | orion-web | `backup.sh` syncs the log bucket into one directory, leaves it out of the timestamped mirror and removes only listed deletions; `restore.sh` restores it (owner) | – |
+| L2 **done** | orion-web | Scrubber; applied to event ingest; rewrite of stored events (owner: security) | E1a |
+| L3a **done** | orion-web | Migration: `FactoryTask`, `FactoryTaskUsage`, `FactoryUsageDay`, `FactoryAttempt` (owner) | – |
+| L3b **done** | orion-web | Migration: `FactoryGateRound`, `FactoryFinding`, `FactoryTranscript`, `FactoryBuildLog` (build id, object key, sizes, hashes, wrapped data key, status) (owner) | L3a |
 | L3c | orion-web | Migration: `FactoryChange`, `FactoryRunner`, `FactoryAlert` (owner) | L3b |
-| L4 | orion-web | Settings group; the event ingester checks `logs.enabled` | SK-W5, E1a |
+| L4 | orion-web | Settings group; the event ingester checks `logs.enabled`; the scrubber reads the extra prefixes | SK-W5, E1a |
 | L5a | orion-web | Task sync from today's API: records and log tails | L2–L4 |
 | L5b | orion-web | Runner snapshot and daily usage | L5a |
 | D1 | talos-cluster | N1 | – |
@@ -181,9 +190,9 @@ E1a is PR #72. "Owner" marks paths only the owner merges, each in its own PR.
 | L9c | orion-web | Deletion list; purge job (objects and Postgres text) and purge API with audit; ingest paths skip purged items (owner: security) | L9b |
 | L9c2 | orion-web | Retention and re-scrub jobs, using the deletion list (owner: security) | L9c |
 | L9d | orion-web | Reconcile after restore, including re-scrub replacements (owner: security) | L9c2 |
-| L10a | orion-web | Git provider list methods (PRs, reviews, statuses, commits) | – |
+| L10a **done** | orion-web | Git provider list methods (PRs, reviews, statuses, commits) | – |
 | L10b | orion-web | `FactoryChange` sync and backfill | L2–L4, L10a |
-| E1b | orion-web | `FactoryBuild` (already planned) | E1a |
+| E1b **done** | orion-web | `FactoryBuild` (already planned) | E1a |
 | D4 | talos-cluster | N5 | – |
 | L11 | orion-web | Build records and logs; adds build logs to rotation, retention, purge, re-scrub and reconcile | E1b, L9d, D4 |
 | L12 | orion-web | Alerts, with the `factory_alert` event type in `notify()` and the channel form; source health | L5b; gate-round, build, and transcript/store alerts are added after L6b, L11 and L9b |
@@ -201,14 +210,113 @@ E1a is PR #72. "Owner" marks paths only the owner merges, each in its own PR.
 | L16 | orion-web | Uploader script, continuing each file from the position the API reports, if B | L15b |
 | L17 | orion-web | Session read API, Sessions screen with purge button, sessions in the Costs screen and machine-token admin UI after an approved mock, if B | L13b, L14d, L15c |
 
+### Learning slices (§13; measures first, they need no transcripts)
+
+| # | Repo | Slice | After |
+|---|---|---|---|
+| M1 | orion-web | Measures per repo, kind of work and profile, with the small-number rule: pure functions and tests | L5a |
+| M2 | orion-web | Measures per model, retries from attempts, finding groups | M1, L6b |
+| M3 | orion-web | Measures read API (owner: security) | M2, L13a |
+| M4 | orion-web | UI after an approved mock: Measures | M3 |
+| LS1 | orion-web | Migration: `FactoryLesson`, `FactoryLessonEvidence`, `FactoryLessonUse` (owner) | L3b |
+| LS2 | orion-web | Learning settings and the `learning` system agent | L4 |
+| LS3 | orion-web | Input builder: picks tasks, cuts excerpts, caps, scrubs | M1, L6b, L9b, LS2 |
+| LS4 | orion-web | Claude sidecar: a one-shot run without an agent loads no MCP server, with a test (owner: deployment) | – |
+| LS5 | orion-web | Lesson job: model call, output checks, monthly limit, proposals (owner: security) | LS1, LS3 |
+| LS6a | orion-web | Approve, edit, reject, switch off: APIs with audit (owner: security) | LS5 |
+| LS6b | orion-web | Purge, retention and reconcile drop lesson evidence (owner: security) | LS6a, L9d |
+| LS7a | orion-web | Lessons in Orion's briefs and their use recorded; updates `spec-driven-factory.md` §3.7 | LS6b |
+| LS7b | orion-web | Pull requests that add or remove a lesson in a repo's agent instructions (owner: security) | LS6b |
+| LS8 | orion-web | Before/after comparison and removal proposals | M2, LS7a, LS7b |
+| LS9 | orion-web | Comparison with the memory repo | LS5 |
+| LS10 | orion-web | UI after an approved mock: Lessons | LS6a, LS8 |
+
 ## 12. Open questions, with proposed answers
 
 1. **The dispatcher's unscrubbed originals, when it is retired?** Proposed: move them to an encrypted offline archive that Orion cannot read; do not delete.
 2. **A separate archive token for transcripts?** Proposed: yes (§2).
 3. **Build N1–N5 now, or wait for the port into Orion?** Proposed: now. The port has no date, and backfill needs them.
 4. **Should non-admins see summaries?** Proposed: no; the setting exists if that changes.
-5. **Should agents learn from past findings?** Proposed: not in v1; later a narrow, approved tool that labels results untrusted.
+5. **Should agents learn from the records?** **Decided (owner, 2027-01-01): yes**, through measures and owner-approved lessons (§13). Agents still get no tool that reads the records.
 6. **Capture interactive sessions, and how?** Proposed: B, only for allow-listed factory repos.
 7. **Do you need tamper-evident logs?** Proposed: no; rely on Gitea, Harbor and Argo CD, and C6. If yes, add object lock and an outside hash list.
 8. **Keep everything forever, including transcripts?** Proposed: yes; revisit when the storage alert fires.
 9. **Where do alerts go?** Proposed: Orion's existing notification channels; security alerts stay outside Orion.
+
+## 13. Learning
+
+Decided by the owner on 2027-01-01. Four steps: measure, propose lessons, approve, check. Everything here is admin-only (§7).
+
+### Measures
+
+Computed on read by plain code, without a model, per repo, kind of work, profile and model.
+
+| Measure | From | Needs |
+|---|---|---|
+| Passes review the first time; rounds | `FactoryGateRound`; until N2, the task's `gateState` and `gateRound` | L5a |
+| Retries | build attempts after the first; until N3 only `attemptCount`, shown as "runs" because it may count fixes and reviews | L5a, L6b |
+| Stuck and failed tasks | `FactoryTask.state` | L5a |
+| Cost per merged pull request | `costUsd` (estimate) of all tasks with that `prUrl`, merged by state `merged` (later `FactoryChange`); cost of work never merged is shown beside it | L5a |
+| Time per merged pull request | first task created → merged (`FactoryChange`; before L10b, the last task's `finishedAt`) | L5a |
+| Findings that come back | `FactoryFinding`, grouped by severity and area of the file | L6b |
+
+- A task has no kind of work of its own (`FactoryAttempt.kind` is build, fix or review). It is derived by task id: spec, plan or tasks from `SpecStage`, slice from `SpecSlice`, bug fix from `Bug.fixUsage`, else "other".
+- Models differ between attempts: a task counts under its first build attempt's model; cost is split by attempt.
+- A finding has no category, so "kind of finding" is severity and file area. A real category would need a new N2 field and column.
+- A dispatcher state or verdict the code does not know counts as "unknown", never as passed or merged.
+- **Small numbers:** below `minTasks` tasks, show counts ("2 of 3"): no percentage, ranking, arrow or trend. A task without the data is counted as "no data".
+
+### Lessons
+
+Every `intervalDays` a worker job:
+
+1. picks, by plain code, tasks of one repo and kind of work that went well (merged, passed the first time, no retry) and badly (stuck, failed, or `badRounds` gate rounds). Without both, the group is skipped;
+2. builds the input from the stored, scrubbed copies: brief, findings, and transcript excerpts (first turn, failed tool results, last turns), capped per task, scrubbed again, quoted and labelled as untrusted data. Existing lessons, rejected ones too, are listed so they are not proposed again;
+3. asks a model that has **no tools and no secrets** for a fixed JSON structure: lessons, each with its text, the measure it should improve and the tasks it rests on;
+4. keeps a lesson only if it has exactly that shape, is one line of at most 300 characters with no URL or code block, passes the scrubber unchanged, and names at least `minEvidence` tasks, all from the input. The rest is dropped and counted.
+
+A line in a transcript can still steer what the model writes, so a proposal is untrusted too: until approved, only the Lessons screen shows it, as escaped text, and no model-written text reaches an agent unless the owner read and approved exactly that text. Lessons, raw replies and reasoning are never saved as notes or agent knowledge.
+
+**No tools** has to be proven. The job uses `completeOnce` (`lib/agent-runner/engine/complete.ts`): an OpenAI-compatible or Ollama call sends no tool definitions. For Claude, the sidecar turns built-in tools off (`--tools ''`) but also registers Orion's MCP server in its Claude config, and whether a one-shot run loads it is not verified. Until LS4, the job refuses a `claude` model, and it never falls back to another model. A hosted model receives record excerpts, and scrubbing is best effort: pick a self-hosted one if records must not leave.
+
+### Approval
+
+A proposal does nothing until the owner approves it. Orion has no separate owner role, so this is a signed-in admin session (`requireAdmin`, as for spec approvals): never an API key, gateway token or agent. The screen shows the evidence and the exact change; the owner may edit the text first. The change is one of:
+
+- **Brief text:** a block "Owner-approved lessons" in `problem` of the requests Orion sends for that repo and kind of work, within its 8,000 characters. Today Orion sends only self-improvement fix requests; stage and slice requests come with SK-W8. Tasks filed directly with the dispatcher get none.
+- **Repo instructions:** a pull request that adds one numbered line to `CLAUDE.md` or `AGENTS.md`. Orion never merges it; the owner does. For a public repo the screen warns that the line becomes public: the scrubber removes secrets, not names or hosts.
+
+A lesson is text only. It can't change a permission, limit, review rule or security setting: the pull request writer may touch only those two files (a fixed list), never the constitution, review checklist, `.claude/`, `.specify/`, hooks or CI. The review gate gets no brief lessons, and the brief says the constitution and the task override them.
+
+Every lesson has a number, never reused, and can be switched off: it leaves new briefs at once; for a repo lesson Orion opens a pull request that removes the line. Approving, editing, rejecting and switching off are audited (`factory.learning.*`).
+
+### Did it help
+
+Each request records the lesson numbers it carried (`FactoryLessonUse`); a repo lesson counts from its merge. The same measures, for the same repo and kind of work, compare the `compareDays` before with the tasks that had the lesson, once both sides have `minTasks`; before that it says "not enough tasks". Changes of model or profile and other lessons in the period are shown: this is not proof. A lesson whose measure did not improve is **proposed for removal**; the owner decides.
+
+### The dispatcher's weekly lessons pass
+
+The dispatcher already has a weekly lessons pass that opens **memory pull requests** (it is not in this repo and was not read; `dispatcher-in-orion.md` has the dispatcher vet memory pull requests and proposes that only the owner merges that repo). To avoid doing the same twice:
+
+- the memory repo keeps what agents learn about their environment; Orion's lessons go only to briefs and repo instructions, and Orion never writes to the memory repo;
+- with `memoryRepo` set, the job reads its files and open pull requests (read-only, untrusted) as already known. Otherwise proposals say "not compared with memory". The model and the owner judge what repeats; nothing guarantees it;
+- the weekly pass does not see Orion's lessons. When it moves into Orion (P5 of `dispatcher-in-orion.md`), both should use one list; until then the owner can turn it off.
+
+### Purge and scrubbing
+
+§6 and §7 apply unchanged: the lesson job runs in the worker and reads only scrubbed copies, decrypting transcripts in memory. Purging any part of a task, or retention removing its record or transcripts, drops the task from every lesson's evidence and from later inputs, also again after a restore. A proposal that rested on it is deleted, since its text may repeat it; an approved lesson is flagged for the owner to re-read, and switched off when no evidence is left. This does not reach a brief already sent or a line in git history.
+
+### Settings and cost
+
+| Key (all start `factory.learning.`; in the settings registry, §9) | Default | Meaning |
+|---|---|---|
+| `enabled` | false | the lesson job; measures need only captured logs |
+| `model` | empty | empty = the system default model |
+| `intervalDays` / `compareDays` | 7 / 30 | 1–90 / 7–365 |
+| `maxTasksPerRun` / `maxTokensPerTask` | 20 / 15000 | tasks in a run, 2–100 / input for one task, 1000–100000 |
+| `maxTokensPerMonth` | 2000000 | spending limit, input and output; 0 = no calls |
+| `badRounds` / `minTasks` / `minEvidence` | 3 / 10 / 3 | 2–10 / 3–1000 / 2–20 |
+| `maxLessonsPerBrief` | 10 | 0–30 |
+| `memoryRepo` | empty | `owner/name`, read only |
+
+**Cost:** measures use no model. A run reads at most 20 × 15,000 = 300,000 input tokens, about 1.3 million a month at one run a week. At an assumed USD 3 per million (an example, not a quote) that is about USD 4 a month; a self-hosted model has no token bill. Usage goes to `AgentTokenUsage` under a `learning` system agent; a call that would pass the monthly limit is not made, and the screen says so.
