@@ -6,7 +6,7 @@ Approved by the owner on 2027-01-01. The Factory pages have their own section 10
 
 Orion does three things for one person: it **asks** (decisions only the owner can take), it **works** (agents, tasks, the Factory), and it **watches** (the homelab and its security). The menu follows that, and one new screen, Home, answers the three questions the owner opens Orion with: what needs me, what is running, is anything broken.
 
-Today there are 12 flat entries, 15 Administration pages, three approval queues, three floating cards and a home address that redirects. Now: 9 entries in 3 groups plus Settings (itself 6 groups), and one list of what waits.
+Today there are 12 flat entries, 15 Administration pages, three approval queues, two floating cards and a home address that redirects. Now: 9 entries in 3 groups plus Settings (itself 6 groups), and one list of what waits.
 
 ## Desktop menu
 
@@ -25,7 +25,7 @@ Today there are 12 flat entries, 15 Administration pages, three approval queues,
 
 Only amber numbers mean "you must decide". Security's count is not a decision, so it is a red dot with the number, not an amber badge: the two are never the same shape or colour.
 
-The header keeps the app name and the account menu and gains two things: **Activity** (today's unlabeled briefcase: background work with its log) and, on a phone, nothing else: the menu is the fifth tab.
+The header keeps the app name and the account menu. Today's unlabeled briefcase becomes **Activity**: background work with its log. On a phone the header gains nothing else: the menu is the fifth tab.
 
 ## Phone
 
@@ -42,9 +42,9 @@ This changes approved rule 9 of the Factory design (Infra, Chat, Factory, Tasks,
 | AI | Models, Claude sign-in, Instructions | /admin/models, /admin/claude, /admin/prompts |
 | Notifications | Where messages go and for what; Discord | /notification-channels, the Discord part of /admin/discord-settings |
 | Connections | Git hosting | /settings/github, the git step of setup |
-| System | Health, Background work, Audit log | /admin/health, /jobs System and History, /admin/audit |
+| System | Health, Background work, Audit log | /admin/health, /jobs System and the system runs of History, /admin/audit |
 
-Factory settings (on/off, limits), today typed as JSON in "Discord & alerting", get their own page reached from Factory › Projects and setup and listed under General.
+Factory settings (on/off, limits), today typed as JSON in "Discord & alerting", get their own page reached from Factory › Projects and listed under General.
 
 ## Where every current route goes
 
@@ -58,13 +58,14 @@ Factory settings (on/off, limits), today typed as JSON in "Discord & alerting", 
 | task, epic, feature dialogs | `/tasks/[id]` and goal and part pages (new routes) |
 | `/jobs?tab=schedules`, `/scheduled-tasks` | Tasks › Repeating and triggered |
 | `/jobs?tab=webhooks`, `/webhook-triggers` | Tasks › Repeating and triggered |
-| `/jobs?tab=system`, `?tab=history` | Settings › System › Background work |
+| `/jobs?tab=system` | Settings › System › Background work |
+| `/jobs?tab=history` | Runs of schedules and webhooks: Tasks › Repeating and triggered; system runs: Settings › System › Background work |
 | `/factory` | **Factory** (unchanged) |
 | `/agents` | **Agents** |
 | `/evals`, `/evals/[id]`, `/environments/[id]/evals` | Dropped. The overhaul removes agent evals as built; "is it any good" is answered by recent work with outcome and cost on the agent's page |
 | `/environments/[id]/nebula`, `…/effectiveness` | Dropped. The overhaul removes the three skill catalogs |
 | `/admin/agent-groups`, `/admin/tool-permissions` | The agent's page, "What it may touch": one list per agent |
-| `/admin/approvals`, `/security/approvals`, floating plan, tool and budget cards | Home › Needs you; each also in its own context (chat, Security, task, agent) |
+| `/admin/approvals`, `/security/approvals`, proposed tools (on `/admin/tool-permissions` and in an environment), floating plan and budget cards | Home › Needs you; each also in its own context (chat, Security, task, agent) |
 | `/cost` | **Costs** |
 | `/infrastructure` | **Infrastructure** |
 | `/admin/environments` | Infrastructure › Environments |
@@ -83,7 +84,7 @@ Factory settings (on/off, limits), today typed as JSON in "Discord & alerting", 
 
 ## Why these choices
 
-- **Home exists.** Orion already knows six kinds of things that wait for the owner (Factory items, paused plans, proposed tools, tool requests from chat, security actions, budget pauses). Each has its own corner or floats. One list, oldest first, with one button each, is the Factory's approved Overview applied to all of Orion.
+- **Home exists.** Orion already knows eight kinds of things that wait for the owner (Factory items, feature plans, paused plans, proposed tools, tool requests from chat and agents, commands waiting for approval, security actions, budget pauses). Most have their own corner or float; some have no list at all. One list, oldest first, with one button each, is the Factory's approved Overview applied to all of Orion.
 - **Chat is one place.** `/chat` and `/messages` show the same window. "Messages" with an "AI / Rooms" switch becomes Chat with two tabs.
 - **Jobs dissolves.** Schedules and webhooks create tasks, so they live with Tasks. System jobs are upkeep, so they live in Settings.
 - **Environments leave Administration.** An environment is what Infrastructure is about; today you read it in one place and manage it in another.
@@ -92,7 +93,7 @@ Factory settings (on/off, limits), today typed as JSON in "Discord & alerting", 
 ## Rules for every screen
 
 1. Home holds the one list of what waits for the owner: security first, then the oldest, one button each. The same item can also be decided where it belongs.
-2. Colours have one meaning. Amber: needs the owner, or a limit reached. Cyan: the one main action, and running. Green: done. Red: failed, or destructive. Every state also has a shape and a word.
+2. Colours have one meaning. Amber: needs the owner, or a limit reached. Cyan: the one main action, and running. Green: done. Red: failed, destructive, over a limit, or a security alert not yet acknowledged. Every state also has a shape and a word.
 3. Plain words, sentence case. In Tasks "goal" and "part" replace "epic" and "feature"; "feature" means software in the Factory.
 4. A task is a page with an address; its plan comes first when it waits, and single steps can be skipped before approval.
 5. Smallest text 12px, dark text on the accent, contrast 4.5:1, targets 44px, visible focus, reduced motion respected.
@@ -101,4 +102,4 @@ Factory settings (on/off, limits), today typed as JSON in "Discord & alerting", 
 8. A screen never shows a function that does not exist yet: the part is left out until it works.
 9. Components come from `components/ui`; a new shared one is added there.
 10. One monthly spending limit covers everything, above the limits per agent and per product.
-11. A removed page redirects to the page that replaces it. It is removed only when its replacement works.
+11. A removed page redirects to the page that replaces it, and is removed only when its replacement works. A page dropped without a replacement redirects to the nearest menu entry: `/backups` to Infrastructure, the skill catalogs to Agents.
