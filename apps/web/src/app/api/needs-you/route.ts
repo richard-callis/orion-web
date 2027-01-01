@@ -8,6 +8,9 @@ export const dynamic = 'force-dynamic'
 export async function GET() {
   let caller: AppUser
   try { caller = await requireAuth() } catch { return NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
-  const isAdmin = await requireAdmin().then(() => true, () => false)
+  const isAdmin = await requireAdmin().then(() => true, error => {
+    if (caller.role === 'admin') console.error(`[needs-you] admin sources not read: ${error instanceof Error ? error.message : String(error)}`)
+    return false
+  })
   return NextResponse.json(await needsYou(caller, isAdmin))
 }

@@ -2,13 +2,18 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const h = vi.hoisted(() => ({
   user: null as null | { id: string; role: string },
+  mfaPending: false,
   actionAudit: vi.fn(), task: vi.fn(), spec: vi.fn(), mcpTool: vi.fn(), toolApprovalRequest: vi.fn(),
 }))
 vi.mock('@/lib/db', () => ({ prisma: Object.fromEntries((['actionAudit', 'task', 'spec', 'mcpTool', 'toolApprovalRequest'] as const)
   .map(model => [model, { findMany: (args: unknown) => h[model](args) }])) }))
 vi.mock('@/lib/auth', () => ({
   requireAuth: async () => { if (!h.user) throw new Error('Unauthorized'); return h.user },
-  requireAdmin: async () => { if (h.user?.role !== 'admin') throw new Error('Unauthorized'); return h.user },
+  requireAdmin: async () => {
+    if (h.user?.role !== 'admin') throw new Error('Unauthorized')
+    if (h.mfaPending) throw new Error('MFA verification required')
+    return h.user
+  },
 }))
 
 import { GET } from './route'
@@ -16,11 +21,18 @@ import { GET } from './route'
 const at = (n: number) => new Date(n * 1000)
 const task = (id: string, metadata: object, n: number) => ({ id, title: `Task ${id}`, metadata, updatedAt: at(900), events: [{ createdAt: at(n) }] })
 const get = async () => { const res = await GET(); return { status: res.status, body: await res.json() } }
+const pausedFor = (where: any) => where.AND[0].metadata.equals
+const spec = (id: string, status: string, stages: object[] = [], slices: object[] = []) =>
+  ({ id, title: id, status, source: 'owner', docsPrUrl: null, updatedAt: at(900), stages, slices })
+const stage = (name: string, state: string, n: number) =>
+  ({ stage: name, state, gateState: null, prUrl: null, approvedByUserId: state === 'approved' ? 'admin-1' : null, uiApprovedByUserId: null, updatedAt: at(n) })
 
 beforeEach(() => {
   h.user = { id: 'admin-1', role: 'admin' }
+  h.mfaPending = false
+  vi.stubEnv('ENVIRONMENT_ID', '')
   h.actionAudit.mockReset().mockResolvedValue([{ id: 'a1', actionType: 'firewall_block', proposedBy: 'warden', createdAt: at(50), incident: { severity: 80 } }])
-  h.task.mockReset().mockImplementation(async ({ where }) => where.metadata.equals === 'plan_approval'
+  h.task.mockReset().mockImplementation(async ({ where }) => pausedFor(where) === 'plan_approval'
     ? [task('p1', { planRisk: 'high', planContent: 'PLAN TEXT' }, 20)]
     : [task('l1', { budgetReason: 'Daily token budget exceeded (used 12 / limit 10)' }, 40)])
   h.spec.mockReset().mockResolvedValue([
@@ -37,25 +49,64 @@ describe('GET /api/needs-you', () => {
     expect(status).toBe(200)
     expect(body).toMatchObject({ total: 6, failed: [] })
     expect(body.items.map((i: any) => [i.kind, i.id, i.title, i.detail, i.href])).toEqual([
-      ['security', 'a1', 'Security action: firewall block', 'Proposed by warden. Incident severity 80 of 100.', '/security/approvals'],
+      ['security', 'a1', 'Security action: Firewall Block', 'Proposed by warden. Incident severity 80 of 100.', '/security/approvals'],
       ['factory', 's1', 'Spec one', 'The work is blocked.', '/factory'],
-      ['plan', 'p1', 'Task p1', 'A plan with high risk is waiting for approval.', '/tasks?taskId=p1'],
+      ['plan', 'p1', 'Task p1', 'A plan with high risk is waiting for approval.', '/tasks'],
       ['tool', 't1', 'New tool: list_things', 'Proposed for environment lab.', '/admin/environments'],
-      ['limit', 'l1', 'Task l1', 'Paused at its budget. Daily token budget exceeded (used 12 / limit 10)', '/tasks?taskId=l1'],
-      ['tool_request', 'r1', 'Run once: restart', 'A chat is asking to run this tool one time.', '/admin/approvals'],
+      ['limit', 'l1', 'Task l1', 'Daily token budget exceeded (used 12 / limit 10). Once there is budget again, set its status to Backlog to run it.', '/tasks?taskId=l1'],
+      ['tool_request', 'r1', 'Run once: restart', 'Waiting for permission to run this tool one time.', '/admin/approvals'],
     ])
     expect(body.items[2].since).toBe(at(20).toISOString())
   })
 
   it('reads only what waits, never arguments or payloads', async () => {
     await get()
-    expect(h.actionAudit.mock.calls[0][0].where).toEqual({ environmentId: null, status: 'pending', tier: 'approve' })
+    expect(h.actionAudit.mock.calls[0][0].where).toEqual({ status: 'pending', tier: 'approve' })
     expect(h.actionAudit.mock.calls[0][0].select).not.toHaveProperty('payload')
     expect(h.mcpTool.mock.calls[0][0].where).toEqual({ status: 'pending' })
     expect(h.toolApprovalRequest.mock.calls[0][0].where).toEqual({ status: 'pending', userId: { not: 'admin-1' } })
     expect(h.toolApprovalRequest.mock.calls[0][0].select).not.toHaveProperty('toolArgs')
-    expect(h.task.mock.calls.map(c => [c[0].where.status, c[0].where.metadata.equals, c[0].where.OR]))
-      .toEqual([['pending_validation', 'plan_approval', undefined], ['pending_validation', 'budget_paused', undefined]])
+    const calls = h.task.mock.calls.map(c => c[0])
+    expect(calls.map(c => [c.where.status, c.where.OR])).toEqual([['pending_validation', undefined], ['pending_validation', undefined]])
+    expect(calls.map(c => c.where.AND)).toEqual([
+      [{ metadata: { path: ['pendingReason'], equals: 'plan_approval' } }, { metadata: { path: ['planApproved'], equals: false } }],
+      [{ metadata: { path: ['pendingReason'], equals: 'budget_paused' } }],
+    ])
+    expect(calls.map(c => [c.select.events.where.eventType, c.select.events.orderBy]))
+      .toEqual([['plan_pending_approval', { createdAt: 'desc' }], ['budget_gate', { createdAt: 'desc' }]])
+  })
+
+  it('reads the actions of ENVIRONMENT_ID when it is set', async () => {
+    vi.stubEnv('ENVIRONMENT_ID', 'env-1')
+    await get()
+    expect(h.actionAudit.mock.calls[0][0].where).toEqual({ environmentId: 'env-1', status: 'pending', tier: 'approve' })
+  })
+
+  it('dates a task without a pause event by its last change, and sorts equal dates by id', async () => {
+    h.task.mockImplementation(async ({ where }) => pausedFor(where) === 'plan_approval'
+      ? ['b', 'a'].map(id => ({ ...task(id, {}, 0), events: [] })) : [])
+    h.user = { id: 'u1', role: 'user' }
+    expect((await get()).body.items.map((i: any) => [i.id, i.since])).toEqual([['a', at(900).toISOString()], ['b', at(900).toISOString()]])
+  })
+
+  it('names each stage and the merge in plain words, dated by the waiting row', async () => {
+    const pr = 'https://git.example.com/pr/1'
+    const slice = (state: string, n: number, prUrl: string | null = null) => ({ state, gateState: 'approved', prUrl, updatedAt: at(n) })
+    h.spec.mockResolvedValue([
+      spec('a', 'draft', [stage('spec', 'ready', 1)]),
+      spec('b', 'draft', [stage('spec', 'approved', 800), stage('plan', 'ready', 2)]),
+      spec('c', 'draft', [stage('spec', 'approved', 800), stage('plan', 'approved', 800), stage('tasks', 'ready', 3)]),
+      spec('d', 'in progress', [], [slice('running', 800), slice('in_review', 4, pr)]),
+      spec('e', 'in progress', [], [slice('blocked', 5), slice('running', 800)]),
+    ])
+    const { body } = await get()
+    expect(body.items.filter((i: any) => i.kind === 'factory').map((i: any) => [i.id, i.detail, i.since])).toEqual([
+      ['a', 'The description is ready for your approval.', at(1).toISOString()],
+      ['b', 'The plan is ready for your approval.', at(2).toISOString()],
+      ['c', 'The task list is ready for your approval.', at(3).toISOString()],
+      ['d', 'A pull request is ready to merge.', at(4).toISOString()],
+      ['e', 'The work is blocked.', at(5).toISOString()],
+    ])
   })
 
   it('returns at most 50 items, counts all, and keeps stored text short and clean', async () => {
@@ -68,12 +119,31 @@ describe('GET /api/needs-you', () => {
     expect(title).not.toMatch(/hunter2|\n/)
   })
 
+  it('scrubs and bounds detail, and does not split an emoji at the cut', async () => {
+    const title = `${'x'.repeat(118)}\u{1F600}yz`
+    h.task.mockImplementation(async () => [{ ...task('x', { budgetReason: `password=hunter2 ${'y'.repeat(500)}` }, 1), title }])
+    const item = (await get()).body.items.find((i: any) => i.kind === 'limit')
+    expect(item.title).toBe(`${'x'.repeat(118)}\u{1F600}…`)
+    expect(item.detail).toHaveLength(200)
+    expect(item.detail).not.toContain('hunter2')
+  })
+
   it('shows a user only their own paused tasks and no admin source', async () => {
     h.user = { id: 'u1', role: 'user' }
     const { body } = await get()
     expect(body.items.map((i: any) => i.kind)).toEqual(['plan', 'limit'])
     expect(h.task.mock.calls[0][0].where.OR).toEqual([{ createdBy: 'u1' }, { createdBy: null, assignedUserId: 'u1' }])
     for (const source of [h.actionAudit, h.spec, h.mcpTool, h.toolApprovalRequest]) expect(source).not.toHaveBeenCalled()
+  })
+
+  it('reads no admin source for an admin without verified MFA, and says so', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    h.mfaPending = true
+    const { body } = await get()
+    expect(body).toMatchObject({ total: 2, failed: ['security', 'factory', 'tool', 'tool_request'] })
+    for (const source of [h.actionAudit, h.spec, h.mcpTool, h.toolApprovalRequest]) expect(source).not.toHaveBeenCalled()
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('MFA verification required'))
+    log.mockRestore()
   })
 
   it('gives a read-only user nothing and refuses a caller with no session', async () => {
@@ -86,11 +156,10 @@ describe('GET /api/needs-you', () => {
 
   it('keeps the other sources when one fails, and logs the cause', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const cause = new Error('db down')
-    h.spec.mockRejectedValue(cause)
+    h.spec.mockRejectedValue(new Error('db down'))
     const { body } = await get()
     expect(body).toMatchObject({ total: 5, failed: ['factory'] })
-    expect(log).toHaveBeenCalledWith('[needs-you] could not read factory:', cause)
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/could not read factory: [\s\S]*db down/))
     log.mockRestore()
   })
 })

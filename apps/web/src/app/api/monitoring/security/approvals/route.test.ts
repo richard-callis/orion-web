@@ -119,6 +119,22 @@ describe('GET /api/monitoring/security/approvals — pending-status query (B3)',
   })
 })
 
+describe('GET /api/monitoring/security/approvals — environment', () => {
+  const where = async (query = '') => {
+    await listApprovals(buildReq(`http://x/api/monitoring/security/approvals${query}`))
+    return (actionAudit_findMany.mock.calls.at(-1)?.[0] as { where: Record<string, unknown> }).where
+  }
+
+  it('filters by ?env=, else by ENVIRONMENT_ID, else not at all', async () => {
+    vi.stubEnv('ENVIRONMENT_ID', 'env-1')
+    expect((await where('?env=env-2')).environmentId).toBe('env-2')
+    expect((await where()).environmentId).toBe('env-1')
+    vi.stubEnv('ENVIRONMENT_ID', '')
+    expect(await where()).not.toHaveProperty('environmentId')
+    vi.unstubAllEnvs()
+  })
+})
+
 describe('POST /api/monitoring/security/approvals/[id] — accepts pending only (B3)', () => {
   it('approves a pending row (transitions out of pending)', async () => {
     actionAudit_findUnique.mockResolvedValue({

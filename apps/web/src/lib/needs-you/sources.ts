@@ -1,18 +1,21 @@
 /**
  * One reader per kind of thing that waits for a person (GET /api/needs-you). The queries the older
- * routes use live here, so the two cannot drift. Never selects arguments, payloads, plans or comments.
+ * routes use live here, so the two cannot drift. Never returns arguments, payloads, plans or comments.
  */
 import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
+import { ACTION_LABELS } from '@/lib/security/action-labels'
 import { waitingForOwner, type WaitingForOwner } from '@/lib/specs/waiting'
 
 export type Kind = 'security' | 'plan' | 'factory' | 'tool' | 'tool_request' | 'limit'
 export interface Item { id: string; kind: Kind; title: string; detail: string; since: Date; href: string }
 export interface Caller { id: string; role: string }
 
-/** Actions awaiting an operator. Tier "escalate" is left out: no page lists it. */
-export const pendingActionsWhere = (envId?: string | null): Prisma.ActionAuditWhereInput =>
-  ({ environmentId: envId || process.env.ENVIRONMENT_ID || null, status: 'pending', tier: 'approve' })
+/** Actions awaiting an operator. Tier "escalate" is left out: no page can decide it. */
+export const pendingActionsWhere = (envId?: string | null): Prisma.ActionAuditWhereInput => {
+  const env = envId || process.env.ENVIRONMENT_ID
+  return { ...(env && { environmentId: env }), status: 'pending', tier: 'approve' }
+}
 export const PENDING_TOOLS = { status: 'pending' } satisfies Prisma.McpToolWhereInput
 export const PENDING_TOOL_REQUESTS = { status: 'pending' } satisfies Prisma.ToolApprovalRequestWhereInput
 
@@ -39,7 +42,7 @@ export async function securityItems(): Promise<Item[]> {
   })
   return rows.map(a => ({
     id: a.id, kind: 'security', since: a.createdAt, href: '/security/approvals',
-    title: `Security action: ${a.actionType.replace(/_/g, ' ')}`,
+    title: `Security action: ${ACTION_LABELS[a.actionType] ?? a.actionType.replace(/_/g, ' ')}`,
     detail: `Proposed by ${a.proposedBy}.${a.incident ? ` Incident severity ${a.incident.severity} of 100.` : ''}`,
   }))
 }
@@ -54,7 +57,11 @@ export async function pausedTaskItems(kind: keyof typeof PAUSES, caller: Caller)
   const rows = await prisma.task.findMany({
     where: {
       status: 'pending_validation',
-      metadata: { path: ['pendingReason'], equals: pendingReason },
+      AND: [
+        { metadata: { path: ['pendingReason'], equals: pendingReason } },
+        // An approved plan keeps its pendingReason; the approval card requires planApproved false.
+        ...(kind === 'plan' ? [{ metadata: { path: ['planApproved'], equals: false } }] : []),
+      ],
       // assertCanModify (admin, creator, or an ownerless task), narrowed to what GET /api/tasks shows a user.
       ...(caller.role !== 'admin' && { OR: [{ createdBy: caller.id }, { createdBy: null, assignedUserId: caller.id }] }),
     },
@@ -64,11 +71,14 @@ export async function pausedTaskItems(kind: keyof typeof PAUSES, caller: Caller)
   return rows.map(t => {
     const meta = (t.metadata ?? {}) as Record<string, unknown>
     const risk = ['low', 'medium', 'high', 'critical'].find(r => r === meta.planRisk)
+    const reason = typeof meta.budgetReason === 'string' && meta.budgetReason ? meta.budgetReason : 'Token budget exceeded'
     return {
-      id: t.id, kind, title: t.title, since: t.events[0]?.createdAt ?? t.updatedAt, href: `/tasks?taskId=${encodeURIComponent(t.id)}`,
+      id: t.id, kind, title: t.title, since: t.events[0]?.createdAt ?? t.updatedAt,
+      // The approval card floats over every page; the task dialog would cover it.
+      href: kind === 'plan' ? '/tasks' : `/tasks?taskId=${encodeURIComponent(t.id)}`,
       detail: kind === 'plan'
         ? `A plan${risk ? ` with ${risk} risk` : ''} is waiting for approval.`
-        : `Paused at its budget. ${typeof meta.budgetReason === 'string' ? meta.budgetReason : ''}`,
+        : `${reason}. Once there is budget again, set its status to Backlog to run it.`,
     }
   })
 }
@@ -77,13 +87,19 @@ const OWED: Record<Exclude<NonNullable<WaitingForOwner>['kind'], 'approve'>, str
   answer_questions: 'There are open questions to answer.',
   blocked: 'The work is blocked.', merge: 'A pull request is ready to merge.',
 }
+/** The words of /factory for the stages. */
+const DOCS = { spec: 'description', plan: 'plan', tasks: 'task list' } as const
 export async function factoryItems(): Promise<Item[]> {
   return (await openSpecs()).flatMap(row => {
     const owed = specWaiting(row)
     if (!owed) return []
-    const detail = owed.kind === 'approve' ? `The ${owed.stage} is ready for your approval.` : OWED[owed.kind]
-    // No row records when the wait began; the last change is the nearest.
-    return [{ id: row.id, kind: 'factory' as const, title: row.title, detail, since: new Date(lastChange(row)), href: '/factory' }]
+    const detail = owed.kind === 'approve' ? `The ${DOCS[owed.stage ?? 'spec']} is ready for your approval.` : OWED[owed.kind]
+    const own = owed.kind === 'approve' || owed.kind === 'answer_questions' ? row.stages.find(s => s.stage === owed.stage)
+      : owed.kind === 'blocked' ? row.slices.find(s => s.state === 'blocked')
+      : row.slices.find(s => s.prUrl && s.prUrl === owed.url) ?? row.stages.find(s => s.stage === 'tasks')
+    // No row records when the wait began; the waiting row's last change is the nearest.
+    const since = own?.updatedAt ?? new Date(lastChange(row))
+    return [{ id: row.id, kind: 'factory' as const, title: row.title, detail, since, href: '/factory' }]
   })
 }
 
@@ -105,7 +121,7 @@ export async function toolRequestItems(caller: Caller): Promise<Item[]> {
     select: { id: true, toolName: true, createdAt: true },
   })
   return rows.map(r => ({
-    id: r.id, kind: 'tool_request', title: `Run once: ${r.toolName}`, detail: 'A chat is asking to run this tool one time.',
+    id: r.id, kind: 'tool_request', title: `Run once: ${r.toolName}`, detail: 'Waiting for permission to run this tool one time.',
     since: r.createdAt, href: '/admin/approvals',
   }))
 }

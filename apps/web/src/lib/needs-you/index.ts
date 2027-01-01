@@ -7,7 +7,8 @@ const LIMIT = 50
 /** Stored text is plain data: one line, no secrets, bounded. */
 function plain(text: string, max: number) {
   const line = scrubSecrets(text).text.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim()
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line
+  const chars = Array.from(line) // by code point, so an emoji is not split
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : line
 }
 
 /** `isAdmin`: the caller passes requireAdmin. The sources whose routes need it are not read otherwise. */
@@ -18,9 +19,11 @@ export async function needsYou(caller: Caller, isAdmin: boolean) {
   ]
   if (isAdmin) readers.push(['security', securityItems], ['factory', factoryItems], ['tool', toolItems], ['tool_request', () => toolRequestItems(caller)])
 
-  const failed: Kind[] = []
+  // An admin who fails requireAdmin (MFA not verified) is told which sources were not read.
+  const failed: Kind[] = caller.role === 'admin' && !isAdmin ? ['security', 'factory', 'tool', 'tool_request'] : []
   const found = await Promise.all(readers.map(([kind, read]) => read().catch(error => {
-    console.error(`[needs-you] could not read ${kind}:`, error)
+    // A string: the production console wrapper (lib/redact) turns an Error object into {}.
+    console.error(`[needs-you] could not read ${kind}: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
     failed.push(kind)
     return [] as Item[]
   })))
