@@ -11,11 +11,12 @@ export type Kind = 'security' | 'plan' | 'factory' | 'tool' | 'tool_request' | '
 export interface Item { id: string; kind: Kind; title: string; detail: string; since: Date; href: string }
 export interface Caller { id: string; role: string }
 
-/** Actions awaiting an operator. Tier "escalate" is left out: no page can decide it. */
-export const pendingActionsWhere = (envId?: string | null): Prisma.ActionAuditWhereInput => {
-  const env = envId || process.env.ENVIRONMENT_ID
-  return { ...(env && { environmentId: env }), status: 'pending', tier: 'approve' }
-}
+/**
+ * Actions awaiting an operator. Rows carry their incident's environment, so the web app's own
+ * ENVIRONMENT_ID must not narrow this list.
+ */
+export const pendingActionsWhere = (envId?: string | null): Prisma.ActionAuditWhereInput =>
+  ({ ...(envId ? { environmentId: envId } : {}), status: 'pending', tier: { in: ['approve', 'escalate'] } })
 export const PENDING_TOOLS = { status: 'pending' } satisfies Prisma.McpToolWhereInput
 export const PENDING_TOOL_REQUESTS = { status: 'pending' } satisfies Prisma.ToolApprovalRequestWhereInput
 

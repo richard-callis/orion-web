@@ -10,8 +10,15 @@
  * pure helpers + the executor branch logic that doesn't hit the DB.
  */
 
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
+
+vi.mock('@/lib/db', () => ({
+  prisma: { environment: { findFirst: async () => ({ gatewayUrl: 'http://gateway.example.com', gatewayToken: 't' }) } },
+}))
+
 import {
+  gatewayExecutor,
+  EXECUTABLE_ACTION_TYPES,
   isDestructiveAction,
   matchesPattern,
   ipInRange,
@@ -215,5 +222,25 @@ describe('action-service: matchesPattern prefix_lte operator', () => {
     expect(
       matchesPattern('10.0.1.0/32', '/24', 'prefix_lte')
     ).toBe(false)
+  })
+})
+
+describe('action-service: gatewayExecutor results', () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  const run = (actionType: string, result: string) => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ result })))
+    return gatewayExecutor({ actionType, target: '10.0.0.0/24', reason: 'r' }, '10.0.0.0/24', {}, 'env-1')
+  }
+
+  it.each([
+    JSON.stringify({ error: 'validation: CIDR /0 (whole internet) is not allowed' }, null, 2),
+    'Firewall API error HTTP 500: upstream',
+  ])('reports %j as a failure', async (result) => {
+    expect((await run('firewall_block', result)).success).toBe(false)
+  })
+
+  it.each(EXECUTABLE_ACTION_TYPES)('has a case for %s', async (actionType) => {
+    expect(await run(actionType, 'ok')).toEqual({ success: true, result: 'ok' })
   })
 })

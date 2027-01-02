@@ -3,7 +3,7 @@
  *
  * Phase 4 containment: an admin approves a pending ContainmentRequest.
  * Idempotent — only a request still in 'pending' is transitioned.
- * On approval the linked incident is moved to 'contained'.
+ * On approval the linked incident is moved to 'contained', unless it is closed.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -32,8 +32,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     })
     if (updateResult.count === 0) return updateResult
 
-    await tx.incident.update({
-      where: { id: request.incidentId },
+    // A request can outlive its incident: approving it must not reopen a closed one.
+    await tx.incident.updateMany({
+      where: { id: request.incidentId, status: { not: 'closed' } },
       data: { status: 'contained' },
     })
 

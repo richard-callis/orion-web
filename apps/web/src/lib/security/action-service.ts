@@ -28,11 +28,23 @@ const GATEWAY_ERROR_PREFIXES = [
   'crowdsec error',
   'wazuh error',
   'firewall_api',
+  'firewall api error',
 ]
 
 function isErrorResult(result: string): boolean {
   const lower = result.toLowerCase()
-  return GATEWAY_ERROR_PREFIXES.some(p => lower.includes(p.toLowerCase()))
+  // The gateway pretty-prints its error objects, so allow whitespace in them.
+  return /^\s*\{\s*"error"/.test(result) || GATEWAY_ERROR_PREFIXES.some(p => lower.includes(p.toLowerCase()))
+}
+
+/** The action types gatewayExecutor's switch can run. */
+export const EXECUTABLE_ACTION_TYPES: readonly string[] = [
+  'crowdsec_decision_create', 'crowdsec_decision_delete', 'wazuh_active_response', 'firewall_block', 'investigate',
+]
+
+/** Whether gatewayExecutor can run an action at all: it needs an environment and a case. */
+export function isRunnable(actionType: string, environmentId: string | null): boolean {
+  return !!environmentId && EXECUTABLE_ACTION_TYPES.includes(actionType)
 }
 
 /**

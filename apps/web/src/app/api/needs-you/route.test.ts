@@ -61,7 +61,7 @@ describe('GET /api/needs-you', () => {
 
   it('reads only what waits, never arguments or payloads', async () => {
     await get()
-    expect(h.actionAudit.mock.calls[0][0].where).toEqual({ status: 'pending', tier: 'approve' })
+    expect(h.actionAudit.mock.calls[0][0].where).toEqual({ status: 'pending', tier: { in: ['approve', 'escalate'] } })
     expect(h.actionAudit.mock.calls[0][0].select).not.toHaveProperty('payload')
     expect(h.mcpTool.mock.calls[0][0].where).toEqual({ status: 'pending' })
     expect(h.toolApprovalRequest.mock.calls[0][0].where).toEqual({ status: 'pending', userId: { not: 'admin-1' } })
@@ -76,10 +76,10 @@ describe('GET /api/needs-you', () => {
       .toEqual([['plan_pending_approval', { createdAt: 'desc' }], [{ in: ['budget_gate', 'started', 'federated'] }, { createdAt: 'desc' }]])
   })
 
-  it('reads the actions of ENVIRONMENT_ID when it is set', async () => {
+  it('reads the actions of all environments, whatever ENVIRONMENT_ID is', async () => {
     vi.stubEnv('ENVIRONMENT_ID', 'env-1')
     await get()
-    expect(h.actionAudit.mock.calls[0][0].where).toEqual({ environmentId: 'env-1', status: 'pending', tier: 'approve' })
+    expect(h.actionAudit.mock.calls[0][0].where).not.toHaveProperty('environmentId')
   })
 
   it('dates a task without a pause event by its last change, and sorts equal dates by id', async () => {

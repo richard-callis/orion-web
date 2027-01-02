@@ -1,24 +1,28 @@
 /**
  * GET /api/monitoring/security/approvals
  *
- * List pending action approvals — actions that need human approval
- * before execution (tier 'approve' without approvedBy).
+ * List everything that waits for an admin's decision: pending actions of tier
+ * 'approve' or 'escalate', and pending containment requests. All environments
+ * unless ?env= names one. The oldest 100 of each; `truncated` says there are more.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/auth'
 import { prisma } from '@/lib/db'
 import { pendingActionsWhere } from '@/lib/needs-you/sources'
+import { isRunnable } from '@/lib/security/action-service'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET(req: NextRequest) {
   try { await requireAdmin() } catch { return NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
 
+  const envId = req.nextUrl.searchParams.get('env')
+
   const pending = await prisma.actionAudit.findMany({
-    where: pendingActionsWhere(req.nextUrl.searchParams.get('env')),
+    where: pendingActionsWhere(envId),
     orderBy: { createdAt: 'asc' },
-    take: 100,
+    take: 101,
     select: {
       id: true,
       actionType: true,
@@ -28,6 +32,8 @@ export async function GET(req: NextRequest) {
       incidentId: true,
       payload: true,
       createdAt: true,
+      environmentId: true,
+      environment: { select: { name: true } },
       incident: {
         select: {
           severity: true,
@@ -38,8 +44,46 @@ export async function GET(req: NextRequest) {
     },
   })
 
+  const containment = await prisma.containmentRequest.findMany({
+    where: { status: 'pending', ...(envId ? { incident: { environmentId: envId } } : {}) },
+    orderBy: { createdAt: 'asc' },
+    take: 101,
+    select: {
+      id: true,
+      action: true,
+      justification: true,
+      requestedBy: true,
+      incidentId: true,
+      createdAt: true,
+      incident: {
+        select: {
+          rootCauseSummary: true, hostKey: true, attackerKey: true, severity: true, status: true,
+          environment: { select: { name: true } },
+        },
+      },
+    },
+  })
+
+  const shown = pending.slice(0, 100)
+  const shownContainment = containment.slice(0, 100)
+  // requestedBy holds the requesting agent's id: show its name.
+  const requesters = [...new Set(shownContainment.map(c => c.requestedBy))]
+  const agents = await prisma.agent.findMany({ where: { id: { in: requesters } }, select: { id: true, name: true } })
+  const agentNames = new Map(agents.map(a => [a.id, a.name]))
+
   return NextResponse.json({
-    pending: pending.map(a => ({
+    truncated: pending.length > shown.length || containment.length > shownContainment.length,
+    containment: shownContainment.map(({ incident, ...c }) => ({
+      ...c,
+      requestedBy: agentNames.get(c.requestedBy) ?? c.requestedBy,
+      summary: incident.rootCauseSummary,
+      hostKey: incident.hostKey,
+      attackerKey: incident.attackerKey,
+      severity: incident.severity,
+      incidentStatus: incident.status,
+      environment: incident.environment?.name ?? null,
+    })),
+    pending: shown.map(a => ({
       id: a.id,
       actionType: a.actionType,
       target: a.target,
@@ -48,6 +92,8 @@ export async function GET(req: NextRequest) {
       incidentId: a.incidentId,
       payload: a.payload,
       createdAt: a.createdAt,
+      environment: a.environment?.name ?? null,
+      runnable: isRunnable(a.actionType, a.environmentId),
       incident: a.incident
         ? {
             severity: a.incident.severity,
@@ -56,6 +102,6 @@ export async function GET(req: NextRequest) {
           }
         : null,
     })),
-    count: pending.length,
+    count: shown.length,
   })
 }
