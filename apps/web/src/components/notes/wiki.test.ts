@@ -99,7 +99,9 @@ describe('Wiki', () => {
 
   it('links between code: after a fence with a blank line, beside backticks, in a table', () => {
     const notes = [page('1', { title: 'Beta' })]
-    for (const content of ['```\na\n\nb\n```\nSee [[Beta]]:\n```\nc\n```', 'Type \\` then [[Beta]] then \\`', 'A ` alone, then [[Beta]]', '| `a` |\n|---|\n| [[Beta]] `b` |']) {
+    for (const content of ['```\na\n\nb\n```\nSee [[Beta]]:\n```\nc\n```', 'Type \\` then [[Beta]] then \\`', 'A ` alone, then [[Beta]]', '| `a` |\n|---|\n| [[Beta]] `b` |',
+      '- Press ` to open\n- See [[Beta]]\n- Press ` again', '| ` |\n|---|\n| [[Beta]] |\n| ` |', '# The ` key\nSee [[Beta]] and `code`', '~~~\n`\n~~~\nSee [[Beta]] and `code`.',
+      '|a|\n|-|\n|`|\n|[[Beta]]|\n|`|', '> Run `a\n> b` then [[Beta]] and `c`']) {
       expect(text(content, notes)).toMatch(/<button[^>]*>Beta<\/button>/)
     }
   })
@@ -135,11 +137,12 @@ describe('Wiki', () => {
     expect(html).toMatch(/aria-disabled="true".*Saving…<\/button>/)
   })
 
-  it('blocks editing while a new page is created', () => {
+  it('blocks editing and deleting while a new page is created', () => {
     const note = page('1')
-    const html = renderToStaticMarkup(createElement(WikiPage, { note, notes: [note], creating: true, onBack: noop, onOpen: noop, onEdit: noop, onPin: noop, onDelete: noop }))
+    const html = renderToStaticMarkup(createElement(WikiPage, { note, notes: [note], blocked: true, onBack: noop, onOpen: noop, onEdit: noop, onPin: noop, onDelete: noop }))
     expect(html).toMatch(/<button aria-disabled="true"[^>]*>(<svg.*?<\/svg>)?Edit</)
     expect(html).toMatch(/<button aria-disabled="true"[^>]*>Move to another folder/)
+    expect(html).toMatch(/<button aria-disabled="true"[^>]*>Delete the page/)
   })
 })
 

@@ -75,8 +75,8 @@ function changed(iso: string) {
   return new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(-days, 'day')
 }
 
-export function WikiPage({ note, notes, creating, onBack, onOpen, onEdit, onPin, onDelete, children }: {
-  note?: Note; notes: Note[]; creating?: boolean; onBack: () => void; onOpen: (id: string) => void
+export function WikiPage({ note, notes, blocked, onBack, onOpen, onEdit, onPin, onDelete, children }: {
+  note?: Note; notes: Note[]; blocked?: boolean; onBack: () => void; onOpen: (id: string) => void
   onEdit: (moving?: boolean) => void; onPin: () => void; onDelete: () => void; children?: ReactNode
 }) {
   const menu = useRef<HTMLDetailsElement>(null)
@@ -124,7 +124,7 @@ export function WikiPage({ note, notes, creating, onBack, onOpen, onEdit, onPin,
               {folderOf(note)} · changed {changed(note.updatedAt)} · {Math.max(1, Math.ceil(note.content.split(/\s+/).length / 200))} min to read
             </p>
           </div>
-          <button onClick={() => onEdit()} aria-disabled={creating} className={`${BTN} ml-auto aria-disabled:opacity-60 md:ml-0`}><Pencil aria-hidden size={16} />Edit</button>
+          <button onClick={() => onEdit()} aria-disabled={blocked} className={`${BTN} ml-auto aria-disabled:opacity-60 md:ml-0`}><Pencil aria-hidden size={16} />Edit</button>
           <button onClick={onPin} aria-label={note.pinned ? 'Unpin this page' : 'Pin this page'} title={note.pinned ? 'Unpin this page' : 'Pin this page'}
             className={`${ICON} ${note.pinned ? 'text-accent' : 'text-text-secondary'}`}>
             <Flag aria-hidden size={18} fill={note.pinned ? 'currentColor' : 'none'} />
@@ -138,8 +138,8 @@ export function WikiPage({ note, notes, creating, onBack, onOpen, onEdit, onPin,
           }}>
             <summary aria-label="More: move, delete" title="More: move, delete" className={`${ICON} text-text-secondary`}><MoreHorizontal aria-hidden size={18} /></summary>
             <div tabIndex={-1} className={`${CARD} absolute right-0 z-10 w-56 p-1 shadow-2xl`}>
-              <button onClick={() => choose(() => onEdit(true))} aria-disabled={creating} className={`${ROW} pl-2.5 text-sm aria-disabled:opacity-60`}>Move to another folder</button>
-              <button onClick={() => choose(onDelete)} className={`${ROW} pl-2.5 text-sm text-red-400`}>Delete the page</button>
+              <button onClick={() => choose(() => onEdit(true))} aria-disabled={blocked} className={`${ROW} pl-2.5 text-sm aria-disabled:opacity-60`}>Move to another folder</button>
+              <button onClick={() => choose(onDelete)} aria-disabled={blocked} className={`${ROW} pl-2.5 text-sm text-red-400 aria-disabled:opacity-60`}>Delete the page</button>
             </div>
           </details>
         </div>
