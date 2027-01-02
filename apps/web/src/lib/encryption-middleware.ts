@@ -187,4 +187,4 @@ export const encryptionExtension = Prisma.defineExtension({
 })
 
 // Exported for unit tests.
-export const __test = { encryptArgs, processResult, hasNestedEnvSecretWrite }
+export const __test = { encryptArgs, processResult, hasNestedEnvSecretWrite, ENCRYPTED_ENV_FIELDS, ENCRYPTED_EXT_FIELDS }
