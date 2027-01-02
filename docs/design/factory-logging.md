@@ -102,7 +102,7 @@ A `factory-logs` entry on the Source Health panel shows not configured, healthy,
 
 Agents read files and environments, so any log may hold a secret, and everything in it was written or influenced by an agent.
 
-- **Scrub before storing**, in one function used by every ingest path (events, task text, findings, tails, build logs, transcripts, sessions): private key blocks, known token formats, `Authorization` headers, credentials in URLs, secret-named `key=value` pairs, and Orion's own secret values. This is `scrubSecrets` in `lib/redact.ts` (done): event ingest uses it for events and build errors, rows stored earlier were rewritten, and every later ingest path must call it. It does not read the extra prefixes of §9 yet (L4).
+- **Scrub before storing**, in one function used by every ingest path (events, task text, findings, tails, build logs, transcripts, sessions): private key blocks, known token formats, `Authorization` headers, credentials in URLs, secret-named `key=value` pairs, and Orion's own secret values. This is `scrubSecrets` in `lib/redact.ts` (done): event ingest uses it for events and build errors, rows stored earlier were rewritten, and every later ingest path must call it. It does not read the extra prefixes of §9 yet (L4b).
 - Scrubbing is best effort, so transcripts stay admin-only and encrypted anyway. A hit is counted, shown, and raises a "rotate this" alert that names the type and place, never the value.
 - When patterns change, a job re-scrubs stored content. An admin can purge one record's content; the row and hash remain, and the purge is audited. No ingest path writes the content of an item that is marked `purged` or listed with reason purge (§3), also after a cursor reset or a restore. A purge of text held only in Postgres (task, attempt, gate round, finding, event) is written to the deletion list too, by source id. A purge also deletes the object's old versions and its copy in the backup directory (§3); copies in database dumps go when those expire. A purged record is also dropped from lessons' evidence (§13).
 - Orion stores only the scrubbed copy. The dispatcher's originals are §12 question 1.
@@ -131,7 +131,7 @@ Every screen has these states: loading; empty ("no tasks yet"); not configured (
 
 In the settings registry with seeded defaults (SK-W5's handling of `factory.` keys is done), shown on the existing registry page (today labelled Discord & alerting); capture health links to it. URLs and tokens stay in the environment, never in settings.
 
-Capture does not depend on `factory.enabled`. Turning `logs.enabled` off also stops the event ingester (L4 adds the check), and the form warns that events older than 30 days are then lost.
+Capture does not depend on `factory.enabled`. Turning `logs.enabled` off also stops the event ingester (done, L4), and the form warns that events older than 30 days are then lost.
 
 | Key (all start `factory.`) | Default | Meaning |
 |---|---|---|
@@ -166,7 +166,7 @@ B uploads only sessions whose working directory is a repo on the allow-list, bec
 
 ## 11. Slices (each under about 300 added lines, in order)
 
-E1a is the event ingester, done. **Done** means on `main` on 2027-01-01. "Owner" marks paths only the owner merges, each in its own PR.
+E1a is the event ingester, done. **Done** means on `main` on 2027-01-02. "Owner" marks paths only the owner merges, each in its own PR.
 
 | # | Repo | Slice | After |
 |---|---|---|---|
@@ -175,7 +175,8 @@ E1a is the event ingester, done. **Done** means on `main` on 2027-01-01. "Owner"
 | L3a **done** | orion-web | Migration: `FactoryTask`, `FactoryTaskUsage`, `FactoryUsageDay`, `FactoryAttempt` (owner) | – |
 | L3b **done** | orion-web | Migration: `FactoryGateRound`, `FactoryFinding`, `FactoryTranscript`, `FactoryBuildLog` (build id, object key, sizes, hashes, wrapped data key, status) (owner) | L3a |
 | L3c | orion-web | Migration: `FactoryChange`, `FactoryRunner`, `FactoryAlert` (owner) | L3b |
-| L4 | orion-web | Settings group; the event ingester checks `logs.enabled`; the scrubber reads the extra prefixes | E1a |
+| L4 **done** | orion-web | Settings group; the event ingester checks `logs.enabled`. Only the keys `logs.enabled`, `logs.transcripts.enabled`, `logs.syncSeconds`, `logs.pollMinutes`, `logs.backfill.perMinute` and `monitor.tailSeconds`; every other §9 key arrives with the slice that uses it | E1a |
+| L4b | orion-web | The scrubber reads the extra prefixes, with their key `logs.redact.tokenPrefixes` (owner: security) | L2, L4 |
 | L5a | orion-web | Task sync from today's API: records and log tails; sets an approximate `finishedAt`, and adds that value to the schema comment | L2–L4 |
 | L5b | orion-web | Runner snapshot and daily usage | L5a |
 | D1 | talos-cluster | N1 | – |
