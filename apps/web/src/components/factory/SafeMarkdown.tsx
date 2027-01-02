@@ -3,7 +3,7 @@
  * no HTML, no images, links only to the configured git host. Everything else is shown as text, never hidden,
  * and each undecided point is marked where it stands.
  */
-import { isValidElement, type ReactNode } from 'react'
+import { isValidElement, useMemo, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
@@ -65,7 +65,7 @@ const slowAddressSearch = (text: string) => text.split(PARAGRAPH_END).reduce((su
 function showAll() {
   return (tree: object, file: { value: unknown }) => {
     let cells = 0
-    const walk = (node: Node) => {
+    const walk = (node: Node, inLink = false) => {
       if (!node.children) return
       node.children = join(node.children).flatMap((child): Node[] => {
         const source = () => String(file.value).slice(child.position?.start.offset, child.position?.end.offset)
@@ -89,9 +89,11 @@ function showAll() {
           }
           child.align = Array.from({ length: width }, (_, i) => child.align?.[i] ?? null)
         }
-        walk(child)
+        walk(child, inLink || child.type === 'link')
         return child.type === 'link' && child.title ? [child, ...marked(` "${child.title}"`)] : [child]
       })
+      // Only marks have data here. A link in a link is not valid, so a mark inside one gets no question link.
+      if (inLink) for (const n of node.children) if (n.data) n.data = { ...n.data, hProperties: { dataInLink: '' } }
     }
     walk(tree as Node)
   }
@@ -101,18 +103,19 @@ const STYLE = 'text-[15px] leading-relaxed text-text-primary wrap-anywhere space
 
 const decoded = (url: string) => { try { return decodeURI(url) } catch { return url } }
 
-/** The words of rendered children, and of a question or a marked point without its opening and markdown signs. */
+/** The text of rendered children. */
 const wordsOf = (node: ReactNode): string => Array.isArray(node) ? node.map(wordsOf).join('')
   : isValidElement<{ children?: ReactNode }>(node) ? wordsOf(node.props.children) : typeof node === 'string' ? node : ''
+/** A question or marked point without its opening, markdown signs and spaces, to compare the two. */
 const bare = (s: string) => s.replace(/^(Not decided:?|\[NEEDS\s+CLARIFICATION:?)|\]$/gi, '').replace(/[`*_~\\\s\p{Cc}\p{Cf}]/gu, '')
 
-export function SafeMarkdown({ text, gitOrigin, asks = [] }: { text: string; gitOrigin: string | null; asks?: string[] }) {
+function componentsFor(gitOrigin: string | null, asks: string[]) {
   const components: Components = {
-    // An undecided point whose question has a field on the page leads to it.
-    mark: ({ children }) => {
-      const point = bare(wordsOf(children)), n = asks.findIndex(q => bare(q) === point)
+    // An undecided point leads to its question's field when their words match.
+    mark: ({ node, children }) => {
+      const point = bare(wordsOf(children)), n = node?.properties.dataInLink === undefined ? asks.findIndex(q => bare(q) === point) : -1
       const go = () => document.getElementById(`answer-${n}`)?.focus()
-      return <mark>{children}{n >= 0 && <a href={`#answer-${n}`} onClick={e => { e.preventDefault(); go() }} className="ml-2 text-xs underline">Question {n + 1}</a>}</mark>
+      return <mark>{children}{n >= 0 && <>{' '}<a href={`#answer-${n}`} onClick={e => { e.preventDefault(); go() }} className="ml-2 inline-flex min-h-11 items-center text-xs underline md:min-h-0">Question {n + 1}</a></>}</mark>
     },
     // A file's headings sit below the page's own h1 and the file's h2.
     h1: 'h3', h2: 'h4', h3: 'h5', h4: 'h6', h5: 'h6',
@@ -126,6 +129,13 @@ export function SafeMarkdown({ text, gitOrigin, asks = [] }: { text: string; git
         : <>{shown}{![href, decoded(href)].some(u => shown === u || shown === u.replace(/^(mailto:|http:\/\/)/, '')) && ` (${href})`}</>
     },
   }
+  return components
+}
+
+export function SafeMarkdown({ text, gitOrigin, asks = [] }: { text: string; gitOrigin: string | null; asks?: string[] }) {
+  // The same component types from one render to the next: else each keystroke in a field replaces every mark and link.
+  const key = JSON.stringify(asks)
+  const components = useMemo(() => componentsFor(gitOrigin, JSON.parse(key)), [gitOrigin, key])
   // urlTransform keeps the address as written so it can be shown; only `a` above uses one.
   return (
     <div className={STYLE}>

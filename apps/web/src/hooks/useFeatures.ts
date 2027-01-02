@@ -30,7 +30,7 @@ export interface FeatureDetail {
   status: string
   blockedReason: string | null
   waitingForOwner: WaitingForOwner
-  stages: Record<Doc, { state: string; running: boolean; pending: boolean } | null>
+  stages: Record<Doc, { state: string; running: boolean; pending: boolean; prUrl: string | null } | null>
   slices: { key: string; title: string; state: string; running: boolean; dependsOn: string[]; prUrl: string | null }[]
   spendUsd: number | null // null: no cost is recorded
   capUsd: number

@@ -129,7 +129,7 @@ export function useFeatureActions(id: string, f: FeatureDetail | undefined, muta
       {approvable && (
         <>
           {moved && <div role="alert" className="grid justify-items-start gap-2 text-sm text-needs-text">
-            The files changed since you started reading. Read the new text above, then approve.<button type="button" className={SECONDARY} onClick={() => { setSeen(key); setScreens(null); setNote(null); heads.decide.current?.focus() }}>I have read the new text</button>
+            The files changed since you started reading. Read the new text, then approve.<button type="button" className={SECONDARY} onClick={() => { setSeen(key); setScreens(null); setNote(null); heads.decide.current?.focus() }}>I have read the new text</button>
           </div>}
           {stage === 'spec' && !open.length && !own?.pending && (
             <fieldset className="text-sm text-text-secondary">
@@ -161,5 +161,5 @@ export function useFeatureActions(id: string, f: FeatureDetail | undefined, muta
       {said('decide')}
     </section>
   )
-  return { questions, decide, open, asks: locked ? [] : open } // asks: the questions that have a field to go to
+  return { questions, decide, asks: locked ? [] : open } // asks: the questions that have a field to go to
 }

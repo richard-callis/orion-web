@@ -17,7 +17,7 @@ vi.mock('@/lib/api', async original => ({ ...(await original<object>()), apiFetc
 import { useFeatureActions as actions } from './useFeatureActions' // aliased: its hooks are stubbed above
 let f: FeatureDetail
 const file = (sha: string | null, problem: 'missing' | 'not_shown' | null = null) => ({ path: 'specs/001-x/spec.md', sha, content: 'x', problem })
-const ready = () => ({ state: 'ready', running: false, pending: false })
+const ready = () => ({ state: 'ready', running: false, pending: false, prUrl: null })
 const load = (over: Partial<NonNullable<FeatureDetail['documents']>> = {}) => {
   const documents = { stage: 'spec' as const, changed: false, files: [file('a1')], questions: [], errors: [], ...over }, stages = { spec: ready(), plan: ready(), tasks: ready() }
   f = { title: 'T', repo: 'acme/app', spendUsd: null, capUsd: 20, status: 'draft', blockedReason: null, waitingForOwner: { kind: 'approve', stage: documents.stage }, slices: [], documentsError: null, stages, documents }

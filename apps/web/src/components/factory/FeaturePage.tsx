@@ -1,6 +1,6 @@
 'use client'
 
-/** One feature (SK-W11): its steps, what happens now, the text of the current step, and beside it the owner's decisions and the cost. */
+/** One feature (SK-W11): its steps, what happens now, the text of the current step, the build steps, and beside it the owner's decisions and the cost, project and pull requests. */
 import { Component, type ReactNode } from 'react'
 import Link from 'next/link'
 import { Check } from 'lucide-react'
@@ -108,7 +108,7 @@ export function FeaturePage({ id, gitOrigin }: { id: string; gitOrigin: string |
   const at = current(f)
   const link = safeLink(f.waitingForOwner?.url, gitOrigin)
   const doc = f.documents
-  const asked = actions.open.length
+  const asked = actions.asks.length
   return shell(
     <>
       <nav aria-label="You are here" className="text-[13px] wrap-anywhere">{back}<span className="hidden md:inline text-text-secondary"> / {f.title}</span></nav>
@@ -144,7 +144,7 @@ export function FeaturePage({ id, gitOrigin }: { id: string; gitOrigin: string |
           {f.documentsError && <p role="alert" className={cn(CARD, 'text-sm text-red-400')}>The text cannot be shown: {f.documentsError}.</p>}
           {!f.documentsError && !doc && <p className={cn(CARD, 'text-sm text-text-muted')}>Nothing has been written yet.</p>}
           {actions.questions}
-          {(at >= 3 || started(f)) && <BuildSteps f={f} />}
+          {(started(f) || (at >= 3 && f.status !== 'planned')) && <BuildSteps f={f} />}
           {doc?.files.map((file, i) => {
             const asIs = <pre className="whitespace-pre-wrap wrap-anywhere font-mono text-[13px] text-text-primary">{file.content}</pre>
             const unwritten = !i && ['requested', 'running'].includes(f.stages[doc.stage]?.state ?? 'requested')
@@ -165,7 +165,7 @@ export function FeaturePage({ id, gitOrigin }: { id: string; gitOrigin: string |
             )
           })}
         </div>
-        <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:sticky lg:top-6">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:sticky lg:top-6 lg:max-h-[calc(100dvh-8.5rem)] lg:overflow-y-auto">
           {actions.decide}
           <CostCard f={f} gitOrigin={gitOrigin} />
         </div>
