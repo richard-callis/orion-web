@@ -202,27 +202,30 @@ The functions `encryptWithKey()` and `decryptWithKey()` accept an explicit key p
 2. At once, set `ORION_ENCRYPTION_KEY=NEW` and recreate web and worker (`docker compose up -d orion orion-worker`; `restart` does not reload `.env`).
 3. Call it again with `{ "key": NEW, "previousKey": OLD }`. A value that no given key can read gives 409 and nothing changes. Keep OLD as long as any database dump made before step 3 succeeded exists; after restoring such a dump, run step 3 again.
 
-Not re-encrypted: `EnvironmentGitCredential.secret` and `FactoryRepoKey.secret`. On the next use ORION replaces one it can no longer decrypt with a new one. For `FactoryRepoKey` the git provider token needs admin on the repo; for `EnvironmentGitCredential` it needs the rights listed per provider in `docs/GATEWAY_GIT_CREDENTIALS.md`.
-
 ### Encrypted Fields
 
-The following database fields are encrypted at rest:
+A rotation re-encrypts every column below, in one transaction. The list in code is `apps/web/src/lib/encrypted-fields.ts`; `encrypted-fields.test.ts` compares this table with it.
 
-| Model | Field | Encrypted Since |
-|-------|-------|-----------------|
-| `Environment` | `gatewayToken` | PR #615 |
-| `Environment` | `kubeconfig` | PR #610 |
-| `Environment` | `federationToken` | PR #615 / #621 |
-| `ExternalModel` | `apiKey` | Prisma encryption extension |
-| `WebhookTrigger` | `secret` | PR #615 |
-| `SystemSetting` | Sensitive values (e.g. API keys, git tokens) | PR #610 |
-| `User` | `totpSecret` (Base32 TOTP secret) | PR #620 |
-| `User` | `totpRecoveryCodes` (JSON array of bcrypt hashes) | PR #620 |
-| `FactoryRepoKey` | `secret` | SK-W6b |
-| `FactoryTranscript` | `wrappedKey` (an object's data key) | L9a |
-| `Agent` | `mcpToken` | — |
-| `User` | `githubTokenEncrypted` | — |
-| `EnvironmentGitCredential` | `secret` | — |
+| Model | Field | Content | Without `enc:v1:`, rotation |
+|-------|-------|---------|------------------------------|
+| `Environment` | `gatewayToken` | token | encrypts it |
+| `Environment` | `kubeconfig` | base64 kubeconfig | encrypts it |
+| `Environment` | `federationToken` | shared secret | encrypts it |
+| `ExternalModel` | `apiKey` | API key | encrypts it |
+| `WebhookTrigger` | `secret` | HMAC secret | leaves it |
+| `SystemSetting` | `value` | sensitive settings: tokens, git provider config (JSON), Vault unseal keys (JSON) | leaves it |
+| `User` | `totpSecretEncrypted` | Base32 TOTP secret | leaves it |
+| `User` | `totpRecoveryCodesEncrypted` | JSON array of bcrypt hashes | leaves it |
+| `User` | `githubTokenEncrypted` | GitHub token | leaves it |
+| `Agent` | `mcpToken` | per-agent MCP token | leaves it |
+| `EnvironmentGitCredential` | `secret` | git token or SSH key | leaves it |
+| `FactoryRepoKey` | `secret` | SSH private key | leaves it |
+| `FactoryTranscript` | `wrappedKey` | an object's data key (the object itself is not rewritten) | stops, as unreadable |
+| `FactoryBuildLog` | `wrappedKey` | an object's data key (the object itself is not rewritten) | stops, as unreadable |
+
+An `enc:v1:` value that no given key can read stops the rotation. That includes an `EnvironmentGitCredential` or `FactoryRepoKey` secret left over from a lost key: ORION replaces such a secret the next time it is used, so use it once and rotate again. Replacing a `FactoryRepoKey` needs a git provider token with admin on the repo; for `EnvironmentGitCredential` see the rights per provider in `docs/GATEWAY_GIT_CREDENTIALS.md`.
+
+Outside a rotation's reach: the legacy plaintext columns `User.totpSecret` and `User.totpRecoveryCodes` do not depend on the key. No hash or token is derived from `ORION_ENCRYPTION_KEY`, so a rotation signs nobody out and invalidates no API key, recovery code or webhook signature.
 
 ### Backward Compatibility
 
