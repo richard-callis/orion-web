@@ -71,8 +71,8 @@ fi
 # 3. MinIO (requires mc client)
 # The factory log bucket is left out of the timestamped copy (it would be copied
 # whole every night) and synced into one directory instead.
-source "$DEPLOY_DIR/factory-logs-lib.sh"
 echo "Backing up MinIO..."
+source "$DEPLOY_DIR/factory-logs-lib.sh"
 if command -v mc &>/dev/null; then
   mc alias set orion-bkp "http://localhost:${MINIO_PORT:-9000}" \
     "${MINIO_ROOT_USER:-}" "${MINIO_ROOT_PASSWORD:-}" --insecure 2>/dev/null && \
