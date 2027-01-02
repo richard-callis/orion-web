@@ -17,6 +17,7 @@ const h = vi.hoisted(() => {
       },
       findMany: async ({ where, take }: Row) => [...rows.values()].filter(r => match(r, where)).sort((a, b) => String(a.id).localeCompare(b.id)).slice(0, take),
       findUnique: async ({ where }: Row) => [...rows.values()].find(r => match(r, where)) ?? null,
+      findFirst: async ({ where }: Row) => [...rows.values()].find(r => match(r, where)) ?? null,
       upsert: async ({ where, create }: Row) => { rows.set(where.id, create) },
     }
   }
@@ -41,7 +42,9 @@ const { dispatcherGap: gaps } = h.db
 const row = (id: string) => tasks.rows.get(id)!
 const asked = (id: string) => fetchMock.mock.calls.filter(c => String(c[0]).endsWith(`/tasks/${id}/attempts`)).length
 const list = (next: string, ...ids: string[]) => ({ next, more: false, tasks: ids.map(id => task(id)) })
-const captured = { brief: 'captured', attempts: 'captured', transcripts: 'pending' }
+const captured = { record: 'captured', brief: 'captured', attempts: 'captured', transcripts: 'pending' }
+/** Tasks already stored and marked to be read again. */
+const marked = (...ids: string[]) => tasks.createMany({ data: ids.map(id => ({ id, repo: 'o/r', completeness: { reread: 'pending' } })) })
 const logged = () => [console.warn, console.error].flatMap(f => vi.mocked(f).mock.calls).join('\n')
 let run: () => Promise<void>
 const after = (ms: number) => { vi.setSystemTime(Date.now() + ms); return run() }
@@ -114,7 +117,7 @@ describe('factory task sync', () => {
     pages.set('', list('c1', 't1', 't2', 't3'))
     await run()
     expect(transcripts.rows.has('x2')).toBe(false)
-    expect(row('t2').completeness).toEqual({ brief: 'not available', attempts: 'purged', transcripts: 'purged' })
+    expect(row('t2').completeness).toEqual({ record: 'captured', brief: 'not available', attempts: 'purged', transcripts: 'purged' })
     expect(tasks.rows.get('t1')).not.toHaveProperty('state')
     expect(attempts.rows.get('t2 1')).not.toHaveProperty('model')
     expect(transcripts.rows.get('x1')).toEqual({ id: 'x1', status: 'purged' })
@@ -139,6 +142,73 @@ describe('factory task sync', () => {
     answers.delete('t3'); h.down = true // the mark can't be written either: the database, not the task
     for (let i = 0; i < 4; i++) await later()
     expect(cursor()).toBe('c1')
+  })
+
+  it('keeps a skipped task whose record was not stored marked as lost until the list sends it again', async () => {
+    pages.set('', { next: 'c1', more: false, tasks: [task('t1', { repo: 'poison' })] })
+    await run(); await later(); await later()
+    expect([cursor(), row('t1').completeness.record]).toEqual(['c1', 'lost'])
+    await after(HOUR)
+    expect(row('t1').completeness).toEqual({ ...captured, record: 'lost' })
+    pages.set('c1', list('c2', 't1'))
+    await later()
+    expect(row('t1').completeness).toEqual(captured)
+  })
+
+  it('does not let several failing tasks of one page add up their backoff', async () => {
+    const ids = ['t1', 't2', 't3', 't4', 't5']
+    ids.forEach(id => answers.set(id, [500, {}]))
+    pages.set('', list('c1', ...ids))
+    for (let i = 0; i < 30; i++) await after(10_000)
+    expect(cursor()).toBe('c1')
+  })
+
+  it('goes on to the next marked task after one the dispatcher is too busy for', async () => {
+    await marked('a1', 'a2')
+    answers.set('a1', [503, {}])
+    await run()
+    expect([asked('a1'), asked('a2')]).toEqual([1, 0])
+    await later()
+    expect([asked('a1'), asked('a2')]).toEqual([1, 1])
+    expect(row('a2').completeness).toMatchObject({ attempts: 'captured' })
+  })
+
+  it('does not read a marked task again once it is purged', async () => {
+    await marked('t1')
+    answers.set('t1', [500, {}])
+    await run()
+    row('t1').purgedAt = new Date()
+    await after(HOUR)
+    expect(asked('t1')).toBe(1)
+  })
+
+  it.each(['stop', 'on'] as const)('stops between two marked tasks (%s)', async flag => {
+    await marked('a1', 'a2')
+    onAttempts = () => { h[flag] = flag === 'stop' }
+    await run()
+    expect([asked('a1'), asked('a2')]).toEqual([1, 0])
+  })
+
+  it('reads no marked task in the run that finds the list unavailable', async () => {
+    await marked('t1')
+    answers.set('', [404, {}])
+    await run()
+    expect([fetchMock.mock.calls.length, asked('t1')]).toEqual([1, 0])
+  })
+
+  it('writes nothing for a task purged while its attempts are requested', async () => {
+    pages.set('', list('c1', 't1'))
+    onAttempts = id => { row(id).purgedAt = new Date() }
+    await run()
+    expect([asked('t1'), attempts.rows.size, transcripts.rows.size, cursor()]).toEqual([1, 0, 0, 'c1'])
+  })
+
+  it('logs the scrubbed secrets of a task whose store fails', async () => {
+    pages.set('', { next: 'c1', more: false, tasks: [task('t1', { summary: 'password=hunter7x' })] })
+    answers.set('t1', [500, {}])
+    await run()
+    expect(logged()).toContain('scrubbed 1 secret(s) from task t1')
+    expect(logged()).not.toContain('hunter7x')
   })
 
   it('reads a skipped task again without the list sending it, at most hourly', async () => {

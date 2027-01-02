@@ -33,7 +33,7 @@ const TRANSCRIPT_ORDER = ['pending', 'off', 'lost', 'too large', 'not available'
 class Unavailable extends Error {}
 
 type Json = Record<string, unknown>
-type Found = { count: number }
+type Found = { count: number; record?: boolean } // record: the task's own fields are stored
 let notBefore = 0
 let lastDone = 0
 let lastRequest = 0
@@ -95,8 +95,7 @@ function scrubModels(v: unknown, scrub: (s: string) => string): Prisma.InputJson
 }
 
 /** Runs one store, then logs how many secrets it removed, also when it failed. */
-async function counted(id: string, store: (found: Found) => Promise<void>): Promise<void> {
-  const found = { count: 0 }
+async function counted(id: string, store: (found: Found) => Promise<void>, found: Found = { count: 0 }): Promise<void> {
   try {
     await store(found)
   } finally {
@@ -119,11 +118,12 @@ async function storeTask(url: string, token: string, id: string, task: Json, fou
     prUrl: text(task.pr_url), originTask: text(task.origin_task), gateState, gateRound: count(task.gate_round) ?? 0,
     createdAt: parseTime(task.created_at), updatedAt: parseTime(task.updated_at), finishedAt: parseTime(task.finished_at),
   } })
-  if (stored.count) await storeAttempts(url, token, id, gateState, found)
+  found.record = stored.count > 0
+  if (found.record) await storeAttempts(url, token, id, gateState, found, { record: 'captured' })
 }
 
 /** Reads and stores a task's brief, attempts and transcript rows, and what of them is complete. */
-async function storeAttempts(url: string, token: string, id: string, gateState: string | null, found: Found): Promise<void> {
+async function storeAttempts(url: string, token: string, id: string, gateState: string | null, found: Found, items: Record<string, string>): Promise<void> {
   const scrub = scrubber(ownSecrets(), found)
   const text = (v: unknown, max?: number) => (typeof v === 'string' ? scrub(v, max) : null)
   const live = { id, purgedAt: null }
@@ -131,10 +131,12 @@ async function storeAttempts(url: string, token: string, id: string, gateState: 
   const gate: Record<string, string> = gateState ? { gate: 'pending' } : {}
 
   const res = await get(url, token, `/${encodeURIComponent(id)}/attempts`)
+  // It may have been purged while the request waited or ran.
+  if (!(await prisma.factoryTask.findFirst({ where: live, select: { id: true } }))) return
   if (res.status === 404) {
     const unknown = res.body?.error === 'unknown_id'
     const status = unknown ? 'lost' : 'not available'
-    const completeness = await merged(id, { ...gate, brief: status, attempts: status, transcripts: status })
+    const completeness = await merged(id, { ...items, ...gate, brief: status, attempts: status, transcripts: status })
     // Any other 404: the dispatcher does not serve attempts yet.
     if (!unknown) {
       completeness.reread = status
@@ -180,7 +182,7 @@ async function storeAttempts(url: string, token: string, id: string, gateState: 
 
   const rows = await prisma.factoryTranscript.findMany({ where: { taskId: id }, select: { status: true } })
   const brief = text(res.body?.brief, 256_000)
-  const completeness = await merged(id, { ...gate, brief: 'not available' })
+  const completeness = await merged(id, { ...items, ...gate, brief: 'not available' })
   if (brief !== null) completeness.brief = brief.endsWith('…[truncated]') ? 'too large' : 'captured'
   completeness.attempts = purged && purged === attempts.length ? 'purged' : 'captured'
   completeness.transcripts = TRANSCRIPT_ORDER.find(s => rows.some(r => r.status === s)) ?? (purged ? 'purged' : 'not available')
@@ -194,8 +196,9 @@ async function syncTask(url: string, token: string, task: Json): Promise<void> {
     console.error('[factory-tasks] skipped a task without a usable id')
     return
   }
+  const found: Found = { count: 0 }
   try {
-    await counted(id, found => storeTask(url, token, id, task, found))
+    await counted(id, f => storeTask(url, token, id, task, f), found)
     tries.delete(id)
   } catch (e) {
     if (e instanceof Unavailable) throw e
@@ -204,9 +207,11 @@ async function syncTask(url: string, token: string, task: Json): Promise<void> {
     if (tried < TRIES) throw e
     await prisma.factoryTask.createMany({ data: [{ id, repo: '' }], skipDuplicates: true })
     const completeness = await merged(id, { brief: 'pending', attempts: 'pending', transcripts: 'pending' })
+    completeness.record = found.record ? 'captured' : 'lost' // a re-read only fetches the attempts
     await prisma.factoryTask.updateMany({ where: { id, purgedAt: null }, data: { completeness: { ...completeness, reread: 'pending' } } })
     reread.set(id, Date.now())
     console.error(`[factory-tasks] task ${id} skipped after ${tried} tries: ${why(e, token)}`)
+    failures = 0 // a skip is progress: the next failing task starts with a short backoff
   }
 }
 
@@ -221,9 +226,12 @@ async function rereadTasks(url: string, token: string): Promise<void> {
     const wait = (completeness as Json).reread === 'pending' ? RETRY_SKIPPED_MS : RETRY_UNAVAILABLE_MS
     if (Date.now() >= (reread.get(id) ?? 0) + wait) {
       try {
-        await counted(id, found => storeAttempts(url, token, id, gateState, found))
+        await counted(id, found => storeAttempts(url, token, id, gateState, found, {}))
       } catch (e) {
-        if (e instanceof Unavailable) throw e
+        if (e instanceof Unavailable) {
+          rereadFrom = id // the next run starts after it, so it does not hold up the others
+          throw e
+        }
         reread.set(id, Date.now())
         console.error(`[factory-tasks] task ${id} still not read: ${why(e, token)}`)
       }

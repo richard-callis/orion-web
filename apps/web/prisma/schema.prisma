@@ -2704,9 +2704,10 @@ model FactoryFinding {
   @@unique([taskId, entry, findingId])
 }
 
-// An attempt's transcript: the row for an encrypted object in the log store. bytes, gzBytes
-// and sourceSha256 come from the dispatcher's manifest and can be set before the object is
-// stored; objectKey, storedBytes, storedSha256 and wrappedKey are null until it is stored.
+// An attempt's transcript: the row for an encrypted object in the log store. gzBytes and
+// sourceSha256 come from the dispatcher's manifest and can be set before the object is stored;
+// bytes (uncompressed; the dispatcher doesn't send it), objectKey, storedBytes, storedSha256
+// and wrappedKey are null until it is stored.
 // The row holds the live copy of the data key (a re-scrub's deletion-list entry also carries
 // the replacement's), so deleting an attempt (or its task) is refused while a transcript row
 // refers to it.
