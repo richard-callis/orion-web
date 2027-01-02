@@ -99,6 +99,7 @@ describe('Wiki', () => {
       expect(plain(code)).toContain('if [[ -f a &amp;&amp;\n-f b ]]; then')
     }
     expect(plain('| a |\n|---|\n| `[[Beta|b]]` |')).not.toContain('#wiki:')
+    expect(plain('<details>\n```bash\nif [[ -f foo ]]; then\n```\n</details>')).toContain('if [[ -f foo ]]; then')
   })
 
   it('links between code: after a fence with a blank line, beside backticks, in a table', () => {
@@ -108,7 +109,8 @@ describe('Wiki', () => {
       '|a|\n|-|\n|`|\n|[[Beta]]|\n|`|', '> Run `a\n> b` then [[Beta]] and `c`',
       'Press ` key\n---\nSee [[Beta]] and `code`', 'Press ` key\n===\nSee [[Beta]] and `code`', '- Press ` key\n***\nSee [[Beta]] and `code`',
       '- # The ` key\n  See [[Beta]] and `code`', '> # The ` key\n> See [[Beta]] and `code`', 'a ` b\n#\n[[Beta]] `c`',
-      '| a | b | c |\n|---|---|---|\n| ` | [[Beta]] | ` |', '| [[x|y]] |\n|---|\n| ` |\n| [[Beta]] |\n| ` |']) {
+      '| a | b | c |\n|---|---|---|\n| ` | [[Beta]] | ` |', '| [[x|y]] |\n|---|\n| ` |\n| [[Beta]] |\n| ` |',
+      'Type [[ to start a link, as in `[[Page]]`. See [[Beta]].', 'Type [[ to start. See [[Beta]].']) {
       expect(text(content, notes)).toMatch(/<button[^>]*>Beta<\/button>/)
     }
   })

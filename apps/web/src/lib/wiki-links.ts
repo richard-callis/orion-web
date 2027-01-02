@@ -67,23 +67,23 @@ export function computeOutgoingEdges(
 }
 
 export const WIKI_HREF = '#wiki:'
-/** A wikilink, which may wrap, but not across a blank line. */
-const WIKILINK = /\[\[((?:(?!\n[ \t\r]*\n)[^\]|])+?)(?:\|((?:(?!\n[ \t\r]*\n)[^\]])+?))?\]\]/g
+/** A wikilink, which may wrap, but not across a blank line or another [[. */
+const WIKILINK = /\[\[((?:(?!\n[ \t\r]*\n|\[\[)[^\]|])+?)(?:\|((?:(?!\n[ \t\r]*\n|\[\[)[^\]])+?))?\]\]/g
 type MdNode = { type: string; children?: MdNode[]; position?: { start: { offset?: number }; end: { offset?: number } } }
 type Parse = (text: string, file: unknown) => MdNode
 
 /**
- * Remark plugin: [[Title]] and [[Title|Alias]] outside code become links. The text is parsed
+ * Remark plugin: [[Title]] and [[Title|Alias]] outside code and HTML become links. The text is parsed
  * once to find the code and again with the links in place, so an alias works in a table.
  */
 export function remarkWikilinks(this: unknown) {
   const processor = this as { parser: Parse }
   const parse = processor.parser
   processor.parser = (text, file) => {
-    let masked = text // the same length, without brackets in code
+    let masked = text // the same length, without brackets in code and HTML
     const mask = ({ type, children, position }: MdNode) => {
       const [from, to] = [position?.start.offset, position?.end.offset]
-      if ((type === 'code' || type === 'inlineCode') && from !== undefined && to !== undefined) {
+      if ((type === 'code' || type === 'inlineCode' || type === 'html') && from !== undefined && to !== undefined) {
         masked = masked.slice(0, from) + masked.slice(from, to).replace(/[[\]|]/g, ' ') + masked.slice(to)
       }
       children?.forEach(mask)
