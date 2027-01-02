@@ -22,6 +22,29 @@ export function useFeatures(enabled = true) {
   return useSWR<{ specs: Feature[]; total: number }>(enabled ? '/api/specs' : null, { refreshInterval: 30_000 })
 }
 
+type Doc = 'spec' | 'plan' | 'tasks'
+/** What the Feature page reads of GET /api/specs/[id]. */
+export interface FeatureDetail {
+  title: string
+  status: string
+  blockedReason: string | null
+  waitingForOwner: WaitingForOwner
+  stages: Record<Doc, { state: string; running: boolean; pending: boolean } | null>
+  slices: { state: string; running: boolean }[]
+  documents: {
+    stage: Doc
+    changed: boolean
+    files: { path: string; content: string | null; problem: 'missing' | 'not_shown' | null }[]
+    questions: { line: number; question: string }[] | null
+    errors: string[]
+  } | null
+  documentsError: string | null
+}
+
+export function useFeature(id: string) {
+  return useSWR<FeatureDetail>(`/api/specs/${encodeURIComponent(id)}`, { refreshInterval: 30_000 })
+}
+
 /** For the menus: whether to show Factory, and how many features need the owner. */
 export function useFactoryNav() {
   const { data: session, status } = useSession()
