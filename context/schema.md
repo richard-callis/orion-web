@@ -2266,7 +2266,7 @@
 | Field | Type | Attributes | Notes |
 |---|---|---|---|
 | id | String | `@id` |  |
-| cursor | String |  | "<stream>:<seq>" for "events"; an event id or "done" for "scrub-v1" |
+| cursor | String |  | "<stream>:<seq>" for "events"; an event id or "done" for "scrub-v1"; the dispatcher's opaque cursor for "tasks" |
 | updatedAt | DateTime | `@updatedAt` |  |
 
 ### DispatcherGap
@@ -2274,7 +2274,7 @@
 | Field | Type | Attributes | Notes |
 |---|---|---|---|
 | id | String | `@id @default(cuid())` |  |
-| reason | String |  | missed_events \| stream_change \| malformed_event |
+| reason | String |  | missed_events \| stream_change \| malformed_event \| task_list_reset (the task sync) |
 | after | String |  |  |
 | before | String |  |  |
 | detectedAt | DateTime | `@default(now())` |  |
@@ -2306,7 +2306,7 @@
 | cacheCreationTokens | BigInt? |  |  |
 | cacheReadTokens | BigInt? |  |  |
 | attemptCount | Int? |  |  |
-| completeness | Json | `@default("{}")` | { item: captured \| pending \| too large \| purged \| off \| lost \| not available } |
+| completeness | Json | `@default("{}")` | { item: captured \| pending \| too large \| purged \| off \| lost \| not available }, plus reread while the task sync has to read it again |
 | purgedAt | DateTime? |  | content purged by an admin; no ingest path writes it again |
 | createdAt | DateTime? |  | the dispatcher's times |
 | updatedAt | DateTime? |  |  |
@@ -2360,6 +2360,8 @@
 | outputTokens | BigInt? |  |  |
 | cacheCreationTokens | BigInt? |  |  |
 | cacheReadTokens | BigInt? |  |  |
+| usageTruncated | Boolean? |  | the dispatcher says the token counts are cut short |
+| usageModels | Json? |  | the dispatcher's usage.models, scrubbed and capped |
 | startedAt | DateTime? |  |  |
 | endedAt | DateTime? |  |  |
 | purgedAt | DateTime? |  |  |
@@ -2420,6 +2422,7 @@
 | attemptN | Int |  |  |
 | attempt | → FactoryAttempt | `@relation(fields: [taskId, attemptN], references: [taskId, n], onDelete: Restrict)` |  |
 | complete | Boolean | `@default(false)` | the dispatcher's flag |
+| truncated | Boolean? |  | the dispatcher's flag: the file is cut short |
 | status | String | `@default("pending")` | captured \| pending \| too large \| purged \| off \| lost \| not available |
 | objectKey | String? | `@unique` |  |
 | bytes | BigInt? |  | uncompressed |

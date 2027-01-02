@@ -2552,14 +2552,14 @@ model FactoryBuild {
 // id "events": where the ingester is up to; id "tasks": the task sync's place in the task list; id "scrub-v1": last rewritten event id, then "done".
 model DispatcherCursor {
   id        String   @id
-  cursor    String // "<stream>:<seq>" for "events"; an event id or "done" for "scrub-v1"
+  cursor    String // "<stream>:<seq>" for "events"; an event id or "done" for "scrub-v1"; the dispatcher's opaque cursor for "tasks"
   updatedAt DateTime @updatedAt
 }
 
 // Where events are, or may be, missing: between two cursors.
 model DispatcherGap {
   id         String   @id @default(cuid())
-  reason     String // missed_events | stream_change | malformed_event
+  reason     String // missed_events | stream_change | malformed_event | task_list_reset (the task sync)
   after      String
   before     String
   detectedAt DateTime @default(now())
@@ -2594,7 +2594,7 @@ model FactoryTask {
   cacheCreationTokens BigInt?
   cacheReadTokens     BigInt?
   attemptCount        Int?
-  completeness        Json               @default("{}") // { item: captured | pending | too large | purged | off | lost | not available }
+  completeness        Json               @default("{}") // { item: captured | pending | too large | purged | off | lost | not available }, plus reread while the task sync has to read it again
   purgedAt            DateTime? // content purged by an admin; no ingest path writes it again
   createdAt           DateTime? // the dispatcher's times
   updatedAt           DateTime?
@@ -2649,6 +2649,8 @@ model FactoryAttempt {
   outputTokens        BigInt?
   cacheCreationTokens BigInt?
   cacheReadTokens     BigInt?
+  usageTruncated      Boolean? // the dispatcher says the token counts are cut short
+  usageModels         Json? // the dispatcher's usage.models, scrubbed and capped
   startedAt           DateTime?
   endedAt             DateTime?
   purgedAt            DateTime?
@@ -2660,7 +2662,8 @@ model FactoryAttempt {
 }
 
 // One entry of a task's review gate. A round can have several (review, precheck, merge check,
-// ...), so the key is (taskId, entry): entry is built from what the dispatcher sends about it.
+// ...), so the key is (taskId, entry): entry is "<round>:<kind>:<at>:<task_id>" as the
+// dispatcher sends them, plus ":<n>" for an exact repeat. The gate sync (not built yet) builds it.
 model FactoryGateRound {
   id           String           @id @default(cuid()) // Orion's own id
   taskId       String
@@ -2713,6 +2716,7 @@ model FactoryTranscript {
   attemptN       Int
   attempt        FactoryAttempt @relation(fields: [taskId, attemptN], references: [taskId, n], onDelete: Restrict)
   complete       Boolean        @default(false) // the dispatcher's flag
+  truncated      Boolean? // the dispatcher's flag: the file is cut short
   status         String         @default("pending") // captured | pending | too large | purged | off | lost | not available
   objectKey      String?        @unique
   bytes          BigInt? // uncompressed

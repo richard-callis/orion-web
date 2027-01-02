@@ -1,7 +1,9 @@
 -- Task sync (docs/design/factory-logging.md): what the dispatcher's answers need beyond the tables.
 -- The gate tables are empty until the gate sync exists, so their keys can change here.
 ALTER TABLE "FactoryTask" ADD COLUMN IF NOT EXISTS "role" TEXT, ADD COLUMN IF NOT EXISTS "originTask" TEXT, ADD COLUMN IF NOT EXISTS "error" TEXT;
-ALTER TABLE "FactoryAttempt" ADD COLUMN IF NOT EXISTS "state" TEXT, ADD COLUMN IF NOT EXISTS "substrate" TEXT;
+ALTER TABLE "FactoryAttempt" ADD COLUMN IF NOT EXISTS "state" TEXT, ADD COLUMN IF NOT EXISTS "substrate" TEXT,
+    ADD COLUMN IF NOT EXISTS "usageTruncated" BOOLEAN, ADD COLUMN IF NOT EXISTS "usageModels" JSONB;
+ALTER TABLE "FactoryTranscript" ADD COLUMN IF NOT EXISTS "truncated" BOOLEAN;
 
 -- A round can have several gate entries.
 ALTER TABLE "FactoryFinding" DROP CONSTRAINT IF EXISTS "FactoryFinding_taskId_round_fkey";
