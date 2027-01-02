@@ -4,8 +4,8 @@
  * record's id as associated data. The data key leaves only wrapped with ORION_ENCRYPTION_KEY,
  * for the caller's database row. The caller scrubs the content first. Nothing here is logged,
  * and no bucket or object is ever created or deleted other than by putting a new object.
- *
- * NOTHING MAY CALL putLogObject until the key rotation route re-wraps these data keys (§11).
+ * The key rotation route re-wraps FactoryTranscript's data keys only; add another table's wrappedKey
+ * to it before storing objects for that table (L11, L15b). Nothing may be stored before the installer has L8 (§11).
  */
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
