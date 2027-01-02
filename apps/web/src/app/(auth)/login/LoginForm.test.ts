@@ -144,7 +144,7 @@ describe('single sign-on', () => {
     h.getProviders.mockResolvedValue(null)
     const setError = vi.fn()
     await startSingleSignOn('/', setError)
-    expect(setError).toHaveBeenCalledWith(UNREACHABLE)
+    expect(setError.mock.calls).toEqual([[''], [UNREACHABLE]])
     expect(h.signIn).not.toHaveBeenCalled()
   })
 })

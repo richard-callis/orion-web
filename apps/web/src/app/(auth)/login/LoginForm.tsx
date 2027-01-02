@@ -27,6 +27,7 @@ export async function attemptSignIn(username: string, password: string): Promise
 }
 
 export async function startSingleSignOn(callbackUrl: string, setError: (message: string) => void) {
+  setError('')
   if (!(await getProviders())) {
     setError(UNREACHABLE)
     return
@@ -80,7 +81,7 @@ export function SubmitButton({ loading, secondary }: { loading: boolean; seconda
 export default function LoginForm({ authentikEnabled = false }: { authentikEnabled?: boolean }) {
   const router = useRouter()
   const searchParams = useSearchParams()
-  // After an OIDC round-trip `next` carries the real target (see handleAuthentik).
+  // After an OIDC round-trip `next` carries the real target (see startSingleSignOn).
   const oidcDone = searchParams.get('oidc') === 'done'
   const callbackUrl = safeCallbackPath(oidcDone ? searchParams.get('next') : searchParams.get('callbackUrl'))
 
