@@ -213,7 +213,7 @@ async function scrubStoredEvents(): Promise<void> {
   }
 }
 
-/** Read before every request, so switching it applies without a restart. A failed read gives the default, on. */
+/** Read at the start of a run and before every events request, so switching it applies without a restart. A failed read gives the default, on. */
 async function captureOn(): Promise<boolean> {
   const on = await getSetting<boolean>('factory.logs.enabled', { cached: false })
   if (!on && !saidSwitchedOff) console.warn('[dispatcher-events] off: the setting factory.logs.enabled is switched off')
@@ -245,7 +245,7 @@ export async function runDispatcherEvents(): Promise<void> {
       throw new Error('DISPATCHER_EVENTS_URL must be an http(s) URL without credentials')
     }
     if (Date.now() >= nextCatchUp) await catchUp(url, token)
-    for (let i = 0; i < MAX_BATCHES && !isStopping() && (i === 0 || await captureOn()); i++) {
+    for (let i = 0; i < MAX_BATCHES && !isStopping() && await captureOn(); i++) {
       const more = await step(url, token)
       failures = 0
       if (!more) break

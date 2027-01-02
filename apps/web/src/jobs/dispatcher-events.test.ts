@@ -584,6 +584,13 @@ describe('factory build records', () => {
     expect(console.warn).toHaveBeenCalledWith('[dispatcher-events] 1 builds left unrecorded')
   })
 
+  it('asks for no events when capture is switched off during the catch-up', async () => {
+    stored(1, 'b1', 0, 'images_failed')
+    serve(id => { h.logs = false; return reply(build(id)) })
+    await run()
+    expect(fetchMock.mock.calls.map(c => new URL(c[0]).pathname)).toEqual(['/api/v1/builds/b1'])
+  })
+
   it('catches up on stored image events that have no build record', async () => {
     stored(1, 'b1', 2 * DAY)
     stored(2, 'b2', DAY, 'images_failed')
