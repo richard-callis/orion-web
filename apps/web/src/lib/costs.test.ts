@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import { priceUsage, summarize, usd, type Price, type Usage } from './costs'
+import { money, priceUsage, summarize, usd, type Price, type Usage } from './costs'
 
 const db = vi.hoisted(() => ({ agentTokenUsage: { findMany: vi.fn() }, externalModel: { findMany: vi.fn() } }))
+const auth = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/db', () => ({ prisma: db }))
-vi.mock('@/lib/auth', () => ({ requireServiceAuth: vi.fn() }))
+vi.mock('@/lib/auth', () => ({ requireServiceAuth: auth }))
 
 const price = (id: string, over: Partial<Price> = {}): Price => ({ id, name: id, provider: 'openai', modelId: `${id}-name`, selfHosted: false, inputPricePer1M: 1, outputPricePer1M: 2, ...over })
 const MODELS = [price('paid'), price('local', { provider: 'ollama', selfHosted: true })]
@@ -12,13 +13,19 @@ const row = (modelId: string | null, over: Partial<Usage> = {}): Usage => ({
   agentId: 'a', modelId, taskId: null, inputTokens: 1e6, outputTokens: 1e6, recordedAt: now, agent: { name: 'Alpha', role: null, tokenBudgetDay: null, tokenBudgetMonth: 9e6 }, ...over,
 })
 
-describe('priceUsage', () => {
+describe('pricing', () => {
   it('counts money, keeps a self-hosted price apart, and never prices the unknown at zero', () => {
     expect(priceUsage(MODELS[0], 1e6, 1e6)).toEqual({ usd: 3, equivalent: 0, unpriced: 0 })
     expect(priceUsage(MODELS[1], 1e6, 1e6)).toEqual({ usd: 0, equivalent: 3, unpriced: 0 })
     expect(priceUsage(undefined, 5, 5)).toEqual({ usd: 0, equivalent: 0, unpriced: 10 })
     expect(priceUsage(price('half', { outputPricePer1M: null }), 5, 5)).toEqual({ usd: 0, equivalent: 0, unpriced: 10 })
-    expect(usd(0.001)).toBe('less than $0.01')
+    const line = (amount: number, unpriced: number) => money({ usd: amount, unpriced, input: 10, output: 0 })
+    expect([usd(0.001), line(12345.678, 0), line(3, 5), line(0, 5), line(0, 10)]).toEqual(['less than $0.01', '$12,345.68', 'at least $3.00', 'at least $0.00', 'Not priced'])
+  })
+
+  it.each([['ext:paid', 3], ['paid', 3], ['paid-name', 3], ['ollama:local-name', 0], ['twice', null], ['claude:paid-name', null]])('prices a row of %s', (ref, amount) => {
+    const twice = [price('one', { modelId: 'twice' }), price('two', { modelId: 'twice', inputPricePer1M: 5 })]
+    expect(summarize([row(ref)], [...MODELS, ...twice], 'month', now).total).toMatchObject(amount === null ? { usd: 0, unpriced: 2e6 } : { usd: amount, unpriced: 0 })
   })
 })
 
@@ -38,7 +45,11 @@ describe('summarize', () => {
 
   it('shows coding agents as their own line, counted against the budget they are booked under', () => {
     expect(s.who.map(w => [w.name, w.usd, w.runs])).toEqual([['Alpha', 6, 2], ['Alpha', 0, 1], ['Coding agents', 0, 0]])
-    expect(s.who[2].budgets).toEqual([{ when: 'this month', limit: 9e6, used: 6e6 }])
+    expect(s.who[2].budgets).toMatchObject([{ when: 'this month', limit: 9e6, used: 6e6 }])
+    const agent = { name: 'Alpha', role: null, tokenBudgetDay: 5e6, tokenBudgetMonth: 9e6 } // one row is from yesterday
+    const { who } = summarize([row(null, { agentId: 'b' }), row('paid', { agent, recordedAt: new Date('2027-03-09') }), row('dispatcher', { agent })], MODELS, 'month', now)
+    expect(who.map(w => w.key)).toEqual(['a', 'b', 'dispatcher']) // by spend, not as the rows came
+    expect(who[0].budgets).toMatchObject([{ used: 4e6, sharesBudget: true }, { used: 2e6, sharesBudget: true }])
   })
 
   it('cuts periods at UTC midnight', () => {
@@ -52,12 +63,17 @@ describe('summarize', () => {
 })
 
 describe('GET /api/cost/summary', () => {
-  it('asks two queries however many agents, and still gives tokens when prices fail', async () => {
+  it('asks two queries, gives tokens when prices fail, hides others’ budgets and refuses a stranger', async () => {
     const { GET } = await import('@/app/api/cost/summary/route')
-    db.agentTokenUsage.findMany.mockResolvedValue(['a', 'b', 'c'].map(agentId => row('paid', { agentId, recordedAt: new Date() })))
+    const get = () => GET(new Request('https://example.com/api/cost/summary?period=90d') as never)
+    const agent = { createdBy: 'someone', name: 'Alpha', role: 'r', tokenBudgetDay: 1, tokenBudgetMonth: 1 }
+    db.agentTokenUsage.findMany.mockResolvedValue(['a', 'b', 'c'].map(agentId => row('paid', { agentId, agent, recordedAt: new Date() })))
     db.externalModel.findMany.mockRejectedValue(new Error('down'))
-    const body = await (await GET(new Request('https://example.com/api/cost/summary') as never)).json()
-    expect(body).toMatchObject({ pricesMissing: true, total: { usd: 0, unpriced: 6e6 } })
+    auth.mockResolvedValueOnce({ id: 'me', role: 'user' }).mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('Unauthorized'))
+    expect(await (await get()).json()).toMatchObject({ pricesMissing: true, period: '90d', total: { usd: 0, unpriced: 6e6 }, who: [{ note: null, budgets: null }, {}, {}] })
     expect([db.agentTokenUsage.findMany.mock.calls.length, db.externalModel.findMany.mock.calls.length]).toEqual([1, 1])
+    expect(Date.now() - db.agentTokenUsage.findMany.mock.calls[0][0].where.recordedAt.gte.getTime()).toBeGreaterThan(89 * 86_400_000)
+    expect((await (await get()).json()).who[0]).toMatchObject({ note: 'r' }) // a service call sees all
+    expect([(await get()).status, db.agentTokenUsage.findMany.mock.calls.length]).toEqual([401, 2])
   })
 })

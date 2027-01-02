@@ -7,11 +7,13 @@ const DAY = 86_400_000
 export interface Price { id: string; name: string; provider: string; modelId: string; selfHosted: boolean; inputPricePer1M: unknown; outputPricePer1M: unknown }
 export interface Usage {
   agentId: string; modelId: string | null; taskId: string | null; inputTokens: number; outputTokens: number; recordedAt: Date
-  agent: { name: string; role: string | null; tokenBudgetDay: number | null; tokenBudgetMonth: number | null }
+  agent: { name: string; role: string | null; tokenBudgetDay: number | null; tokenBudgetMonth: number | null; hidden?: boolean }
 }
-export const usd = (amount: number) => amount > 0 && amount < 0.005 ? 'less than $0.01' : `$${amount.toFixed(2)}`
+const dollar = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
+export const usd = (amount: number) => amount > 0 && amount < 0.005 ? 'less than $0.01' : dollar.format(amount)
+export const money = (l: Pick<Line, 'usd' | 'unpriced' | 'input' | 'output'>) => !l.unpriced ? usd(l.usd) : l.unpriced < l.input + l.output ? `at least ${dollar.format(l.usd)}` : 'Not priced'
 
-/** Rows name a model as `ext:<id>`, a bare id, `ollama:<name>` or the model's own name. A name with differing prices matches none. */
+/** Rows name a model as `ext:<id>`, a bare id, `ollama:<name>` or the model's own name. A name with differing prices matches none; `claude` and `claude:<model>` (Claude sign-in, a subscription) match no price on purpose. */
 function findPrice(models: Price[], modelId: string) {
   const ref = modelId.replace(/^ext:/, ''), name = ref.replace(/^ollama:/, '')
   const named = models.filter(m => m.modelId === name && (name === ref || m.provider === 'ollama'))
@@ -43,7 +45,8 @@ export function summarize(rows: Usage[], models: Price[], period: Period, now: D
   const total = blank()
   const days = Array.from({ length: 14 }, (_, i) => ({ ...blank(), date: new Date(today - (13 - i) * DAY).toISOString().slice(0, 10) }))
   const who = new Map<string, Sum & { key: string; name: string; note: string | null; coding: boolean; agentId: string; agent: Usage['agent'] }>()
-  const byModel = new Map<string, Sum & { key: string; name: string; selfHosted: boolean }>()
+  const byModel = new Map<string, Sum & { key: string; name: string; selfHosted: boolean; configured: boolean }>()
+  const shared = new Set<string>() // budgets that coding agents' rows also count against
   const used = new Map<string, { month: number; today: number }>() // per agent, every row: what its budget counts
   const week = new Map<string, number[]>() // tokens of the last 7 days per line, whatever the period
   for (const r of rows) {
@@ -52,12 +55,12 @@ export function summarize(rows: Usage[], models: Price[], period: Period, now: D
     const cost = priceUsage(model, r.inputTokens, r.outputTokens)
     const add = (line: Sum) => {
       line.usd += cost.usd; line.equivalent += cost.equivalent; line.unpriced += cost.unpriced
-      line.input += r.inputTokens; line.output += r.outputTokens
-      if (!coding) line.runs++ // one row is one run, except for coding agents
-      if (r.taskId) line.taskIds.add(r.taskId)
+      line.input += r.inputTokens; line.output += r.outputTokens; if (r.taskId) line.taskIds.add(r.taskId)
+      if (!coding) line.runs++ // one row is one recorded use (a task attempt, a chat turn, a Dream or embedding call)
     }
     const budget = used.get(r.agentId) ?? { month: 0, today: 0 }
     used.set(r.agentId, { month: budget.month + (at >= month ? tokens : 0), today: budget.today + (at >= today ? tokens : 0) })
+    if (coding && at >= month) shared.add(`${r.agentId} this month`); if (coding && at >= today) shared.add(`${r.agentId} today`)
     const key = coding ? CODING : r.agentId
     const line = who.get(key) ?? { ...blank(), key, coding, agentId: r.agentId, agent: r.agent, name: coding ? 'Coding agents' : r.agent.name, note: coding ? 'For the Factory and bug fixes' : r.agent.role }
     const recent = Math.floor((at - today) / DAY) + 6
@@ -67,20 +70,18 @@ export function summarize(rows: Usage[], models: Price[], period: Period, now: D
     if (day) add(day)
     if (at < from || at >= to) continue
     const id = model?.id ?? r.modelId ?? ''
-    const named = byModel.get(id) ?? { ...blank(), key: id, selfHosted: !!model?.selfHosted, name: model?.name ?? (coding ? 'Coding agents’ model' : r.modelId ?? 'Model not recorded') }
-    who.set(key, line); byModel.set(id, named)
-    add(total); add(line); add(named)
+    const named = byModel.get(id) ?? { ...blank(), key: id, selfHosted: !!model?.selfHosted, configured: !!model, name: model?.name ?? (coding ? 'Coding agents’ model' : r.modelId ?? 'Model not recorded') }
+    who.set(key, line); byModel.set(id, named); add(total); add(line); add(named)
   }
   return {
-    total: done(total),
-    days: days.map(done),
+    total: done(total), days: days.map(done),
     models: [...byModel.values()].sort(bySpend).map(done),
     who: [...who.values()].sort(bySpend).map(({ agent, agentId, ...line }) => ({
       ...done(line),
       bookedTo: agent.name, last7: week.get(line.key) ?? Array<number>(7).fill(0),
-      budgets: ([['this month', agent.tokenBudgetMonth, used.get(agentId)!.month], ['today', agent.tokenBudgetDay, used.get(agentId)!.today]] as const)
-        .flatMap(([when, limit, spent]) => limit == null ? [] : [{ when, limit, used: spent }]),
+      budgets: agent.hidden ? null : ([['this month', agent.tokenBudgetMonth, used.get(agentId)!.month], ['today', agent.tokenBudgetDay, used.get(agentId)!.today]] as const)
+        .flatMap(([when, limit, spent]) => limit == null ? [] : [{ when, limit, used: spent, sharesBudget: !line.coding && shared.has(`${agentId} ${when}`) }]),
     })),
   }
 }
-export type CostSummary = ReturnType<typeof summarize> & { pricesMissing: boolean }
+export type CostSummary = ReturnType<typeof summarize> & { pricesMissing: boolean; period: Period }
