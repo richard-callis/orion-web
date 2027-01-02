@@ -99,25 +99,34 @@ describe('factory transcript archive', () => {
     expect([...statuses(), h.stored.length]).toEqual(['too large', 'too large', 'not kept', 'not kept', 0])
   })
 
-  it.each([['x1', []], ['x2', ['x2']]])('leaves the row pending on any other 404 and asks %s in a day', async (next, more) => {
-    for (const id of ['x1', ...more]) add(id, gzipSync('{}'))
+  it('leaves the row pending on any other 404 and asks again in a day', async () => {
+    add('x1', gzipSync('{}'))
     serve(404)
     await run(); await later(23 * 60 * 60_000)
-    expect([fetchMock.mock.calls.length, ...new Set(statuses())]).toEqual([1, 'pending'])
+    expect([fetchMock.mock.calls.length, ...statuses()]).toEqual([1, 'pending'])
     await later(2 * 60 * 60_000)
     expect(fetchMock).toHaveBeenCalledTimes(2)
-    expect(fetchMock.mock.calls[1][0]).toContain(`/transcripts/${next}`)
-    expect(vi.mocked(console.warn).mock.calls).toEqual([[expect.stringContaining('does not serve transcripts yet')]])
+    expect(vi.mocked(console.warn).mock.calls).toEqual([[expect.stringContaining('404 without unknown_id')]])
   })
 
-  it('takes another 404 as a fault of that transcript once one was served, so it blocks no other', async () => {
+  it('lets rows that keep getting another 404 block no other', async () => {
     const body = gzipSync('{}')
-    add('x1', body); add('x2', body)
-    fetchMock.mockImplementation(async url => (String(url).endsWith('x1') ? new Response('{"error":"no_transcript"}', { status: 404 }) : new Response(body)))
-    await run(); await later()
-    expect(statuses()).toEqual(['pending', 'captured'])
-    for (let i = 0; i < 8; i++) await later()
-    expect(statuses()).toEqual(['failed', 'captured'])
+    for (const id of ['x1', 'x2', 'x3']) add(id, body)
+    fetchMock.mockImplementation(async url => (String(url).endsWith('x3') ? new Response(body) : new Response('{"error":"no_transcript"}', { status: 404 })))
+    await run(); await later(60_000); await later(60_000)
+    expect(statuses()).toEqual(['pending', 'pending', 'captured'])
+  })
+
+  it('loses no transcript to hours of 404 after one was served', async () => {
+    const body = gzipSync('{}')
+    add('x0', body); serve(200, body); await run()
+    for (let i = 1; i <= 12; i++) add(`x${i}`, body)
+    serve(404)
+    for (let i = 0; i < 12 * 60; i++) await later(60_000)
+    expect(statuses()).toEqual(['captured', ...Array(12).fill('pending')])
+    serve(200, body)
+    for (let i = 0; i < 24 * 60; i++) await later(60_000)
+    expect(statuses()).toEqual(Array(13).fill('captured'))
   })
 
   it.each([['a good', '{}', 'captured'], ['a bad', '{"n":1}', 'pending']])('counts anew for %s file with a new sha256, without the old wait', async (_, sent, status) => {

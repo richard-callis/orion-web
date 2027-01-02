@@ -31,7 +31,6 @@ const held = new Map<string, { tries: number; until: number; sha: string | null 
 const triesOf = ({ id, sourceSha256 }: Row) => (held.get(id)?.sha === sourceSha256 ? held.get(id)!.tries : 0) // of this file
 let [notBefore, failures, saidOff] = [0, 0, '']
 let [stage, saidUnserved] = ['database', false] // what a run was talking to, for its error line
-let served = false // a transcript came, so the endpoint exists
 
 /** Unpacks, scrubs and packs in pieces: only packed bytes are held whole. A JSON line stays JSON; other lines are
  *  scrubbed in blocks, so that a key over several lines goes too. */
@@ -109,7 +108,7 @@ async function scrubTranscript(packed: Buffer, maxBytes: number): Promise<{ byte
 type Row = { id: string; taskId: string; gzBytes: bigint | null; sourceSha256: string | null; truncated: boolean | null }
 
 /** Fetches and stores one transcript; returns what its row becomes, or null to stop the run and leave it. */
-async function archive(url: string, token: string, row: Row, off: () => Promise<boolean>, others: boolean): Promise<Prisma.FactoryTranscriptUpdateManyMutationInput | null> {
+async function archive(url: string, token: string, row: Row, off: () => Promise<boolean>): Promise<Prisma.FactoryTranscriptUpdateManyMutationInput | null> {
   stage = 'database'
   const maxBytes = (await getSetting<number>('factory.logs.transcripts.maxMiB')) * 1024 * 1024
   const size = Number(row.gzBytes)
@@ -121,15 +120,12 @@ async function archive(url: string, token: string, row: Row, off: () => Promise<
   const init: RequestInit = { headers, redirect: 'error', signal: AbortSignal.timeout(120_000) }
   const res = await fetch(`${url}/api/v1/transcripts/${encodeURIComponent(row.id)}`, init)
   if (res.status === 404) {
-    // Any other 404: before a transcript came, the dispatcher does not serve them yet; after, this one is at fault.
+    // Any other 404: not served yet, or a proxy's answer. Not counted; only this row waits a day, the next run asks another.
     const body = (await readJson(res, 1024).catch(() => null)) as { error?: unknown } | null
     if (body?.error === 'unknown_id') return { status: 'not kept' }
-    if (served) throw new Bad('HTTP 404')
-    if (!saidUnserved) console.warn('[factory-transcripts] the dispatcher does not serve transcripts yet; trying again in a day')
+    if (!saidUnserved) console.warn('[factory-transcripts] the dispatcher answers 404 without unknown_id; such a transcript is asked for again in a day')
     saidUnserved = true
-    notBefore = Date.now() + 24 * 60 * 60_000
-    // Another row goes first next time, in case the 404 is this one's own.
-    if (others) held.set(row.id, { tries: triesOf(row), until: notBefore + 24 * 60 * 60_000, sha: row.sourceSha256 })
+    held.set(row.id, { tries: triesOf(row), until: Date.now() + 24 * 60 * 60_000, sha: row.sourceSha256 })
     return null
   }
   if (res.status !== 200) {
@@ -139,7 +135,7 @@ async function archive(url: string, token: string, row: Row, off: () => Promise<
     notBefore = Date.now() + retryAfterMs(res)
     throw new Unavailable([401, 403].includes(res.status) ? `the dispatcher refused DISPATCHER_ARCHIVE_TOKEN (HTTP ${res.status})` : `dispatcher: HTTP ${res.status}`)
   }
-  ;[saidUnserved, served] = [false, true]
+  saidUnserved = false
   if ((res.headers.get('content-encoding') ?? 'identity') !== 'identity') {
     await res.body?.cancel()
     throw new Unavailable('dispatcher: a Content-Encoding is set, but the stored bytes are needed')
@@ -223,7 +219,7 @@ export async function runFactoryTranscripts(): Promise<void> {
       if (await stop()) return
       const tries = triesOf(row)
       try {
-        const data = await archive(url, token, row, stop, rows.length > 1)
+        const data = await archive(url, token, row, stop)
         if (!data) return
         await mark(row, data)
         held.delete(row.id)
