@@ -265,7 +265,7 @@ Computed on read by plain code, without a model, per repo, kind of work, profile
 
 | Measure | From | Needs |
 |---|---|---|
-| Passes review the first time; rounds | `FactoryGateRound` entries (`round`, `kind`, `verdict`) with the task's `gateState` and `gateRound`; the higher round counts | L5a |
+| Passes review the first time; rounds | `FactoryGateRound` entries (`round`, `kind`, `verdict`) with the task's `gateState` and `gateRound`; the higher round counts; where the gate is not captured (yet), `gateState` and `gateRound` alone, so a `changes` verdict without a later round is not seen | L5a |
 | Retries | build attempts after the first; until N3 only `attemptCount`, shown as "runs" because it may count fixes and reviews | L5a, L6b |
 | Tasks that ended stuck, failed, closed or superseded, each shown apart | `gateState`, else `state` | L5a |
 | Cost per merged pull request | sum of `FactoryAttempt.costUsd` (estimate) over all tasks with that `prUrl`, merged when `gateState` (else `state`) is `merged` (later `FactoryChange`); cost of work never merged is shown beside it | L5a, L6b |
@@ -274,9 +274,9 @@ Computed on read by plain code, without a model, per repo, kind of work, profile
 
 - Only ended tasks (`approved`, `merged`, `stuck`, `failed`, `closed`, `superseded`, or `done` without a gate) count, by `finishedAt`, over a period chosen on the screen (default `compareDays`). Passed the first time = approved or merged with no round after 1; round 0 or no gate = no data. Rounds and time are medians, with the number of tasks. Until N1 gives `finishedAt`, L5a sets it to the time of the task's last `DispatcherEvent`, or else the time the sync first saw the task ended; such times are marked in the task's `completeness` (`finishedAt`: `approximate`), and are set again when the ended state changes, for example from approved to merged: to the time of the last event if it is later than the time already stored, else to the time the sync first saw the new state; N1's time replaces them. An approved task whose pull request is not merged yet is shown as waiting for merge, not as work never merged.
 - As built (`lib/factory-measures.ts`):
-  - A review, precheck, fix, merge or vet run (a `role` other than `work`, or an `originTask`) is not counted as a task; its cost and times go to the pull request of its `originTask`; with no work task to go to and not merged, its merge is not known.
+  - A review, precheck, fix, merge or vet run (a `role` other than `work`, or an `originTask`) is not counted as a task; its cost and times go to the pull request of its `originTask`; with no work task to go to and no pull request, it is left out; with a pull request but no work task, and not merged, its merge is not known.
   - A verdict `changes` on a review entry means not passed the first time, also without a later round. Any other verdict than `approve` or `approved` makes it unknown (the dispatcher's list of verdicts is not in this repo). Merge checks and conflicts are not review entries.
-  - A pull request counts once, under its first work task, in the period of its tasks' latest `finishedAt`. Merge not known (an unknown state, or `done` without a gate) is neither merged nor never merged. A task without `finishedAt` is not counted.
+  - A pull request counts once, under its first work task, in the period of its tasks' latest `finishedAt`. Merge not known (a work task in an unknown state, or `done` without a gate) is neither merged nor never merged. A task without `finishedAt` is not counted.
   - A cost is no data when an attempt has none, attempts are missing or the task waits to be read again.
   - Medians, like percentages, need `minTasks` values (for merged pull requests: that many of them).
 - A task has no kind of work of its own (`FactoryAttempt.kind` is build, fix or review). It is derived by task id: spec, plan or tasks from `SpecStage`, slice from `SpecSlice`, bug fix from `Bug.fixUsage` (their `taskId` or `fixTaskId`, and the task ids in their usage), else "other".

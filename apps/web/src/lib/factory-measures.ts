@@ -18,7 +18,7 @@ export interface Rows {
 }
 
 const ENDS = ['approved', 'merged', 'stuck', 'failed', 'closed', 'superseded', 'done']
-const OPEN = ['queued', 'requested', 'running', 'paused', 'open']
+const OPEN = ['queued', 'requested', 'running', 'paused', 'open', 'reviewing']
 // The dispatcher's verdicts are not listed in this repo ('changes' is the one seen): any but these is unknown.
 const CLEAN = ['approve', 'approved']
 const NOT_REVIEWS = ['merge_check', 'merge_check_skipped', 'conflict']
@@ -62,10 +62,10 @@ function kindsByTask({ stages, slices, bugs }: Rows) {
 
 function firstPass(outcome: string, round: number, entries: Rows['rounds']) {
   if (outcome === 'unknown') return 'unknown'
-  if (!round) return 'no data'
+  if (!round || outcome === 'done') return 'no data'
   const verdicts = entries.filter(e => !NOT_REVIEWS.includes(e.kind ?? '')).map(e => e.verdict)
   if (!['approved', 'merged'].includes(outcome) || round > 1 || verdicts.includes('changes')) return 'not passed'
-  return verdicts.some(v => v && !CLEAN.includes(v)) ? 'unknown' : 'passed'
+  return verdicts.some(v => !v || !CLEAN.includes(v)) ? 'unknown' : 'passed'
 }
 
 interface Cell {
@@ -93,8 +93,8 @@ export function factoryMeasures(rows: Rows, { from, to, minTasks }: { from: Date
   }
   const taskCost = (t: Task) => {
     const own = attempts.get(t.id) ?? []
-    // Marked to be read again, or fewer rows than the dispatcher counted: the sum would be too low.
-    if ((t.completeness as { reread?: string } | null)?.reread || t.attemptCount === null || own.length < t.attemptCount) return null
+    // Marked to be read again, fewer rows than the dispatcher counted, or none for finished work: the sum would be too low.
+    if ((t.completeness as { reread?: string } | null)?.reread || t.attemptCount === null || own.length < t.attemptCount || (!own.length && ['approved', 'merged', 'done'].includes(outcomeOf(t)))) return null
     return sum(own.map(a => a.costUsd))
   }
   // One unit per pull request; without one, per task. A helper goes with the task it worked for.
@@ -120,16 +120,16 @@ export function factoryMeasures(rows: Rows, { from, to, minTasks }: { from: Date
 
     const latest = Math.max(...unit.map(t => t.finishedAt?.getTime() ?? -Infinity))
     const waiting = !merged && outcomes.includes('approved')
-    if (!inPeriod(latest) || (!merged && !waiting && outcomes.includes('open'))) continue
+    if (!inPeriod(latest) || (!merged && !waiting && outcomes.includes('open')) || !unit.some(t => isWork(t) || t.prUrl)) continue
     const cell = cellOf(unit.find(isWork) ?? unit[0])
     // 'done' without a gate says nothing about whether its pull request was merged.
-    const unknown = !unit.some(isWork) || outcomes.includes('unknown') || unit.some((t, i) => isWork(t) && t.prUrl && outcomes[i] === 'done')
+    const unknown = !unit.some(isWork) || unit.some((t, i) => isWork(t) && ['unknown', 'done'].includes(outcomes[i]))
     if (merged) {
       cell.prs.merged++
       cell.cost.push(sum(unit.map(taskCost)))
       cell.hours.push(unit.every(t => t.createdAt && t.finishedAt) ? (latest - unit[0].createdAt!.getTime()) / 3_600_000 : null)
     } else if (waiting) cell.prs.waiting++
-    else if (unknown) cell.prs.unknown++
+    else if (unknown) { if (unit.some(t => t.prUrl)) cell.prs.unknown++ }
     else cell.unmerged.push(sum(unit.map(taskCost)))
   }
 
@@ -139,9 +139,9 @@ export function factoryMeasures(rows: Rows, { from, to, minTasks }: { from: Date
     const known = c.unmerged.filter(x => x !== null)
     return {
       repo: c.repo, kind: c.kind, profile: c.profile, tasks: c.tasks, pullRequests: c.prs,
-      firstPass: { passed, of, percent: enough(of, minTasks) ? Math.round((100 * passed) / of) : null, noData: count('no data'), unknown: count('unknown') },
+      firstPass: { passed, of, percent: enough(of, minTasks) ? Math.floor((100 * passed) / of) : null, noData: count('no data'), unknown: count('unknown') },
       rounds: median(c.rounds, minTasks), costPerMergedPr: median(c.cost, minTasks), hoursPerMergedPr: median(c.hours, minTasks),
-      neverMerged: { usd: known.length ? sum(known) : null, of: c.unmerged.length, noData: c.unmerged.length - known.length },
+      neverMerged: { usd: known.length ? sum(known) : null, of: known.length, noData: c.unmerged.length - known.length },
     }
   })
 }
