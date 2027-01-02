@@ -26,7 +26,7 @@ export function ErrorBanner({
       <AlertCircle size={14} className="shrink-0 mt-px text-red-400" aria-hidden="true" />
       <div className="flex-1 wrap-break-word">{message}</div>
       {onRetry && (
-        <button type="button" onClick={onRetry} className={cn('-my-2.5 inline-flex min-h-11 items-center px-2 text-red-300 underline hover:text-red-200 shrink-0', focusRing)}>
+        <button type="button" onClick={onRetry} className={cn('-my-3.5 inline-flex min-h-11 items-center px-2 text-red-300 underline hover:text-red-200 shrink-0', focusRing)}>
           {retryLabel}
         </button>
       )}

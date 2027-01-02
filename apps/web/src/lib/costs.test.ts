@@ -39,13 +39,14 @@ describe('summarize', () => {
       for (const k of ['usd', 'equivalent', 'unpriced', 'input', 'output'] as const)
         expect(lines.reduce((n, l) => n + l[k], 0)).toBe(s.total[k])
     // The days are always the last 14, so they also hold last month's row.
-    expect(s.days.reduce((n, d) => n + d.input, 0)).toBe(5e6)
-    expect(s.days.reduce((n, d) => n + d.usd, 0)).toBe(s.total.usd)
+    expect([s.days.reduce((n, d) => n + d.input, 0), s.days.reduce((n, d) => n + d.usd, 0)]).toEqual([5e6, s.total.usd])
   })
 
   it('shows coding agents as their own line, counted against the budget they are booked under', () => {
     expect(s.who.map(w => [w.name, w.usd, w.runs])).toEqual([['Alpha', 6, 2], ['Alpha', 0, 1], ['Coding agents', 0, 0]])
     expect(s.who[2].budgets).toMatchObject([{ when: 'this month', limit: 9e6, used: 6e6 }])
+    expect(s.who.map(w => w.budgets?.[0].sharesBudget)).toEqual([true, false, false])
+    expect(summarize([...rows].reverse(), MODELS, 'month', now).models.map(m => [m.name, m.configured])).toEqual([['paid', true], ['Coding agents’ model', false], ['local', true]])
     const agent = { name: 'Alpha', role: null, tokenBudgetDay: 5e6, tokenBudgetMonth: 9e6 } // one row is from yesterday
     const { who } = summarize([row(null, { agentId: 'b' }), row('paid', { agent, recordedAt: new Date('2027-03-09') }), row('dispatcher', { agent })], MODELS, 'month', now)
     expect(who.map(w => w.key)).toEqual(['a', 'b', 'dispatcher']) // by spend, not as the rows came
@@ -53,8 +54,7 @@ describe('summarize', () => {
   })
 
   it('cuts periods at UTC midnight', () => {
-    expect(summarize(rows, MODELS, 'last-month', now).total.input).toBe(1e6)
-    expect(summarize(rows, MODELS, '7d', now).total.input).toBe(4e6)
+    expect((['last-month', '7d'] as const).map(p => summarize(rows, MODELS, p, now).total.input)).toEqual([1e6, 4e6])
     expect(s.days.at(-1)?.date).toBe('2027-03-10')
     // The 7 day bars do not depend on the period, nor on the order of the rows.
     const days = ['2027-02-27', '2027-03-02'].map(d => row('paid', { recordedAt: new Date(d) }))
@@ -66,14 +66,14 @@ describe('GET /api/cost/summary', () => {
   it('asks two queries, gives tokens when prices fail, hides others’ budgets and refuses a stranger', async () => {
     const { GET } = await import('@/app/api/cost/summary/route')
     const get = () => GET(new Request('https://example.com/api/cost/summary?period=90d') as never)
-    const agent = { createdBy: 'someone', name: 'Alpha', role: 'r', tokenBudgetDay: 1, tokenBudgetMonth: 1 }
-    db.agentTokenUsage.findMany.mockResolvedValue(['a', 'b', 'c'].map(agentId => row('paid', { agentId, agent, recordedAt: new Date() })))
+    const agent = (createdBy: string | null) => ({ createdBy, name: 'Alpha', role: 'r', tokenBudgetDay: 1, tokenBudgetMonth: 1 })
+    db.agentTokenUsage.findMany.mockResolvedValue(['someone', null, 'me'].map(by => row('paid', { agentId: `${by}`, agent: agent(by), recordedAt: new Date() })))
     db.externalModel.findMany.mockRejectedValue(new Error('down'))
-    auth.mockResolvedValueOnce({ id: 'me', role: 'user' }).mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('Unauthorized'))
-    expect(await (await get()).json()).toMatchObject({ pricesMissing: true, period: '90d', total: { usd: 0, unpriced: 6e6 }, who: [{ note: null, budgets: null }, {}, {}] })
+    auth.mockResolvedValueOnce({ id: 'me', role: 'user' }).mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'me', role: 'admin' }).mockRejectedValueOnce(new Error('Unauthorized'))
+    expect(await (await get()).json()).toMatchObject({ pricesMissing: true, period: '90d', total: { usd: 0, unpriced: 6e6 }, who: [{ note: null, budgets: null }, { note: 'r' }, { note: 'r' }] })
     expect([db.agentTokenUsage.findMany.mock.calls.length, db.externalModel.findMany.mock.calls.length]).toEqual([1, 1])
     expect(Date.now() - db.agentTokenUsage.findMany.mock.calls[0][0].where.recordedAt.gte.getTime()).toBeGreaterThan(89 * 86_400_000)
-    expect((await (await get()).json()).who[0]).toMatchObject({ note: 'r' }) // a service call sees all
-    expect([(await get()).status, db.agentTokenUsage.findMany.mock.calls.length]).toEqual([401, 2])
+    for (const _ of ['service', 'admin']) expect((await (await get()).json()).who[0]).toMatchObject({ note: 'r' }) // both see all
+    expect([(await get()).status, db.agentTokenUsage.findMany.mock.calls.length]).toEqual([401, 3])
   })
 })

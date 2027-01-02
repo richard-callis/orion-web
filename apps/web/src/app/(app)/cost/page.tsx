@@ -63,7 +63,7 @@ function PerDay({ days }: { days: CostSummary['days'] }) {
         {days.map((d, i) => <div key={d.date} className={cn('flex-1 rounded-t-sm', i === 13 ? 'bg-run-text' : 'bg-accent/75')} style={{ height: `${value(d) ? Math.max(2, value(d) / max * 100) : 0}%` }} />)}</div>}
       <div className="mt-1.5 flex justify-between gap-3 text-xs text-text-muted"><span>{days[0].date.slice(5)}</span><span>today {show(value(days[13]))}</span></div>
       <details className="text-[13px]"><summary className={cn('min-h-11 cursor-pointer content-center text-accent', focusRing)}>Show as a table</summary>
-        <table className="w-full text-right text-text-secondary [&_td]:pl-2 [&_th]:pl-2 [&_th:first-child]:pl-0"><caption className="sr-only">Per day, in UTC</caption>
+        <table className="w-full text-right text-text-secondary [&_td]:pl-2 [&_th]:pl-2 [&_th:first-child]:pl-0 [&_td]:whitespace-nowrap [&_tbody_th]:whitespace-nowrap"><caption className="sr-only">Per day, in UTC</caption>
           <thead><tr><th scope="col" className="text-left">Day</th><th scope="col">Spent</th><th scope="col">Tokens</th><th scope="col">Cloud equivalent</th></tr></thead>
           <tbody>{days.map(d => <tr key={d.date}><th scope="row" className="text-left font-normal">{d.date.slice(5)}</th><td>{money(d)}</td><td>{count(d.input + d.output)}</td><td>{d.equivalent ? usd(d.equivalent) : '–'}</td></tr>)}</tbody></table>
       </details>
@@ -78,7 +78,7 @@ function Costs({ data, admin }: { data: CostSummary; admin: boolean }) {
       <section aria-live="polite" aria-atomic="true" className={CARD}><h2 className="text-[13px] text-text-secondary">Spent {HEADLINE[period]}</h2>
         <p className="font-mono text-[32px] font-semibold leading-tight text-text-primary">{money(total)}</p>
         <p className="text-[13px] text-text-secondary">{tokens(total)} ({count(total.input)} in, {count(total.output)} out) · {tasks(total.tasks)}. {total.usd > 0 && 'An estimate from model prices, not a bill. '}Chats with Orion itself are not recorded, so they are not counted.</p>
-        {total.unpriced > 0 && !data.pricesMissing && <p className="text-[13px] text-text-secondary">{count(total.unpriced)} tokens have no price{models.some(m => m.configured && m.unpriced > 0) ? <>. {admin ? <Link href="/admin/models" className={cn('inline-flex min-h-11 items-center text-accent underline', focusRing)}>Set model prices</Link> : 'Set model prices'}</> : ': coding agents, Claude sign-in and failed runs are not priced.'}</p>}
+        {total.unpriced > 0 && !data.pricesMissing && <p className="text-[13px] text-text-secondary">{count(total.unpriced)} tokens have no price{models.some(m => m.configured && m.unpriced > 0) ? <>. {admin ? <Link href="/admin/models" className={cn('inline-flex min-h-11 items-center text-accent underline', focusRing)}>Set model prices</Link> : 'Set model prices'}</> : ': coding agents, Claude sign-in, failed runs and models that were removed or share a name are not priced.'}</p>}
       </section>
       <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:gap-6"><section aria-labelledby="who" className="min-w-0 flex-1">
           <div className="flex min-h-11 items-center"><h2 id="who" className={H2}>Who spent it</h2></div>
@@ -113,16 +113,16 @@ export default function CostPage() {
       <div className="flex flex-wrap items-start justify-between gap-3 lg:flex-nowrap">
         <div className="min-w-0 flex-1"><h1 className="text-[21px] font-semibold text-text-primary md:text-2xl">Costs</h1><p className="mt-1.5 text-sm text-text-secondary">What Orion spends on AI models, and who spent it.</p>
         </div>
-        <button type="button" aria-label="Refresh" aria-disabled={isValidating} onClick={() => mutate()} className={cn('flex size-11 items-center justify-center rounded-md text-text-muted hover:text-text-primary', focusRing)}><RefreshCw size={16} aria-hidden="true" className={cn(isValidating && 'motion-safe:animate-spin')} /></button>
+        <button type="button" aria-label="Refresh" aria-disabled={isValidating} onClick={() => { if (!isValidating) mutate() }} className={cn('flex size-11 items-center justify-center rounded-md text-text-muted hover:text-text-primary', focusRing)}><RefreshCw size={16} aria-hidden="true" className={cn(isValidating && 'motion-safe:animate-spin')} /></button>
         <div role="radiogroup" aria-label="Show" className="flex w-full flex-wrap gap-2 lg:w-auto">
             {(Object.keys(PERIODS) as Period[]).map(key => (<label key={key} className={cn('inline-flex min-h-11 cursor-pointer items-center rounded-full px-3.5 text-[13px] has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-solid has-focus-visible:outline-accent', key === period ? 'bg-run-bg text-run-text ring-1 ring-inset ring-accent' : 'bg-bg-raised text-text-secondary')}>
                 <input type="radio" name="period" className="sr-only" checked={key === period} onChange={() => setPeriod(key)} />{PERIODS[key]}</label>))}
         </div>
       </div>
       <span role="status" className="sr-only">{isValidating && data ? 'Loading costs…' : ''}</span>
-      {error && !isValidating && <ErrorBanner message={data ? 'Costs could not be refreshed. These figures are from the last load.' : 'Costs could not be loaded.'} onRetry={() => mutate()} />}
+      {error && <ErrorBanner message={isValidating ? 'Trying again…' : data ? 'Costs could not be refreshed. These figures are from the last load.' : 'Costs could not be loaded.'} onRetry={() => mutate()} />}
       {data?.pricesMissing && <ErrorBanner message="Model prices could not be loaded, so only tokens are shown." onRetry={() => mutate()} />}
-      {data ? <div aria-busy={isLoading} className={cn('flex flex-col gap-4 md:gap-6', isLoading && 'opacity-60')}><Costs data={data} admin={admin} /></div> : (!error || isValidating) && <p role="status" className="h-32 rounded-lg bg-bg-card p-5 text-sm text-text-muted motion-safe:animate-pulse">Loading costs…</p>}
+      {data ? <div aria-busy={isLoading} className={cn('flex flex-col gap-4 md:gap-6', isLoading && 'opacity-60')}><Costs data={data} admin={admin} /></div> : !error && <p role="status" className="h-32 rounded-lg bg-bg-card p-5 text-sm text-text-muted motion-safe:animate-pulse">Loading costs…</p>}
     </div>
   )
 }
