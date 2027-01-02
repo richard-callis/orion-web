@@ -10,20 +10,20 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import { decryptStrict, encrypt } from './encryption'
-import { getSetting } from './settings-registry'
+import { getDef, getSetting } from './settings-registry'
 
 const ALGORITHM = 'aes-256-gcm'
 const NONCE = 12
 const TAG = 16
 const MiB = 1024 * 1024
-const CEILING = 1024 * MiB + NONCE + TAG // the top of the size setting's range: no object is larger
+const CEILING = getDef('factory.logs.transcripts.maxMiB')!.max! * MiB + NONCE + TAG // no object is larger
 
 export type LogObjectRef = { objectKey: string; storedBytes: number | bigint; storedSha256: string; wrappedKey: string }
 type NotConfigured = { status: 'not configured'; missing: string[] }
 export type PutResult =
   | NotConfigured
   | { status: 'too large'; maxBytes: number }
-  | { status: 'stored'; objectKey: string; plainBytes: number; storedBytes: number; storedSha256: string; wrappedKey: string }
+  | { status: 'stored'; objectKey: string; inputBytes: number; storedBytes: number; storedSha256: string; wrappedKey: string }
 export type GetResult = NotConfigured | { status: 'ok'; bytes: Buffer } | { status: 'missing' | 'altered' | 'not decryptable' }
 
 const sha256 = (data: string | Buffer) => createHash('sha256').update(data).digest('hex')
@@ -31,21 +31,28 @@ const sha256 = (data: string | Buffer) => createHash('sha256').update(data).dige
 function connect(access: 'put' | 'get'): NotConfigured | { client: S3Client; bucket: string } {
   const env = process.env
   // The worker has a put-and-get key, the web container only a get key, in variables of its own.
-  const kind = access === 'get' && !env.FACTORY_LOGS_S3_ACCESS_KEY_ID ? 'READ_' : ''
+  const kind = access === 'get' && !env.FACTORY_LOGS_S3_ACCESS_KEY_ID && !env.FACTORY_LOGS_S3_SECRET_ACCESS_KEY ? 'READ_' : ''
   const [endpoint, accessKeyId, secretAccessKey] = ['ENDPOINT', `${kind}ACCESS_KEY_ID`, `${kind}SECRET_ACCESS_KEY`]
     .map(name => `FACTORY_LOGS_S3_${name}`)
   const missing = [endpoint, accessKeyId, secretAccessKey, 'ORION_ENCRYPTION_KEY'].filter(name => !env[name])
   if (missing.length) return { status: 'not configured', missing }
+  // Checked here so that get does not report a bad variable as 'not decryptable'.
+  if (Buffer.from(env.ORION_ENCRYPTION_KEY!, 'base64').length !== 32) throw new Error('ORION_ENCRYPTION_KEY must be 32 bytes, base64')
+  if (!/^https?:\/\//.test(env[endpoint]!)) throw new Error(`${endpoint} must be an http(s) URL`)
   const client = new S3Client({
     endpoint: env[endpoint],
     region: env.FACTORY_LOGS_S3_REGION || 'us-east-1',
     forcePathStyle: true, // MinIO
     credentials: { accessKeyId: env[accessKeyId]!, secretAccessKey: env[secretAccessKey]! },
+    requestHandler: { connectionTimeout: 5_000, socketTimeout: 60_000 }, // a stalled store fails, not hangs
+    // The SHA-256 and GCM checks below are stronger, and the SDK's own would throw before they can say 'altered'.
+    responseChecksumValidation: 'WHEN_REQUIRED',
   })
-  return { client, bucket: env.FACTORY_LOGS_S3_BUCKET || 'orion-factory-logs' } // the name backup.sh syncs
+  return { client, bucket: env.FACTORY_LOGS_S3_BUCKET || 'orion-factory-logs' } // the only name backup.sh handles
 }
 
-/** Encrypts and stores `plain`. Throws if the store cannot be reached or refuses the object. */
+/** Encrypts and stores `plain`. `id` is the kind and the row's id: transcript:<id>, build:<buildId>, session-part:<id>.
+ *  Throws if the store cannot be reached, stalls or refuses the object, or a variable is malformed. */
 export async function putLogObject(id: string, plain: Buffer): Promise<PutResult> {
   const store = connect('put')
   if ('status' in store) return store
@@ -70,7 +77,7 @@ export async function putLogObject(id: string, plain: Buffer): Promise<PutResult
   } finally {
     store.client.destroy()
   }
-  return { status: 'stored', objectKey, plainBytes: plain.length, storedBytes: object.length, storedSha256: sha256(object), wrappedKey }
+  return { status: 'stored', objectKey, inputBytes: plain.length, storedBytes: object.length, storedSha256: sha256(object), wrappedKey }
 }
 
 /** The body if it is exactly `size` bytes, else null; never holds more than that. */
@@ -85,7 +92,8 @@ async function readExactly(body: AsyncIterable<Uint8Array>, size: number): Promi
   return at === size ? out : null
 }
 
-/** The bytes put under `id`, only if the object is the one the row describes. Throws if the store cannot be read. */
+/** The bytes put under `id` (the same kind:rowId), only if the object is the one the row describes.
+ *  Throws if the store cannot be read or stalls, or a variable is malformed. */
 export async function getLogObject(id: string, ref: LogObjectRef): Promise<GetResult> {
   const store = connect('get')
   if ('status' in store) return store
