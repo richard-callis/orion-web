@@ -9,6 +9,7 @@
  * The cursor moves only after every task of a page is stored or skipped, and every write can be repeated.
  * A skipped task, or one whose attempts are not served yet, is marked `reread` and read again later.
  * A task with a gate is marked `gate: pending` until its gate is read, a few tasks a run, newest first.
+ * The row `tasks-connection` says whether the two variables are set (never what they hold), for the web container.
  * All text is written by agents: untrusted data, scrubbed and capped, never acted on.
  */
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -43,6 +44,7 @@ let lastDone = 0
 let lastRequest = 0
 let failures = 0
 let saidOff = ''
+let storedLink = '' // what this process last wrote to `tasks-connection`
 const tries = new Map<string, number>()
 const done = new Set<string>() // list entries of the current page that are stored or skipped
 let doneAt = '' // the cursor of that page
@@ -381,6 +383,11 @@ export async function runFactoryTasks(): Promise<void> {
   if (Date.now() < notBefore) return
   const url = process.env.DISPATCHER_EVENTS_URL?.trim().replace(/\/+$/, '')
   const token = process.env.DISPATCHER_EVENTS_TOKEN?.trim()
+  const link = url && token ? 'set' : 'unset'
+  if (link !== storedLink) {
+    await prisma.dispatcherCursor.upsert({ where: { id: 'tasks-connection' }, create: { id: 'tasks-connection', cursor: link }, update: { cursor: link } })
+    storedLink = link
+  }
   const off = !url || !token ? 'DISPATCHER_EVENTS_URL and DISPATCHER_EVENTS_TOKEN must both be set'
     : !(await captureOn()) ? 'the setting factory.logs.enabled is switched off' : ''
   if (off && off !== saidOff) console.warn(`[factory-tasks] off: ${off}`)

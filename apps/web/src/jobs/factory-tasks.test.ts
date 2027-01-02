@@ -396,6 +396,16 @@ describe('factory task sync', () => {
     expect(fetchMock).not.toHaveBeenCalled()
     expect(console.warn).toHaveBeenCalledTimes(2)
   })
+
+  it('stores whether the variables are set, never what they hold, also while capture is off', async () => {
+    h.on = false
+    const link = () => cursors.rows.get('tasks-connection')?.cursor
+    await run()
+    expect(link()).toBe('set')
+    vi.stubEnv('DISPATCHER_EVENTS_TOKEN', '')
+    await later()
+    expect(link()).toBe('unset')
+  })
 })
 
 describe('factory gate sync', () => {
