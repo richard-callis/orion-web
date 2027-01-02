@@ -200,7 +200,7 @@ The functions `encryptWithKey()` and `decryptWithKey()` accept an explicit key p
 
 1. `POST /api/internal/encryption/rotate` with `Authorization: Bearer <ORION_ROTATION_TOKEN>` and `{ "key": NEW }`. Until the compose file passes `ORION_ROTATION_TOKEN` to the web container (slice L8 in `docs/design/factory-logging.md`), this answers 503.
 2. At once, set `ORION_ENCRYPTION_KEY=NEW` and recreate web and worker (`docker compose up -d orion orion-worker`; `restart` does not reload `.env`). Until then neither process can read rotated values: webhooks, TOTP logins, gateway tokens and provider calls fail. To go back instead, call it with `{ "key": OLD, "previousKey": NEW }`.
-3. Call it again with `{ "key": NEW, "previousKey": OLD }`. A value that no given key can read gives 409 and nothing changes. Keep OLD as long as any database dump made before step 3 succeeded exists; after restoring such a dump, run step 3 again.
+3. Call it again with `{ "key": NEW, "previousKey": OLD }`: this re-encrypts what web and worker wrote with the old key before step 2, which is unreadable until then. A value that no given key can read gives 409 and nothing changes. Keep OLD as long as any database dump made before step 3 succeeded exists; after restoring such a dump, run step 3 again.
 
 ### Encrypted Fields
 
@@ -230,7 +230,7 @@ An `enc:v1:` value that no given key can read stops the rotation. That includes 
 
 To delete a row: `DELETE FROM "FactoryRepoKey" WHERE id = '<id from the 409>';` (likewise `"EnvironmentGitCredential"`). Remove the old key or token at the git provider if it is still listed. Then rotate again. Replacing a `FactoryRepoKey` needs a git provider token with admin on the repo; for `EnvironmentGitCredential` see the rights per provider in `docs/GATEWAY_GIT_CREDENTIALS.md`.
 
-Outside a rotation's reach: the plaintext columns `User.totpSecret` and `User.totpRecoveryCodes` (bcrypt hashes), still written at enrolment next to the encrypted ones, do not depend on the key. No hash or token is derived from `ORION_ENCRYPTION_KEY`, so once step 2 is done a rotation has signed nobody out and invalidated no API key, recovery code or webhook signature.
+Outside a rotation's reach: the plaintext columns `User.totpSecret` and `User.totpRecoveryCodes` (bcrypt hashes), still written at enrolment next to the encrypted ones, do not depend on the key. No hash or token is derived from `ORION_ENCRYPTION_KEY`, so once step 3 is done a rotation has signed nobody out and invalidated no API key, recovery code or webhook signature.
 
 ### Backward Compatibility
 
