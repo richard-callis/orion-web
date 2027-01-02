@@ -51,12 +51,10 @@ export async function GET() {
     },
   })
 
-  // Pending approvals
-  const pendingApprovalWhere = envId
-    ? { environmentId: envId, status: 'pending', tier: 'approve' }
-    : { status: 'pending', tier: 'approve' }
+  // Pending approvals: everything /security/approvals lists, in all environments.
+  const pendingApprovalWhere = { status: 'pending', tier: { in: ['approve', 'escalate'] } }
 
-  const [pendingApprovals, pendingApprovalsList] = await Promise.all([
+  const [actionCount, pendingActions, containmentCount, pendingContainment] = await Promise.all([
     prisma.actionAudit.count({ where: pendingApprovalWhere }),
     prisma.actionAudit.findMany({
       where: pendingApprovalWhere,
@@ -64,7 +62,19 @@ export async function GET() {
       take: 10,
       select: { id: true, actionType: true, target: true, createdAt: true },
     }),
+    prisma.containmentRequest.count({ where: { status: 'pending' } }),
+    prisma.containmentRequest.findMany({
+      where: { status: 'pending' },
+      orderBy: { createdAt: 'desc' },
+      take: 10,
+      select: { id: true, action: true, incidentId: true, createdAt: true },
+    }),
   ])
+  const pendingApprovals = actionCount + containmentCount
+  const pendingApprovalsList = [
+    ...pendingActions,
+    ...pendingContainment.map(c => ({ id: c.id, actionType: c.action, target: c.incidentId, createdAt: c.createdAt })),
+  ].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).slice(0, 10)
 
   // Risk score: 0-100 based on real aggregate counts (not capped at 20)
   const riskScore = Math.min(100, Math.max(0,
