@@ -13,7 +13,7 @@ const dollar = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'US
 export const usd = (amount: number) => amount > 0 && amount < 0.005 ? 'less than $0.01' : dollar.format(amount)
 export const money = (l: Pick<Line, 'usd' | 'unpriced' | 'input' | 'output'>) => !l.unpriced ? usd(l.usd) : l.unpriced < l.input + l.output ? `at least ${dollar.format(l.usd)}` : 'Not priced'
 
-/** Rows name a model as `ext:<id>`, a bare id, `ollama:<name>` or the model's own name. A name with differing prices matches none; `claude` and `claude:<model>` (Claude sign-in, a subscription) match no price on purpose. */
+/** Rows name a model as `ext:<id>`, a bare id, `ollama:<name>` or the model's own name. A name with differing prices matches none; `claude` and `claude:<model>` (Claude sign-in, a subscription) match no price on purpose, and `gemini:<model>` (built in, no price stored) matches none either. */
 function findPrice(models: Price[], modelId: string) {
   const ref = modelId.replace(/^ext:/, ''), name = ref.replace(/^ollama:/, '')
   const named = models.filter(m => m.modelId === name && (name === ref || m.provider === 'ollama'))
