@@ -31,8 +31,8 @@ const LINES: Record<string, string> = {
   tasked: 'No step has started yet.',
 }
 
-/** A line opening 100 quotes or lists: parsing such nesting can hang the tab before anything throws. A security limit. */
-const TOO_DEEP = /^[ \t]*(?:(?:>|(?:[-*+]|\d{1,9}[.)])[ \t])[ \t]*){100}/m
+/** A line with 100 characters or markers of quotes, lists and indentation before its text: parsing such nesting can hang the tab before anything throws. A security limit. */
+const TOO_DEEP = /^\uFEFF?(?:[ \t>]|[-*+][ \t]|\d{1,9}[.)][ \t]){100}/m
 
 /** File text can make the renderer throw (say, a thousand nested lists): that file alone is then shown as it is. */
 export class PlainOnError extends Component<{ plain: ReactNode; children: ReactNode }, { failed: boolean }> {
@@ -63,6 +63,9 @@ function summary(f: FeatureDetail): [string, keyof typeof TONES, string] {
   const writing = DOCS.find(d => f.stages[d]?.running)
   if (writing) return ['Running', 'run', `Orion is writing the ${WORDS[writing]}.`]
   if (started(f)) return ['In progress', f.slices.some(s => s.running) ? 'run' : 'muted', `Orion is building it: ${progress(f)}.`]
+  // Its request is in review or paused: begun, and not being written now.
+  const begun = DOCS.find(d => f.stages[d]?.state === 'running')
+  if (begun) return [STATUS[f.status] ?? 'Open', 'muted', `Orion has started on the ${WORDS[begun]}; it is not ready for you yet.`]
   return [STATUS[f.status] ?? 'Open', 'muted', LINES[f.status] ?? 'Nothing is needed from you right now.']
 }
 

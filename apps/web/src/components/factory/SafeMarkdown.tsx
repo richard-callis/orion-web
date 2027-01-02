@@ -19,7 +19,7 @@ const MARKER = /(\[NEEDS\s+CLARIFICATION[^\]]*\]?)/i
 const OPENING = /^\[NEEDS\s+CLARIFICATION:?/i
 const UNCLOSED = /\[NEEDS\s+CLARIFICATION[^\]]*$/i
 type Node = {
-  type: string; value?: string; url?: string; title?: string | null; meta?: string | null; align?: (string | null)[]
+  type: string; value?: string; url?: string; title?: string | null; lang?: string | null; meta?: string | null; align?: (string | null)[]
   children?: Node[]; data?: object; position?: { start: { offset?: number }; end: { offset?: number } }
 }
 
@@ -52,6 +52,7 @@ function join(nodes: Node[]) {
 /** Shows what markdown would drop (link definitions, unused footnotes, titles) and marks undecided points. */
 function showAll() {
   return (tree: object, file: { value: unknown }) => {
+    let cells = 0
     const walk = (node: Node) => {
       if (!node.children) return
       node.children = join(node.children).flatMap((child): Node[] => {
@@ -63,11 +64,17 @@ function showAll() {
         // No images: their source, with the address and title.
         if (/^image/.test(child.type)) return marked(source())
         if (child.type === 'text' || (child.type === 'html' && MARKER.test(child.value!))) return marked(child.value!)
-        if (child.type === 'code' && child.meta) child.value = `${child.meta}\n${child.value}`
+        if (child.type === 'code' && (child.lang || child.meta)) child.value = `${[child.lang, child.meta].filter(Boolean).join(' ')}\n${child.value}`
         if (/code$/i.test(child.type)) return [MARKER.test(child.value!) ? mark(child) : child]
         // A row longer than the header would be cut to it.
         if (child.type === 'table') {
           const width = child.children!.reduce((n, row) => Math.max(n, row.children!.length), 0)
+          // A security limit: padding rows to the longest lets a few KB become millions of cells. For the whole file, as many tables add up.
+          cells += width * child.children!.length
+          if (cells > 10_000) {
+            const code: Node = { type: 'code', value: source() }
+            return [MARKER.test(code.value!) ? mark(code) : code]
+          }
           child.align = Array.from({ length: width }, (_, i) => child.align?.[i] ?? null)
         }
         walk(child)
@@ -80,6 +87,8 @@ function showAll() {
 
 const STYLE = 'text-[15px] leading-relaxed text-text-primary wrap-anywhere space-y-3 [&_h3]:text-base [&_h3]:font-semibold [&_h4]:text-[15px] [&_h4]:font-semibold [&_h5]:text-[13px] [&_h5]:font-semibold [&_h5]:text-text-muted [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-5 [&_ol]:pl-5 [&_li]:mt-2 [&_pre]:overflow-x-auto [&_pre]:font-mono [&_pre]:text-[13px] [&_code]:font-mono [&_table]:block [&_table]:overflow-x-auto [&_td]:border [&_th]:border [&_td]:border-border-subtle [&_th]:border-border-subtle [&_td]:px-2 [&_th]:px-2 [&_mark:has(pre)]:block [&_mark]:rounded-xs [&_mark]:border-l-2 [&_mark]:border-status-warning [&_mark]:bg-needs-bg [&_mark]:px-2 [&_mark]:text-needs-text'
 
+const decoded = (url: string) => { try { return decodeURI(url) } catch { return url } }
+
 export function SafeMarkdown({ text, gitOrigin }: { text: string; gitOrigin: string | null }) {
   const components: Components = {
     // A file's headings sit below the page's own h1 and the file's h2.
@@ -87,9 +96,12 @@ export function SafeMarkdown({ text, gitOrigin }: { text: string; gitOrigin: str
     // A task list's box is text, not a form control.
     input: ({ checked }) => <>{checked ? '[x]' : '[ ]'}</>,
     // A link without text shows its address.
-    a: ({ href = '', children = href }) => safeLink(href, gitOrigin)
-      ? <a href={href} target="_blank" rel="noopener noreferrer" className="text-accent underline">{children}</a>
-      : <>{children}{children !== href && children !== href.replace(/^(mailto:|http:\/\/)/, '') && ` (${href})`}</>,
+    a: ({ href = '', children }) => {
+      const shown = typeof children === 'string' && !children.trim() ? href : children ?? href
+      return safeLink(href, gitOrigin)
+        ? <a href={href} target="_blank" rel="noopener noreferrer" className="text-accent underline">{shown}</a>
+        : <>{shown}{![href, decoded(href)].some(u => shown === u || shown === u.replace(/^(mailto:|http:\/\/)/, '')) && ` (${href})`}</>
+    },
   }
   // urlTransform keeps the address as written so it can be shown; only `a` above uses one.
   return (

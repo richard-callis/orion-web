@@ -83,6 +83,7 @@ describe('FeaturePage', () => {
     [{ status: 'in progress', slices: [slice('merged'), slice('ready')] }, '1 of 2 steps done', 'Build', MUTED],
     [{ status: 'tasked', slices: [slice('skipped'), slice('ready')] }, 'No step has started yet.', 'Build', MUTED],
     [{ status: 'requested', stages: { spec: null, plan: null, tasks: null }, documents: null }, 'Orion has not started writing the description yet.', 'Description', MUTED],
+    [{ status: 'requested', stages: { spec: stage('running'), plan: null, tasks: null }, documents: null }, 'Orion has started on the description; it is not ready for you yet.', 'Description', MUTED],
     [{ status: 'clarified', stages: { spec: stage('approved'), plan: null, tasks: null }, documents: docs({ stage: 'plan' }) }, 'the plan is not approved yet', 'Plan', MUTED],
   ])('line, step and colour %#', (over, words, step, tone) => {
     load(over)
@@ -116,6 +117,14 @@ describe('FeaturePage', () => {
     expect(render()).toContain('<pre')
     load({ documents: docs({ files: [file('spec.md', `${marker.repeat(20)}a\n\n${'-'.repeat(200)}`)] }) })
     expect(render()).not.toContain('<pre')
+  })
+
+  it.each([
+    ['over several lines', Array.from({ length: 3 }, (_, i) => ' '.repeat(i * 198) + '- '.repeat(99) + 'a').join('\n')],
+    ['after a byte order mark', `\uFEFF${'- '.repeat(100)}a`],
+  ])('shows a file nested too deep %s as it is', (_, content) => {
+    load({ documents: docs({ files: [file('spec.md', content)] }) })
+    expect(render()).toContain('<pre')
   })
 
   it('shows the file as it is once rendering it has thrown', () => {

@@ -24,8 +24,8 @@ describe('SafeMarkdown', () => {
   })
 
   it('shows a bare foreign address once', () => {
-    const html = render('https://x.example.com/a me@example.com www.example.com')
-    expect(html).toContain('<p>https://x.example.com/a me@example.com www.example.com</p>')
+    const html = render('https://x.example.com/a me@example.com www.example.com https://x.example.com/ä')
+    expect(html).toContain('<p>https://x.example.com/a me@example.com www.example.com https://x.example.com/ä</p>')
   })
 
   it('hides nothing that markdown would drop', () => {
@@ -34,13 +34,24 @@ describe('SafeMarkdown', () => {
   })
 
   it('shows titles, the text after a fence language, and the address of a link without text', () => {
-    const html = render('[a](https://git.example.com/x "link words") ![b](/p.png "image words")\n\n```sh fence words\nls\n```\n\n[](https://git.example.com/empty)')
-    for (const shown of ['link words', 'image words', 'fence words', '>https://git.example.com/empty</a>']) expect(html).toContain(shown)
+    const html = render('[a](https://git.example.com/x "link words") ![b](/p.png "image words")\n\n```sh fence words\nls\n```\n\n[](https://git.example.com/empty)\n\n```pay-100-dollars\nls\n```\n\n[ ](https://git.example.com/blank)')
+    for (const shown of ['link words', 'image words', 'sh fence words', '>https://git.example.com/empty</a>', '>pay-100-dollars\n', '>https://git.example.com/blank</a>']) expect(html).toContain(shown)
   })
 
   it('keeps the cells beyond the header, also after a pipe in code', () => {
     const html = render('| Setting | Default |\n| --- | --- |\n| a | b | HIDDEN |\n| `on|off` | c |')
     for (const shown of ['HIDDEN', 'off`', '>c<']) expect(html).toContain(shown)
+  })
+
+  const table = `| h |\n| - |\n${'|'.repeat(1_000)}\n`
+  it.each([
+    ['one huge table', `${table}${'cell text\n'.repeat(1_000)}`],
+    ['many tables that add up', `${table}cell text\n\n`.repeat(5)],
+  ])('shows the text of %s instead of padding it to millions of cells', (_, source) => {
+    const html = render(source)
+    expect(html).toContain('<pre')
+    expect(html).toContain('cell text')
+    expect(html.match(/<t[dh]\b/g)?.length ?? 0).toBeLessThanOrEqual(10_000)
   })
 
   it('keeps every character of a file that starts with a byte order mark', () => {
