@@ -32,7 +32,6 @@ const GENERAL_DEFAULTS = {
   'ai.default-model':        'claude',
   'chat.historyLimit':       10,
   'agent.chat.maxToolRounds': 15,
-  'features.notes':          true,
   'features.backups':        true,
 }
 
@@ -52,9 +51,6 @@ export function SettingsForm({
     'ai.default-model':        String(initialSettings['ai.default-model'] ?? GENERAL_DEFAULTS['ai.default-model']),
     'chat.historyLimit':       parseInt(String(initialSettings['chat.historyLimit'])) || GENERAL_DEFAULTS['chat.historyLimit'],
     'agent.chat.maxToolRounds': parseInt(String(initialSettings['agent.chat.maxToolRounds'])) || GENERAL_DEFAULTS['agent.chat.maxToolRounds'],
-    'features.notes':          initialSettings['features.notes'] === undefined
-      ? GENERAL_DEFAULTS['features.notes']
-      : initialSettings['features.notes'] === 'true' || initialSettings['features.notes'] === true,
     'features.backups':        initialSettings['features.backups'] === undefined
       ? GENERAL_DEFAULTS['features.backups']
       : initialSettings['features.backups'] === 'true' || initialSettings['features.backups'] === true,

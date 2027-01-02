@@ -87,6 +87,31 @@ describe('Wiki', () => {
     expect(shown).not.toContain('#wiki:')
   })
 
+  it('leaves code as written around spans, fences and repeats', () => {
+    const plain = (content: string) => text(content).replace(/<[^>]+>/g, '')
+    expect(plain('Write `[[` to open and `]]` to close.')).toBe('Write [[ to open and ]] to close.')
+    for (const code of ['`[[Beta]]` `[[Beta|Beta]]`', '~~~\n[[Beta]] [[Beta|Beta]]\n~~~', '    [[Beta]] [[Beta|Beta]]']) {
+      expect(plain(code)).toContain('[[Beta]]')
+      expect(plain(code).match(/\[\[Beta\|Beta\]\]/g)).toHaveLength(1)
+    }
+    expect(plain('    [[ -f a &&\n    -f b ]]')).toContain('\n-f b ]]')
+  })
+
+  it('links between code: after a fence with a blank line, beside backticks, in a table', () => {
+    const notes = [page('1', { title: 'Beta' })]
+    for (const content of ['```\na\n\nb\n```\nSee [[Beta]]:\n```\nc\n```', 'Type \\` then [[Beta]] then \\`', 'A ` alone, then [[Beta]]', '| `a` |\n|---|\n| [[Beta]] `b` |']) {
+      expect(text(content, notes)).toMatch(/<button[^>]*>Beta<\/button>/)
+    }
+  })
+
+  it('links a title that wraps or has a double space', () => {
+    const target = page('2', { title: 'Restoring the cluster' })
+    for (const content of ['[[Restoring the\ncluster]]', '[[Restoring  the cluster]]', '[[Restoring the cluster|how\nto]]']) {
+      expect(text(content, [target])).toMatch(/<button/)
+      expect(reading(page('1', { content }), [target])).toMatch(/This page points to.*Restoring the cluster/)
+    }
+  })
+
   it('renders the headings of the text below the title', () => {
     const html = text('# One\n\n## Two\n\n### Three\n\n#### Four')
     expect(html).toMatch(/<h3[^>]*>One<.*<h4[^>]*>Two<.*<h5[^>]*>Three<.*<h6[^>]*>Four</s)
@@ -108,6 +133,13 @@ describe('Wiki', () => {
     const html = editor(draft, '', true)
     expect(html.match(/readOnly=""/g)).toHaveLength(3)
     expect(html).toMatch(/aria-disabled="true".*Saving…<\/button>/)
+  })
+
+  it('blocks editing while a new page is created', () => {
+    const note = page('1')
+    const html = renderToStaticMarkup(createElement(WikiPage, { note, notes: [note], creating: true, onBack: noop, onOpen: noop, onEdit: noop, onPin: noop, onDelete: noop }))
+    expect(html).toMatch(/<button aria-disabled="true"[^>]*>(<svg.*?<\/svg>)?Edit</)
+    expect(html).toMatch(/<button aria-disabled="true"[^>]*>Move to another folder/)
   })
 })
 

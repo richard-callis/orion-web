@@ -14,7 +14,7 @@ const BTN = 'inline-flex min-h-11 items-center gap-2 rounded-md border border-bo
 const ICON = 'flex size-11 cursor-pointer list-none items-center justify-center rounded-md'
 const ROW = 'flex min-h-11 w-full items-center gap-2 rounded-md pr-2.5 text-left hover:bg-bg-raised'
 const FIELD = 'min-h-11 w-full rounded-md border border-gray-500 bg-bg-page px-3 text-base text-text-primary md:text-sm'
-export const key = (title: string) => title.trim().toLowerCase()
+export const key = (title: string) => title.trim().replace(/\s+/g, ' ').toLowerCase()
 const folderOf = (n: Note) => n.folder.trim() || 'General'
 const groupOf = (n: Note) => n.pinned ? '/pinned' : folderOf(n)
 const linked = (content: string) => parseWikilinks(content).map(l => key(l.title))
@@ -24,8 +24,8 @@ export function WikiList({ notes, selectedId, search, onSearch, onSelect }: {
 }) {
   const [open, setOpen] = useState(() => new Map<string, boolean>()) // not an object: a folder may be called "constructor"
   const [revealed, setRevealed] = useState('')
-  const q = key(search)
-  const hits = notes.filter(n => key(n.title).includes(q) || n.content.toLowerCase().includes(q))
+  const q = search.trim().toLowerCase()
+  const hits = notes.filter(n => n.title.trim().toLowerCase().includes(q) || n.content.toLowerCase().includes(q))
   const rest = hits.filter(n => !n.pinned)
   const groups = [
     { id: '/pinned', name: 'Pinned', Icon: Flag, pages: hits.filter(n => n.pinned) },
@@ -75,8 +75,8 @@ function changed(iso: string) {
   return new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(-days, 'day')
 }
 
-export function WikiPage({ note, notes, onBack, onOpen, onEdit, onPin, onDelete, children }: {
-  note?: Note; notes: Note[]; onBack: () => void; onOpen: (id: string) => void
+export function WikiPage({ note, notes, creating, onBack, onOpen, onEdit, onPin, onDelete, children }: {
+  note?: Note; notes: Note[]; creating?: boolean; onBack: () => void; onOpen: (id: string) => void
   onEdit: (moving?: boolean) => void; onPin: () => void; onDelete: () => void; children?: ReactNode
 }) {
   const menu = useRef<HTMLDetailsElement>(null)
@@ -101,7 +101,8 @@ export function WikiPage({ note, notes, onBack, onOpen, onEdit, onPin, onDelete,
   if (!note) return (
     <div className={`${CARD} flex flex-col gap-2 p-5`}>
       {back}
-      <h2 id="wiki-title" tabIndex={-1} className="text-xl font-semibold">This page is gone</h2>
+      {/* The page can vanish in a refresh: focus that was on it moves here. */}
+      <h2 id="wiki-title" tabIndex={-1} ref={e => { if (document.activeElement === document.body) e?.focus() }} className="text-xl font-semibold">This page is gone</h2>
       <p role="status" className="text-sm text-text-secondary">It was deleted, or you can no longer open it.</p>
     </div>
   )
@@ -123,7 +124,7 @@ export function WikiPage({ note, notes, onBack, onOpen, onEdit, onPin, onDelete,
               {folderOf(note)} · changed {changed(note.updatedAt)} · {Math.max(1, Math.ceil(note.content.split(/\s+/).length / 200))} min to read
             </p>
           </div>
-          <button onClick={() => onEdit()} className={`${BTN} ml-auto md:ml-0`}><Pencil aria-hidden size={16} />Edit</button>
+          <button onClick={() => onEdit()} aria-disabled={creating} className={`${BTN} ml-auto aria-disabled:opacity-60 md:ml-0`}><Pencil aria-hidden size={16} />Edit</button>
           <button onClick={onPin} aria-label={note.pinned ? 'Unpin this page' : 'Pin this page'} title={note.pinned ? 'Unpin this page' : 'Pin this page'}
             className={`${ICON} ${note.pinned ? 'text-accent' : 'text-text-secondary'}`}>
             <Flag aria-hidden size={18} fill={note.pinned ? 'currentColor' : 'none'} />
@@ -137,7 +138,7 @@ export function WikiPage({ note, notes, onBack, onOpen, onEdit, onPin, onDelete,
           }}>
             <summary aria-label="More: move, delete" title="More: move, delete" className={`${ICON} text-text-secondary`}><MoreHorizontal aria-hidden size={18} /></summary>
             <div tabIndex={-1} className={`${CARD} absolute right-0 z-10 w-56 p-1 shadow-2xl`}>
-              <button onClick={() => choose(() => onEdit(true))} className={`${ROW} pl-2.5 text-sm`}>Move to another folder</button>
+              <button onClick={() => choose(() => onEdit(true))} aria-disabled={creating} className={`${ROW} pl-2.5 text-sm aria-disabled:opacity-60`}>Move to another folder</button>
               <button onClick={() => choose(onDelete)} className={`${ROW} pl-2.5 text-sm text-red-400`}>Delete the page</button>
             </div>
           </details>
@@ -166,11 +167,12 @@ export function WikiEditor({ draft, error, status = '', busy, preview, onChange,
   onChange: (d: Draft) => void; onRetry: () => void; onDone: () => void
 }) {
   const [previewing, setPreviewing] = useState(false)
+  const section = useRef<HTMLElement>(null)
   const label = 'grid gap-1.5 text-[13px] font-medium text-text-secondary'
   const wrong = error ? problem(draft)?.field : undefined
   const mark = (field: string) => wrong === field ? { 'aria-invalid': true, 'aria-describedby': 'wiki-save-error' } : {}
   return (
-    <section aria-label="Edit the page" className={`${CARD} flex flex-col gap-3 p-4 [overflow-wrap:anywhere] md:p-5`}>
+    <section ref={section} tabIndex={-1} aria-label="Edit the page" className={`${CARD} flex flex-col gap-3 p-4 [overflow-wrap:anywhere] md:p-5`}>
       <label className={label}>Title<input autoFocus={!draft.moving} value={draft.title} maxLength={200} readOnly={busy} {...mark('title')}
         onFocus={e => { if (draft.isNew) e.target.select() }} onChange={e => onChange({ ...draft, title: e.target.value, isNew: false })} className={FIELD} /></label>
       <label className={label}>Folder<input autoFocus={draft.moving} value={draft.folder} maxLength={100} readOnly={busy} onChange={e => onChange({ ...draft, folder: e.target.value })} className={FIELD} /></label>
@@ -179,7 +181,7 @@ export function WikiEditor({ draft, error, status = '', busy, preview, onChange,
           <textarea rows={14} spellCheck={false} value={draft.content} readOnly={busy} {...mark('content')} onChange={e => onChange({ ...draft, content: e.target.value })} className={`${FIELD} py-2.5 font-mono`} />
         </label>
       )}
-      {error && <div id="wiki-save-error"><ErrorBanner message={`Not saved: ${error}. Your text is still here.`} onRetry={onRetry} retryLabel="Try again" /></div>}
+      {error && <div id="wiki-save-error"><ErrorBanner message={`Not saved: ${error}. Your text is still here.`} onRetry={() => { section.current?.focus(); onRetry() }} retryLabel="Try again" /></div>}
       <div className="flex flex-wrap items-center gap-3">
         <p role="status" className="flex-1 text-[13px] text-text-secondary">{STATUS[status]}</p>
         <button aria-pressed={previewing} onClick={() => setPreviewing(!previewing)} className={BTN}>Preview</button>

@@ -52,7 +52,7 @@ const Pages = createContext<{ notes: Note[]; onOpen: (id: string) => void }>({ n
 function Anchor({ href, children }: { href?: string; children?: ReactNode }) {
   const { notes, onOpen } = useContext(Pages)
   if (href?.startsWith(WIKI_HREF)) {
-    const title = key(decodeURIComponent(href.slice(WIKI_HREF.length)))
+    const title = key(decodeURIComponent(href.slice(WIKI_HREF.length).replace(/^\d+:/, '')))
     const match = notes.find(n => key(n.title) === title)
     if (!match) return <span title="No such page">{children}</span>
     return (

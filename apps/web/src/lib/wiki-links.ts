@@ -67,6 +67,10 @@ export function computeOutgoingEdges(
 }
 
 export const WIKI_HREF = '#wiki:'
+/** A closed backtick fence, or else a code span, or else a wikilink (which may wrap, but not across a blank line). */
+const CODE_OR_LINK = /^[ \t]*(`{3,})[^`\n]*\n[\s\S]*?^[ \t]*\1`*[ \t\r]*$|(?<![`\\])(`+)(?!`)(?:(?!\n[ \t\r]*\n)[^`]|(?!\2(?!`))`+(?!`))*?\2(?!`)|\[\[((?:(?!\n[ \t\r]*\n)[^\]|])+?)(?:\|((?:(?!\n[ \t\r]*\n)[^\]])+?))?\]\]/gm
+/** An indented code block loses this much of each line, so a link that wraps in one does too. */
+const dedent = (text: string) => text.replace(/\n(?: {4}|\t)/g, '\n')
 type MdNode = { type: string; value?: string; children?: MdNode[] }
 
 /**
@@ -75,10 +79,12 @@ type MdNode = { type: string; value?: string; children?: MdNode[] }
  */
 export function wikiMarkdown(content: string) {
   const written = new Map<string, string>()
-  const markdown = content.replace(/\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]/g, (original, title: string, alias?: string) => {
+  const markdown = content.replace(CODE_OR_LINK, (original, _fence, _span, title?: string, alias?: string) => {
+    if (title === undefined) return original
     const target = encodeURIComponent(title.trim()).replace(/\(/g, '%28').replace(/\)/g, '%29')
-    const link = `[${alias || title}](${WIKI_HREF}${target})`
-    written.set(link, original)
+    // The number makes each link unique, so restoring code puts back what was written there.
+    const link = `[${alias || title}](${WIKI_HREF}${written.size}:${target})`
+    written.set(link, original).set(dedent(link), dedent(original))
     return link
   })
   const restore = (node: MdNode) => {

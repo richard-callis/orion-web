@@ -87,7 +87,7 @@ export default function NotesPage() {
     if (editing || (was.id === selectedId && !was.editing)) return
     if (!(was.editing || document.activeElement === document.body || window.matchMedia('(max-width: 767px)').matches)) return
     const target = document.getElementById(selectedId ? 'wiki-title' : `wiki-${was.id}`)
-    ;(target ?? document.getElementById('wiki-search'))?.focus()
+    ;(target ?? document.getElementById('wiki-search') ?? document.getElementById('wiki-new'))?.focus()
   }, [selectedId, editing])
 
   const createNote = async () => {
@@ -110,7 +110,7 @@ export default function NotesPage() {
       if (!(await askDelete(target, confirm, id => apiFetch(`/api/notes/${id}`, { method: 'DELETE' })))) return
       // Both in one step, so the focus effect no longer finds the deleted row.
       void mutate(prev => prev?.filter(n => n.id !== target.id), { revalidate: false })
-      setSelectedId(null)
+      setSelectedId(cur => cur === target.id ? null : cur)
     } catch (e) {
       toast.error(`Failed to delete the page: ${errorMessage(e)}`)
     }
@@ -130,7 +130,7 @@ export default function NotesPage() {
             <h1 className="text-[21px] font-semibold tracking-tight md:text-2xl">Wiki</h1>
             <p className="mt-1.5 max-w-[68ch] text-sm text-text-secondary">What you and Orion know about the homelab. Orion reads it before it answers, and writes to it.</p>
           </div>
-          <button onClick={createNote} disabled={!notes} aria-disabled={creating} className="disabled:opacity-60 aria-disabled:opacity-60 inline-flex min-h-11 items-center justify-center gap-2 whitespace-nowrap rounded-md bg-accent px-3.5 text-sm font-semibold text-on-accent">
+          <button id="wiki-new" onClick={createNote} disabled={!notes} aria-disabled={creating} className="disabled:opacity-60 aria-disabled:opacity-60 inline-flex min-h-11 items-center justify-center gap-2 whitespace-nowrap rounded-md bg-accent px-3.5 text-sm font-semibold text-on-accent">
             <Plus aria-hidden size={16} />New page
           </button>
         </header>
@@ -159,12 +159,12 @@ export default function NotesPage() {
             </div>
             <div className={`${onPage ? '' : 'hidden md:block'} min-w-0 flex-1`}>
               {draft ? (
-                <WikiEditor draft={draft} error={saveError} status={status} busy={leaving} preview={renderText} onDone={() => void leave()}
+                <WikiEditor key={draft.id} draft={draft} error={saveError} status={status} busy={leaving} preview={renderText} onDone={() => void leave()}
                   onChange={d => { setDraft(d); setStatus('saving'); queue.change(d) }}
                   onRetry={() => { setSaveError(''); setStatus('saving'); queue.change(draft); void queue.flush() }} />
               ) : onPage ? (
-                <WikiPage key={selectedId} note={note} notes={notes} onBack={() => void go(null)} onOpen={id => void go(id)}
-                  onEdit={moving => note && edit(note, moving)}
+                <WikiPage key={selectedId} note={note} notes={notes} creating={creating} onBack={() => void go(null)} onOpen={id => void go(id)}
+                  onEdit={moving => note && !creating && edit(note, moving)}
                   onPin={() => note && put(note.id, { pinned: !note.pinned }).catch(e => toast.error(`Failed to pin the page: ${errorMessage(e)}`))}
                   onDelete={() => note && void deleteNote(note)}>
                   {note && renderText(note.content)}
