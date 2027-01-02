@@ -20,7 +20,7 @@ const file = (sha: string | null, problem: 'missing' | 'not_shown' | null = null
 const ready = () => ({ state: 'ready', running: false, pending: false })
 const load = (over: Partial<NonNullable<FeatureDetail['documents']>> = {}) => {
   const documents = { stage: 'spec' as const, changed: false, files: [file('a1')], questions: [], errors: [], ...over }, stages = { spec: ready(), plan: ready(), tasks: ready() }
-  f = { title: 'T', status: 'draft', blockedReason: null, waitingForOwner: { kind: 'approve', stage: documents.stage }, slices: [], documentsError: null, stages, documents }
+  f = { title: 'T', repo: 'acme/app', spendUsd: null, capUsd: 20, status: 'draft', blockedReason: null, waitingForOwner: { kind: 'approve', stage: documents.stage }, slices: [], documentsError: null, stages, documents }
 }
 const ask = (...q: string[]) => load({ questions: q.map(question => ({ line: 1, question })) }), pend = () => { f.stages.spec!.pending = true }
 type El = ReactElement<Record<string, any>>
@@ -80,7 +80,7 @@ it('sends only what was answered, and keeps typed text over an error and a refre
 
 it.each<[string, () => void, number?]>([
   ['What you sent is recorded', pend], ['paused, blocked, dropped or replaced', () => { f.status = 'paused' }],
-  ['Building has started', () => { f.slices = [{ state: 'running', running: true }] }], ['Send at most 10 answers at a time.', () => {}, 11],
+  ['Building has started', () => { f.slices = [{ key: 'S1', title: 'One', state: 'running', running: true, dependsOn: [], prUrl: null }] }], ['Send at most 10 answers at a time.', () => {}, 11],
 ])('holds the answers and says: %s', (reason, arrange, count = 1) => {
   ask(...Array.from({ length: count }, (_, i) => `q${i}`)); for (let i = 0; i < count; i++) type(i, 'x')
   arrange(); expect(shut('Send answers')).toBe(true); expect(text()).toContain(reason); expect(text()).not.toContain('Your answers are recorded')

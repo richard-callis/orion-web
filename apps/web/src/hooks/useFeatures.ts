@@ -26,11 +26,14 @@ type Doc = 'spec' | 'plan' | 'tasks'
 /** What the Feature page reads of GET /api/specs/[id]. */
 export interface FeatureDetail {
   title: string
+  repo: string
   status: string
   blockedReason: string | null
   waitingForOwner: WaitingForOwner
   stages: Record<Doc, { state: string; running: boolean; pending: boolean } | null>
-  slices: { state: string; running: boolean }[]
+  slices: { key: string; title: string; state: string; running: boolean; dependsOn: string[]; prUrl: string | null }[]
+  spendUsd: number | null // null: no cost is recorded
+  capUsd: number
   documents: {
     stage: Doc
     changed: boolean

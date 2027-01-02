@@ -15,11 +15,11 @@ const stage = (state: string, over = {}) => ({ state, running: false, pending: f
 const file = (name: string, content: string | null, problem: string | null = null) => ({ path: `specs/001-x/${name}`, content, problem })
 const docs = (over: Record<string, unknown> = {}) => ({ stage: 'spec', changed: false, files: [file('spec.md', 'Paste a link.')], questions: [], errors: [], ...over })
 const approved = { spec: stage('approved'), plan: stage('approved'), tasks: stage('approved') }
-const slice = (state: string, running = false) => ({ state, running })
+const slice = (state: string, running = false, over = {}) => ({ key: state, title: state, state, running, dependsOn: [], prUrl: null, ...over })
 const load = (over: Record<string, unknown> = {}) => {
   h.swr.data = {
     title: 'Import from a link', status: 'draft', blockedReason: null, waitingForOwner: null, stages: { spec: stage('ready'), plan: null, tasks: null },
-    slices: [], documents: docs(), documentsError: null, ...over,
+    slices: [], repo: 'acme/app', spendUsd: null, capUsd: 20, documents: docs(), documentsError: null, ...over,
   }
 }
 
@@ -50,6 +50,64 @@ describe('FeaturePage', () => {
     expect(render()).toContain('(opens in a new tab)')
     expect(text()).toContain('Paste a link.')
     expect(text()).not.toMatch(/\b(specs?|repos?|stages?|slices?)\b/i)
+  })
+
+  it('says an unknown cost is unknown, never zero', () => {
+    load()
+    expect(text()).toContain('No cost recorded. The limit for this feature is $20.')
+    expect(text()).toContain('Project acme/app Pull requests None yet.')
+    expect(text()).not.toContain('$0')
+  })
+
+  it.each([
+    [1.1, '$1.10 of the $20 limit', null, 'bg-accent'],
+    [20, '$20.00 of the $20 limit', 'The limit is reached.', 'bg-status-warning'],
+    [25, '$25.00 of the $20 limit', 'Over the limit.', 'bg-status-error'],
+  ])('shows a cost of %s against the limit', (spendUsd, words, state, colour) => {
+    load({ spendUsd })
+    expect(text()).toContain(words)
+    expect(text().match(/The limit is reached\.|Over the limit\./)?.[0] ?? null).toBe(state)
+    expect(render()).toContain(`h-2 rounded-lg ${colour}`)
+  })
+
+  it('says there are no steps once the build is reached, and not before', () => {
+    load()
+    expect(text()).not.toContain('Build steps')
+    load({ status: 'tasked', stages: approved, documents: docs({ stage: 'tasks' }) })
+    expect(text()).toContain('Build steps No steps yet.')
+  })
+
+  it('names what a step waits for by title, and the blocked step too', () => {
+    load({
+      status: 'in progress', stages: approved, blockedReason: 'step S4 is blocked', waitingForOwner: { kind: 'blocked' },
+      slices: [
+        slice('running', true, { key: 'S1', title: 'Read a page' }), slice('ready', false, { key: 'S2', title: 'Save a recipe' }),
+        slice('waiting', false, { key: 'S3', title: 'Show it', dependsOn: ['S1', 'S2'] }), slice('blocked', false, { key: 'S4', title: 'Share it' }),
+      ],
+    })
+    expect(text()).toContain('Read a page Running Save a recipe Ready Show it Waits for Read a page and Save a recipe Waiting Share it Blocked')
+    expect(text()).toContain('Blocked: step “Share it” is blocked.')
+    expect(text()).not.toMatch(/\bS[1-4]\b/)
+  })
+
+  it('links the pull requests of the git host and shows any other address as text', () => {
+    const pr = (title: string, prUrl: string) => slice('in_review', false, { key: title, title, prUrl })
+    load({ slices: [pr('Safe', 'https://git.example.com/pr/2'), pr('Foreign', 'https://other.example.com/pr/3'), pr('Script', 'javascript:alert(1)')] })
+    expect(render()).toMatch(/href="https:\/\/git\.example\.com\/pr\/2" target="_blank" rel="noopener noreferrer"/)
+    expect(render()).not.toMatch(/href="(https:\/\/other|javascript)/)
+    expect(text()).toContain('Foreign: https://other.example.com/pr/3')
+    expect(text()).toContain('Script: javascript:alert(1)')
+  })
+
+  it('counts the open questions under the step and links each marked point to its field', () => {
+    load({ documents: docs({
+      files: [file('spec.md', 'A [NEEDS CLARIFICATION: how `long`?] and [NEEDS CLARIFICATION: how many?]')],
+      questions: [{ line: 1, question: 'how `long`?' }, { line: 1, question: 'how many?' }],
+    }) })
+    expect(text()).toContain('Description 2 questions open')
+    expect(render()).toMatch(/<mark>Not decided: how <code>long<\/code>\?<a href="#answer-0"[^>]*>Question 1<\/a><\/mark>/)
+    expect(render()).toContain('href="#answer-1"')
+    expect(render()).toContain('id="answer-1"')
   })
 
   it('never links a foreign pull request address', () => {

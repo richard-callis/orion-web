@@ -3,6 +3,7 @@
  * no HTML, no images, links only to the configured git host. Everything else is shown as text, never hidden,
  * and each undecided point is marked where it stands.
  */
+import { isValidElement, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
@@ -100,8 +101,19 @@ const STYLE = 'text-[15px] leading-relaxed text-text-primary wrap-anywhere space
 
 const decoded = (url: string) => { try { return decodeURI(url) } catch { return url } }
 
-export function SafeMarkdown({ text, gitOrigin }: { text: string; gitOrigin: string | null }) {
+/** The words of rendered children, and of a question or a marked point without its opening and markdown signs. */
+const wordsOf = (node: ReactNode): string => Array.isArray(node) ? node.map(wordsOf).join('')
+  : isValidElement<{ children?: ReactNode }>(node) ? wordsOf(node.props.children) : typeof node === 'string' ? node : ''
+const bare = (s: string) => s.replace(/^(Not decided:?|\[NEEDS\s+CLARIFICATION:?)|\]$/gi, '').replace(/[`*_~\\\s\p{Cc}\p{Cf}]/gu, '')
+
+export function SafeMarkdown({ text, gitOrigin, asks = [] }: { text: string; gitOrigin: string | null; asks?: string[] }) {
   const components: Components = {
+    // An undecided point whose question has a field on the page leads to it.
+    mark: ({ children }) => {
+      const point = bare(wordsOf(children)), n = asks.findIndex(q => bare(q) === point)
+      const go = () => document.getElementById(`answer-${n}`)?.focus()
+      return <mark>{children}{n >= 0 && <a href={`#answer-${n}`} onClick={e => { e.preventDefault(); go() }} className="ml-2 text-xs underline">Question {n + 1}</a>}</mark>
+    },
     // A file's headings sit below the page's own h1 and the file's h2.
     h1: 'h3', h2: 'h4', h3: 'h5', h4: 'h6', h5: 'h6',
     // A task list's box is text, not a form control.
