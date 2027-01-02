@@ -1,14 +1,63 @@
 /**
- * POST /api/internal/encryption/rotate — Re-encrypt all secrets with a new key.
+ * POST /api/internal/encryption/rotate — Re-encrypt the values below with a new key.
  *
- * Internal-only endpoint (Docker network). Requires Authorization: Bearer <key>.
- * Safe to retry — each record is independent. Encrypted values auto-pass through.
+ * Internal-only endpoint (Docker network). Requires Authorization: Bearer <ORION_ROTATION_TOKEN>.
+ * Body: { key, previousKey? }, each base64 of 32 bytes.
+ *
+ * One transaction, all or nothing: a value no known key can read is reported (409) and nothing
+ * changes. A value already under `key` is left as it is, so the call is safe to repeat.
+ * Not rotated, as they are minted again when unreadable: EnvironmentGitCredential.secret, FactoryRepoKey.secret.
+ * Web and worker keep writing with the old key until they restart, so:
+ *   1. POST { key: NEW }
+ *      Do step 2 at once: until then neither process reads rotated values. To go back: POST { key: OLD, previousKey: NEW }
+ *   2. set ORION_ENCRYPTION_KEY=NEW, recreate web and worker (docker compose up -d orion orion-worker;
+ *      `restart` does not reload .env)
+ *   3. POST { key: NEW, previousKey: OLD }
+ * Keep OLD while any database dump made before step 3 succeeded exists; after restoring one, repeat step 3.
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { timingSafeEqual } from 'crypto'
 import { prisma } from '@/lib/db'
-import { decrypt, encryptWithKey } from '@/lib/encryption'
+import { decryptWithKey, encryptWithKey, PREFIX } from '@/lib/encryption'
 import { logAudit } from '@/lib/audit'
+import type { Prisma } from '@prisma/client'
+
+// An unprefixed value is legacy plaintext to encrypt, not a secret to skip, or damage to report.
+type Plain = 'encrypt' | 'skip' | 'report'
+// The largest table first, so row locks on the small, busy ones are held only briefly.
+const COLUMNS: Array<[table: string, idColumn: string, column: string, plain: Plain]> = [
+  ['FactoryTranscript', 'id', 'wrappedKey', 'report'], // only the wrapping: the data key and object stay
+  ['Environment', 'id', 'gatewayToken', 'encrypt'],
+  ['Environment', 'id', 'kubeconfig', 'encrypt'],
+  ['Environment', 'id', 'federationToken', 'encrypt'],
+  ['ExternalModel', 'id', 'apiKey', 'encrypt'],
+  ['WebhookTrigger', 'id', 'secret', 'skip'],
+  ['User', 'id', 'totpSecretEncrypted', 'skip'], ['User', 'id', 'totpRecoveryCodesEncrypted', 'skip'],
+  ['User', 'id', 'githubTokenEncrypted', 'skip'], ['Agent', 'id', 'mcpToken', 'skip'],
+  ['SystemSetting', 'key', 'value', 'skip'],
+]
+const PAGE = 1000
+const TRANSACTION = { maxWait: 15_000, timeout: 120_000 } // Prisma's 5 s is too short for 100,000 rows
+
+const isKey = (v: unknown): v is string => typeof v === 'string' && Buffer.from(v, 'base64').byteLength === 32
+
+function opens(value: string, key: string): string | undefined {
+  try { return decryptWithKey(value, key) } catch { return undefined }
+}
+
+/** The value under `newKey`; null if there is nothing to write; undefined if no key reads it. */
+function rewrap(value: string, plain: Plain, newKey: string, oldKeys: string[]): string | null | undefined {
+  if (!value.startsWith(PREFIX)) {
+    if (plain === 'encrypt') return encryptWithKey(value, newKey)
+    return plain === 'skip' ? null : undefined
+  }
+  if (opens(value, newKey) !== undefined) return null
+  for (const key of oldKeys) {
+    const text = opens(value, key)
+    if (text !== undefined) return encryptWithKey(text, newKey)
+  }
+  return undefined
+}
 
 export async function POST(req: NextRequest) {
   // MAJOR fix: previously authenticated with ORION_ENCRYPTION_KEY itself.
@@ -39,121 +88,73 @@ export async function POST(req: NextRequest) {
   }
 
   // Validate new key format: must be base64-encoded 32 bytes
-  let newKeyBuf: Buffer
-  try {
-    newKeyBuf = Buffer.from(newKeyBase64, 'base64')
-    if (newKeyBuf.byteLength !== 32) {
-      return NextResponse.json(
-        { error: 'key must be base64-encoded 32 bytes — run: node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'base64\'))"' },
-        { status: 400 }
-      )
-    }
-  } catch {
-    return NextResponse.json({ error: 'invalid base64 in body.key' }, { status: 400 })
+  if (!isKey(newKeyBase64)) {
+    return NextResponse.json(
+      { error: 'key must be base64-encoded 32 bytes — run: node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'base64\'))"' },
+      { status: 400 }
+    )
   }
+  const previousKey: unknown = (body as any).previousKey
+  if (previousKey !== undefined && !isKey(previousKey)) {
+    return NextResponse.json({ error: 'previousKey must be base64-encoded 32 bytes' }, { status: 400 })
+  }
+  // Read raw, past the Prisma extension: it turns a value it cannot decrypt into null.
+  const oldKeys = [process.env.ORION_ENCRYPTION_KEY, previousKey].filter(isKey)
 
   let migrated = 0
+  let failed = 0
   const errors: Array<{ model: string; id: string; field: string; error: string }> = []
+  let at = 'start' // the table and column in work, for the log
 
-  // ── Migrate Environment fields ──────────────────────────────────────
-  const environments = await prisma.environment.findMany({
-    select: { id: true, gatewayToken: true, kubeconfig: true },
-  })
-
-  for (const env of environments) {
-    const updates: Record<string, string> = {}
-
-    if (env.gatewayToken) {
-      try {
-        const plaintext = env.gatewayToken  // already decrypted by the Prisma extension
-        updates.gatewayToken = encryptWithKey(plaintext, newKeyBase64)
-        migrated++
-      } catch (e) {
-        console.error('Key rotation error [Environment.gatewayToken]:', e)
-        errors.push({ model: 'Environment', id: env.id, field: 'gatewayToken', error: 'Key rotation failed' })
+  async function rotate(tx: Prisma.TransactionClient, [table, idColumn, column, plain]: (typeof COLUMNS)[number]) {
+    at = `${table}.${column}`
+    const json = table === 'SystemSetting'
+    const read = json ? `"${column}" #>> '{}'` : `"${column}"`
+    let after = ''
+    for (;;) {
+      const rows = await tx.$queryRawUnsafe<Array<{ id: string; value: string }>>(
+        `SELECT "${idColumn}" AS id, ${read} AS value FROM "${table}" WHERE "${idColumn}" > $1 AND ${read} <> '' ORDER BY "${idColumn}" LIMIT ${PAGE} FOR NO KEY UPDATE`,
+        after,
+      )
+      if (rows.length === 0) return
+      const ids: string[] = []
+      const values: string[] = []
+      for (const row of rows) {
+        const next = rewrap(row.value, plain, newKeyBase64!, oldKeys)
+        if (next === undefined) {
+          failed++
+          if (errors.length < 20) errors.push({ model: table, id: row.id, field: column, error: 'Cannot be read with any given key' })
+        } else if (next !== null) {
+          ids.push(row.id)
+          values.push(next)
+        }
       }
-    }
-
-    if (env.kubeconfig) {
-      try {
-        const plaintext = env.kubeconfig  // already decrypted by the Prisma extension
-        updates.kubeconfig = encryptWithKey(plaintext, newKeyBase64)
-        migrated++
-      } catch (e) {
-        console.error('Key rotation error [Environment.kubeconfig]:', e)
-        errors.push({ model: 'Environment', id: env.id, field: 'kubeconfig', error: 'Key rotation failed' })
+      if (ids.length > 0) {
+        await tx.$executeRawUnsafe(
+          `UPDATE "${table}" AS t SET "${column}" = ${json ? 'to_jsonb(v.next)' : 'v.next'} FROM unnest($1::text[], $2::text[]) AS v(id, next) WHERE t."${idColumn}" = v.id`,
+          ids, values,
+        )
       }
-    }
-
-    if (Object.keys(updates).length > 0) {
-      await prisma.environment.update({ where: { id: env.id }, data: updates })
+      migrated += ids.length
+      after = rows[rows.length - 1].id
     }
   }
 
-  // ── Migrate Environment.federationToken ────────────────────────────
-  const envsWithFedToken = await prisma.environment.findMany({
-    where: { federationToken: { not: null } },
-    select: { id: true, federationToken: true },
-  })
-  for (const env of envsWithFedToken) {
-    // Reads are decrypted by the encryption middleware (legacy plaintext passes
-    // through), so every stored token is re-encrypted under the new key.
-    if (!env.federationToken) continue
-    try {
-      const plaintext = env.federationToken  // already decrypted by the Prisma extension
-      await prisma.environment.update({ where: { id: env.id }, data: { federationToken: encryptWithKey(plaintext, newKeyBase64) } })
-      migrated++
-    } catch (e) {
-      console.error('Key rotation error [Environment.federationToken]:', e)
-      errors.push({ model: 'Environment', id: env.id, field: 'federationToken', error: 'Key rotation failed' })
-    }
-  }
-
-  // ── Migrate ExternalModel.apiKey ────────────────────────────────────
-  const extModels = await prisma.externalModel.findMany({
-    select: { id: true, apiKey: true, name: true },
-  })
-
-  for (const ext of extModels) {
-    if (ext.apiKey) {
-      try {
-        const plaintext = ext.apiKey  // already decrypted by the Prisma extension
-        const encrypted = encryptWithKey(plaintext, newKeyBase64)
-        await prisma.externalModel.update({ where: { id: ext.id }, data: { apiKey: encrypted } })
-        migrated++
-      } catch (e) {
-        console.error('Key rotation error [ExternalModel.apiKey]:', e)
-        errors.push({ model: 'ExternalModel', id: ext.id, field: 'apiKey', error: 'Key rotation failed' })
-      }
-    }
-  }
-
-  // ── Migrate WebhookTrigger.secret ──────────────────────────────────
-  const triggers = await prisma.webhookTrigger.findMany({ select: { id: true, secret: true } })
-  for (const trigger of triggers) {
-    if (!trigger.secret?.startsWith('enc:v1:')) continue
-    try {
-      const plaintext = decrypt(trigger.secret, 'WebhookTrigger.secret')
-      await prisma.webhookTrigger.update({ where: { id: trigger.id }, data: { secret: encryptWithKey(plaintext, newKeyBase64) } })
-      migrated++
-    } catch (e) {
-      console.error('Key rotation error [WebhookTrigger.secret]:', e)
-      errors.push({ model: 'WebhookTrigger', id: trigger.id, field: 'secret', error: 'Key rotation failed' })
-    }
-  }
-
-  // ── Migrate SystemSetting encrypted values ──────────────────────────
-  const settings = await prisma.systemSetting.findMany()
-  for (const setting of settings) {
-    const val = String(setting.value ?? '')
-    if (!val.startsWith('enc:v1:')) continue
-    try {
-      const plaintext = decrypt(val, `SystemSetting.${setting.key}`)
-      await prisma.systemSetting.update({ where: { key: setting.key }, data: { value: encryptWithKey(plaintext, newKeyBase64) } })
-      migrated++
-    } catch (e) {
-      console.error('Key rotation error [SystemSetting]:', e)
-      errors.push({ model: 'SystemSetting', id: setting.key, field: 'value', error: 'Key rotation failed' })
+  const unreadable = new Error('unreadable values') // thrown to roll back
+  let broken = false
+  try {
+    await prisma.$transaction(async tx => {
+      for (const column of COLUMNS) await rotate(tx, column)
+      if (failed > 0) throw unreadable
+    }, TRANSACTION)
+  } catch (e) {
+    migrated = 0
+    if (e !== unreadable) {
+      broken = true
+      // The codes or name only: a database message can quote a row.
+      const { code, name } = e as { code?: string; name?: string }
+      const sqlState = (e as any)?.meta?.driverAdapterError?.cause?.originalCode
+      console.error(`Key rotation rolled back at ${at}: ${code ?? name}${sqlState ? ` (${sqlState})` : ''}`)
     }
   }
 
@@ -162,13 +163,20 @@ export async function POST(req: NextRequest) {
     userId: 'system',
     action: 'encryption_key_rotation',
     target: 'system:encryption',
-    detail: { migrated, failed: errors.length },
+    detail: { migrated, failed, rolledBack: broken || failed > 0 },
   }).catch(() => {})
 
+  if (broken) {
+    return NextResponse.json({ error: 'Key rotation failed and was rolled back. Keep the old key, see the web container\'s log and run it again.' }, { status: 500 })
+  }
+  const restartNeeded = failed === 0 && !Buffer.from(process.env.ORION_ENCRYPTION_KEY ?? '', 'base64').equals(Buffer.from(newKeyBase64, 'base64'))
   return NextResponse.json({
     migrated,
-    failed: errors.length,
-    errors: errors.slice(0, 20),
-    message: `Re-encryption complete: ${migrated} fields migrated, ${errors.length} errors`,
-  })
+    failed,
+    errors,
+    restartNeeded,
+    message: failed > 0
+      ? `Nothing was changed: ${failed} value(s) cannot be read (at most 20 are listed). If an earlier key wrote them, pass it as previousKey; otherwise set those values again or clear them, then retry. Keep the old key.`
+      : `Re-encryption complete: ${migrated} fields migrated${restartNeeded ? '. This process still uses the old key: set ORION_ENCRYPTION_KEY to the new key, recreate web and worker, then call again with previousKey set to the old key. Keep the old key.' : ''}`,
+  }, { status: failed > 0 ? 409 : 200 })
 }
