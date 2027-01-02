@@ -33,6 +33,17 @@ describe('SafeMarkdown', () => {
     expect(html).toContain('<a href="https://git.example.com/x"')
   })
 
+  it('keeps a bare address whole when it holds markdown signs or a host without a dot', () => {
+    const url = 'https://git.example.com/src/__tests__/a~b~c.ts'
+    expect(render(url)).toContain(`<a href="${url}"`)
+    expect(render(url)).toContain(`>${url}</a>`)
+    expect(render('https://x.example.com/__tests__/a.ts')).toContain('<p>https://x.example.com/__tests__/a.ts</p>')
+    const local = createElement(SafeMarkdown, { text: 'http://git:3000/pr/1', gitOrigin: 'http://git:3000' })
+    expect(renderToStaticMarkup(local)).toContain('<a href="http://git:3000/pr/1"')
+    // A long list is many short paragraphs, not one slow one.
+    expect(render(`${'- [ ] T001 write the next part\n'.repeat(700)}- ${url}`)).toContain(`>${url}</a>`)
+  })
+
   it('hides nothing that markdown would drop', () => {
     const html = render('text[^1]\n\n[//]: # (hidden words)\n\n[^2]: unused note\n\n<!-- a comment -->')
     for (const shown of ['[^1]', 'hidden words', 'unused note', 'a comment']) expect(html).toContain(shown)

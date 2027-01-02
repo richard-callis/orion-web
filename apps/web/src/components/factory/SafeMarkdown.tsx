@@ -49,11 +49,16 @@ function join(nodes: Node[]) {
   return nodes
 }
 
-/** A security limit: after an unclosed `[`, GFM's first search for bare addresses walks back over the whole paragraph at every word. Its later pass over the text still links them. */
+/** A security limit: after an unclosed `[`, GFM's first search for bare addresses walks back over the whole paragraph at every word. Its later pass over the text still links most, but not past markdown signs (`__tests__`) or on a host without a dot, so only slow files go without the first. */
 function noAddressSearch(this: { data(): object }) {
   const data: { micromarkExtensions?: object[] } = this.data()
   data.micromarkExtensions = [...data.micromarkExtensions ?? [], { disable: { null: ['emailAutolink', 'protocolAutolink', 'wwwAutolink'] } }]
 }
+
+/** Ends of lines after which a new paragraph starts: a blank line or a list item follows. */
+const PARAGRAPH_END = /(?:\r\n|\n|\r(?!\n))(?=[ \t]*[\r\n]| {0,3}[-*+][ \t]+\S)/
+/** That search takes up to about 2.5 ns times the square of a paragraph's length after its first `[`: half a second for the file at most. */
+const slowAddressSearch = (text: string) => text.split(PARAGRAPH_END).reduce((sum, p) => sum + (p.includes('[') ? (p.length - p.indexOf('[')) ** 2 : 0), 0) > 200_000_000
 
 /** Shows what markdown would drop (link definitions, unused footnotes, titles) and marks undecided points. */
 function showAll() {
@@ -112,7 +117,7 @@ export function SafeMarkdown({ text, gitOrigin }: { text: string; gitOrigin: str
   // urlTransform keeps the address as written so it can be shown; only `a` above uses one.
   return (
     <div className={STYLE}>
-      <ReactMarkdown remarkPlugins={[remarkGfm, noAddressSearch, showAll]} components={components} urlTransform={url => url}>{text.replace(/^\uFEFF/, '')}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={slowAddressSearch(text) ? [remarkGfm, noAddressSearch, showAll] : [remarkGfm, showAll]} components={components} urlTransform={url => url}>{text.replace(/^\uFEFF/, '')}</ReactMarkdown>
     </div>
   )
 }
