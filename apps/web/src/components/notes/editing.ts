@@ -2,22 +2,33 @@ import { apiFetch, ApiError, errorMessage } from '@/lib/api'
 import { holdBack } from '@/lib/hold-back'
 import type { Note } from './wiki'
 
-export interface Draft { id: string; title: string; content: string; folder: string }
+export interface Draft { id: string; title: string; content: string; folder: string; labels: string }
 export interface Editing { draft: Draft; saved: Draft; at: string; moving?: boolean; busy?: boolean; error?: string; theirs?: Note; gone?: boolean }
 
-export const toDraft = ({ id, title, content, folder }: Note): Draft => ({ id, title, content, folder })
-const FIELDS = ['title', 'content', 'folder'] as const
-export const edited = (e: Editing) => FIELDS.filter(f => e.draft[f] !== e.saved[f])
+export const toDraft = ({ id, title, content, folder, tags }: Note): Draft =>
+  ({ id, title, content, folder, labels: Array.isArray(tags) ? tags.join(', ') : '' })
+/** The labels as they are stored: tags. */
+const tagsOf = (labels: string) => [...new Set(labels.split(',').map(l => l.trim()).filter(Boolean))]
+const sameLabels = (a: string, b: string) => JSON.stringify(tagsOf(a)) === JSON.stringify(tagsOf(b))
+const FIELDS = ['title', 'content', 'folder', 'labels'] as const
+export const edited = (e: Editing) => FIELDS.filter(f => f === 'labels' ? !sameLabels(e.draft[f], e.saved[f]) : e.draft[f] !== e.saved[f])
 // A page deleted elsewhere is stored nowhere: all of its text is unsaved.
 export const unsaved = (e: Editing | null) => !!e && (!!e.gone || edited(e).length > 0)
-const same = (a: Omit<Draft, 'id'>, b: Omit<Draft, 'id'>) =>
-  a.title.trim() === b.title.trim() && a.content === b.content && a.folder === b.folder
+// Labels count only when they were changed here: otherwise they are not sent.
+const same = (a: Draft, b: Draft, labels: boolean) =>
+  a.title.trim() === b.title.trim() && a.content === b.content && a.folder === b.folder && (!labels || sameLabels(a.labels, b.labels))
 
-/** What the server would refuse (UpdateNoteSchema), in plain words. */
-export function problem({ title, content }: { title: string; content: string }) {
+/** What the server would refuse (UpdateNoteSchema), in plain words. `labels` only when they are sent. */
+export function problem({ title, content, labels }: { title: string; content: string; labels?: string }) {
   if (!title.trim()) return { field: 'title', message: 'Give the page a title' } as const
   if (content.length > 50_000) return { field: 'content', message: 'The text is longer than 50,000 characters' } as const
+  const tags = tagsOf(labels ?? '')
+  if (tags.length > 10) return { field: 'labels', message: 'A page can have 10 labels at most' } as const
+  if (tags.some(t => t.length > 50)) return { field: 'labels', message: 'A label is longer than 50 characters' } as const
 }
+/** The problem of what a save would send: a new page sends everything. */
+export const draftProblem = (e: Editing) =>
+  problem({ ...e.draft, labels: !e.draft.id || e.gone || edited(e).includes('labels') ? e.draft.labels : '' })
 
 /**
  * Creates a new page, or sends the changed fields with the version they were made on (`at`), so that
@@ -25,20 +36,25 @@ export function problem({ title, content }: { title: string; content: string }) 
  */
 export async function saveDraft(open: Editing, at: string, again = true): Promise<{ note?: Note; theirs?: Note; gone?: boolean; error?: string }> {
   const { draft, saved } = open
-  const wrong = problem(draft)
+  const wrong = draftProblem(open)
   if (wrong) return { error: wrong.message }
-  const all = { title: draft.title, content: draft.content, folder: draft.folder.trim() || 'General' }
-  const patch = Object.fromEntries(edited(open).map(f => [f, all[f]]))
-  const body = draft.id ? { ...patch, ifUpdatedAt: at } : all
+  const tags = tagsOf(draft.labels)
+  const all = { title: draft.title, content: draft.content, folder: draft.folder.trim() || 'General', tags }
+  const changed = edited(open)
+  const patch = Object.fromEntries(changed.map(f => f === 'labels' ? ['tags', tags] : [f, all[f]]))
+  const labelled = changed.includes('labels')
+  const body = draft.id ? { ...patch, ifUpdatedAt: at } : { ...all, tags: tags.length ? tags : undefined }
   try {
     return { note: await apiFetch<Note>(draft.id ? `/api/notes/${draft.id}` : '/api/notes', { method: draft.id ? 'PUT' : 'POST', body }) }
   } catch (e) {
     if (draft.id && e instanceof ApiError && e.status === 404) return { gone: true }
     const theirs = e instanceof ApiError && e.status === 409 ? (e.body as { note?: Note }).note : undefined
     if (!theirs) return { error: errorMessage(e) }
-    if (same(theirs, { ...saved, ...patch })) return { note: theirs } // stored already: the reply was lost
+    const stored = toDraft(theirs)
+    const sent = { ...saved, ...patch, labels: labelled ? draft.labels : saved.labels }
+    if (same(stored, sent, labelled)) return { note: theirs } // stored already: the reply was lost
     // Only the version moved (a pin, a tag): sent again, and still checked in the update itself.
-    if (again && same(theirs, saved)) return saveDraft(open, theirs.updatedAt, false)
+    if (again && same(stored, saved, labelled)) return saveDraft(open, theirs.updatedAt, false)
     return { theirs }
   }
 }
@@ -134,6 +150,8 @@ export function editingSession({ confirm, merge, onChange, select, refresh, anno
   return {
     stop,
     save,
+    /** The page was deleted here: its editor closes without a question. */
+    deleted(id: string) { if (current?.draft.id === id) set(null) },
     go: (id: string | null) => void guard(() => select(id)),
     cancel: () => void guard(() => {}),
     edit(note: Note, moving?: boolean) {
@@ -143,12 +161,12 @@ export function editingSession({ confirm, merge, onChange, select, refresh, anno
     },
     /** A new page is stored only when it is saved. */
     create: () => void guard(() => {
-      const draft: Draft = { id: '', title: 'Untitled page', content: '', folder: 'General' }
+      const draft: Draft = { id: '', title: 'Untitled page', content: '', folder: 'General', labels: '' }
       set({ draft, saved: draft, at: '' })
     }),
     change(draft: Draft) {
       if (!current) return
-      const fixed = problem(current.draft) && !problem(draft) // the error no longer applies
+      const fixed = draftProblem(current) && !draftProblem({ ...current, draft }) // the error no longer applies
       set({ ...current, draft, error: fixed ? undefined : current.error })
     },
   }

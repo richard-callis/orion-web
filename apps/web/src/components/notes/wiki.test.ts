@@ -19,7 +19,7 @@ import NotesPage from '@/app/(app)/notes/page'
 import { WikiEditor, WikiList, WikiPage, type Note } from './wiki'
 import { WikiText } from './WikiText'
 import { listenForBack } from '@/lib/hold-back'
-import { askDelete, editingSession, problem, saveDraft, toDraft, watchLeaving, type Editing } from './editing'
+import { askDelete, editingSession, problem, saveDraft, toDraft, unsaved, watchLeaving, type Draft, type Editing } from './editing'
 import { swrFetcher } from '@/lib/api'
 
 const page = (id: string, over: Partial<Note> = {}): Note =>
@@ -36,7 +36,8 @@ const opened = toDraft(page('1', { content: 'old' }))
 const session = (over: Partial<Editing> = {}): Editing => ({ draft: { ...opened, content: 'unsaved words' }, saved: opened, at: '2027-01-01T00:00:00.000Z', ...over })
 const editor = (over: Partial<Editing> = {}, on: { onSave?: (at?: string) => void; onCancel?: () => void } = {}) => {
   buttons.length = 0
-  return renderToStaticMarkup(createElement(WikiEditor, { session: session(over), preview: () => null, onChange: noop, onSave: noop, onCancel: noop, ...on }))
+  return renderToStaticMarkup(createElement(WikiEditor, { session: session(over), folders: ['Services', 'How to'], preview: () => null,
+    onChange: noop, onSave: noop, onCancel: noop, onWiki: noop, onDelete: noop, ...on }))
 }
 const click = (label: string) => buttons.find(b => [b.children].flat().includes(label))!.onClick()
 const tick = () => new Promise(r => setTimeout(r))
@@ -166,6 +167,14 @@ describe('Wiki', () => {
     expect(editor({ busy: true }, { onCancel })).toMatch(/readOnly="".*Saving…<\/p>.*aria-disabled="true"[^>]*>Cancel.*aria-disabled="true".*Saving…<\/button>/)
     click('Cancel')
     expect(onCancel).not.toHaveBeenCalled()
+  })
+
+  it('lays out the editing page, with the folders there are and none that does not exist', () => {
+    const html = editor()
+    expect(html).toMatch(/You are here.*>Edit<.*>Edit the page<\/h1>.*Title.*Folder.*Labels.*Write.*Preview.*Changed, not saved.*Linking.*Delete the page/)
+    expect([...html.matchAll(/<option value="([^"]*)"/g)].map(m => m[1])).toEqual(['General', 'How to', 'Services', ''])
+    expect(html).not.toMatch(/No folder|offers pages|when you follow|broken/)
+    expect(editor({ draft: { ...opened, id: '' } })).not.toContain('Delete the page')
   })
 
   it('blocks editing and deleting while the page is deleted', () => {
@@ -388,6 +397,46 @@ describe('Wiki: unsaved text', () => {
     expect(send.mock.calls[2][0]).toBe('/api/notes')
     expect(body(2)).toEqual({ title: 'Page 1', content: 'old', folder: 'How to' })
     expect(select).toHaveBeenLastCalledWith('2')
+  })
+
+  it('counts a changed folder or label as unsaved, and sends it alone', async () => {
+    const labelled = toDraft(page('1', { content: 'old', tags: ['storage', 'lab'] }))
+    const of = (over: Partial<Draft>) => session({ saved: labelled, draft: { ...labelled, ...over } })
+    for (const [over, sent] of [[{ folder: 'Services' }, { folder: 'Services' }], [{ labels: 'storage, , new, new' }, { tags: ['storage', 'new'] }],
+      [{ labels: '' }, { tags: [] }], [{ folder: 'A new folder' }, { folder: 'A new folder' }], [{ folder: ' ' }, { folder: 'General' }],
+      [{ content: 'words' }, { content: 'words' }]] as const) {
+      expect(unsaved(of(over))).toBe(true)
+      const { body } = server(reply(200, page('1')))
+      await saveDraft(of(over), 'at') // only a content change leaves the labels as they are stored
+      expect(body(0)).toEqual({ ...sent, ifUpdatedAt: 'at' })
+    }
+    expect(unsaved(of({ labels: 'storage,lab, ' }))).toBe(false)
+  })
+
+  it('refuses too many labels only when they are sent, and keeps them on a new page', async () => {
+    const many = toDraft(page('1', { tags: Array.from({ length: 11 }, (_, i) => `l${i}`) }))
+    server(reply(200, page('1')))
+    expect((await saveDraft(session({ saved: many, draft: { ...many, content: 'words' } }), 'at')).note).toBeDefined()
+    expect((await saveDraft(session({ saved: many, draft: { ...many, labels: `${many.labels}, x` } }), 'at')).error).toContain('10 labels')
+    expect(problem({ title: 'a', content: '', labels: 'x'.repeat(51) })?.field).toBe('labels')
+    const { body } = server(reply(201, page('2')))
+    await saveDraft(session({ draft: { ...opened, id: '', labels: 'lab' } }), '')
+    expect(body(0).tags).toEqual(['lab'])
+  })
+
+  it('does not write over labels changed elsewhere without asking', async () => {
+    const theirs = page('1', { content: 'old', tags: ['theirs'], updatedAt: '2027-01-02T00:00:00.000Z' })
+    server(reply(409, { note: theirs }))
+    expect(await saveDraft(session({ draft: { ...opened, labels: 'mine' } }), 'at')).toEqual({ theirs })
+  })
+
+  it('closes the editor of a page deleted here, without a question', () => {
+    const { edits, open, shown, confirm } = editing()
+    open()
+    edits.deleted('2')
+    expect(shown()).not.toBeNull()
+    edits.deleted('1')
+    expect([shown(), confirm.mock.calls.length]).toEqual([null, 0])
   })
 
   it('takes the login page of an expired session for a failure', async () => {

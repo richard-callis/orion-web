@@ -1,11 +1,11 @@
 'use client'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeft, Box, Check, FileText, Flag, MoreHorizontal, Pencil } from 'lucide-react'
+import { ArrowLeft, Box, Check, FileText, Flag, MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
 import { ErrorBanner } from '@/components/ui/ErrorBanner'
 import { parseWikilinks } from '@/lib/wiki-links'
-import { edited, problem, unsaved, type Draft, type Editing } from './editing'
+import { draftProblem, edited, unsaved, type Draft, type Editing } from './editing'
 
-export interface Note { id: string; title: string; content: string; folder: string; pinned: boolean; updatedAt: string }
+export interface Note { id: string; title: string; content: string; folder: string; pinned: boolean; updatedAt: string; tags?: unknown }
 
 const CARD = 'rounded-lg border border-border-subtle bg-bg-card'
 const BTN = 'inline-flex min-h-11 items-center gap-2 rounded-md border border-border-visible bg-bg-raised px-3.5 text-sm font-medium'
@@ -13,8 +13,12 @@ const ICON = 'flex size-11 cursor-pointer list-none items-center justify-center 
 const ROW = 'flex min-h-11 w-full items-center gap-2 rounded-md pr-2.5 text-left hover:bg-bg-raised'
 const NOTICE = 'grid gap-2 rounded-lg border border-status-warning bg-status-warning/10 p-3 text-[13px]'
 const FIELD = 'min-h-11 w-full rounded-md border border-gray-500 bg-bg-page px-3 text-base text-text-primary md:text-sm'
+const LABEL = 'grid min-w-0 content-start gap-1.5 text-[13px] font-medium text-text-secondary'
+const HINT = 'text-xs font-normal text-text-muted'
+const SEG = 'inline-flex min-h-11 cursor-pointer items-center rounded-full px-3.5 text-[13px] has-checked:bg-[#0d2a35] has-checked:text-[#5fd0f5] has-checked:ring-1 has-checked:ring-inset has-checked:ring-accent has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent'
+const SIDE = `${CARD} px-5 py-[18px]`
 export const key = (title: string) => title.trim().replace(/\s+/g, ' ').toLowerCase()
-const folderOf = (n: Note) => n.folder.trim() || 'General'
+export const folderOf = (n: Note) => n.folder.trim() || 'General'
 const groupOf = (n: Note) => n.pinned ? '/pinned' : folderOf(n)
 const linked = (content: string) => parseWikilinks(content).map(l => key(l.title))
 
@@ -159,66 +163,136 @@ export function WikiPage({ note, notes, blocked, onBack, onOpen, onEdit, onPin, 
   )
 }
 
-export function WikiEditor({ session, preview, onChange, onSave, onCancel }: {
-  session: Editing; preview: (content: string) => ReactNode
-  onChange: (d: Draft) => void; onSave: (at?: string) => void; onCancel: () => void
+export function WikiEditor({ session, folders, blocked, preview, onChange, onSave, onCancel, onWiki, onDelete }: {
+  session: Editing; folders: string[]; blocked?: boolean; preview: (content: string) => ReactNode
+  onChange: (d: Draft) => void; onSave: (at?: string) => void; onCancel: () => void; onWiki: () => void; onDelete?: () => void
 }) {
   const { draft, saved, error, theirs, gone, moving, busy } = session
   const [previewing, setPreviewing] = useState(false)
+  const [naming, setNaming] = useState(false) // a new folder is being typed
   const section = useRef<HTMLElement>(null)
-  const label = 'grid gap-1.5 text-[13px] font-medium text-text-secondary'
-  const wrong = error ? problem(draft)?.field : undefined
+  const wrong = error ? draftProblem(session)?.field : undefined
   const title = useRef<HTMLInputElement>(null)
+  const folder = useRef<HTMLSelectElement>(null)
   // Not autoFocus: a confirm dialog that is closing would take the focus back, and "New page" twice keeps this editor.
-  useEffect(() => { setPreviewing(false); if (!moving) title.current?.focus() }, [saved, moving])
+  useEffect(() => { setPreviewing(false); setNaming(false); (moving ? folder : title).current?.focus() }, [saved, moving])
   const notice = useRef<HTMLDivElement>(null) // it opens below the fold
   useEffect(() => { notice.current?.scrollIntoView({ block: 'nearest' }) }, [theirs, gone, busy])
   const mine = edited(session).map(f => f === 'content' ? 'text' : f).join(', ')
   const mark = (field: string) => wrong === field ? { 'aria-invalid': true, 'aria-describedby': 'wiki-save-error' } : {}
   const again = (at?: string) => { section.current?.focus(); onSave(at) } // its button vanishes: keep the focus
+  const wait = busy || blocked
+  const name = draft.id ? saved.title : 'New page'
+  const heading = draft.id ? 'Edit the page' : 'New page'
+  const stored = saved.folder.trim() || 'General'
+  const current = draft.folder.trim() || 'General'
+  const choices = [...new Set(['General', stored, ...(naming ? [] : [current]), ...folders])].sort()
+  const pick = (value: string) => {
+    setNaming(!value)
+    onChange({ ...draft, folder: value === stored ? saved.folder : value })
+  }
   return (
-    <section ref={section} tabIndex={-1} aria-label="Edit the page" className={`${CARD} flex flex-col gap-3 p-4 [overflow-wrap:anywhere] md:p-5`}>
-      <label className={label}>Title<input ref={title} value={draft.title} maxLength={200} readOnly={busy} {...mark('title')}
-        onFocus={e => { if (!draft.id && draft.title === saved.title) e.target.select() }} onChange={e => onChange({ ...draft, title: e.target.value })} className={FIELD} /></label>
-      <label className={label}>Folder<input autoFocus={moving} value={draft.folder} maxLength={100} readOnly={busy} onChange={e => onChange({ ...draft, folder: e.target.value })} className={FIELD} /></label>
-      {previewing ? preview(draft.content) : (
-        <label className={label}>Text of the page
-          <textarea rows={14} spellCheck={false} value={draft.content} readOnly={busy} {...mark('content')} onChange={e => onChange({ ...draft, content: e.target.value })} className={`${FIELD} py-2.5 font-mono`} />
-        </label>
-      )}
-      {error && <div id="wiki-save-error"><ErrorBanner message={`Not saved: ${error}. Your text is still here.`} onRetry={() => again()} retryLabel="Try again" /></div>}
-      {theirs && (
-        <div ref={notice} role="alert" className={NOTICE}>
-          <p>Not saved: this page was changed elsewhere after you opened it. Your text is still here.</p>
-          <details>
-            <summary className="min-h-11 cursor-pointer content-center">See what is stored now</summary>
-            <p className="font-semibold">{theirs.title} · {theirs.folder}</p>
-            <pre tabIndex={0} role="region" aria-label="Text stored now" className="max-h-40 overflow-auto whitespace-pre-wrap font-mono">{theirs.content}</pre>
-          </details>
-          {mine && <p>Saving yours replaces only what you changed: {mine}.</p>}
-          <div className="flex flex-wrap gap-3">
-            <button onClick={() => again(theirs.updatedAt)} className={BTN}>Save mine over it</button>
-            <button onClick={onCancel} className={BTN}>Drop mine</button>
+    <section ref={section} tabIndex={-1} aria-label={heading} className="flex flex-col gap-4 [overflow-wrap:anywhere] md:gap-6">
+      <nav aria-label="You are here" className="hidden min-h-5 flex-wrap items-center gap-2 text-[13px] text-text-muted md:flex">
+        <button onClick={onWiki} className="hover:text-text-primary">Wiki</button><span aria-hidden>/</span>
+        {draft.id && <><button onClick={onCancel} className="text-left hover:text-text-primary">{name}</button><span aria-hidden>/</span></>}
+        <span aria-current="page" className="text-text-secondary">{draft.id ? 'Edit' : name}</span>
+      </nav>
+      <button onClick={draft.id ? onCancel : onWiki} className="-mt-2.5 -mb-3.5 flex min-h-11 items-center gap-1.5 self-start text-left text-sm text-text-secondary md:hidden">
+        <ArrowLeft aria-hidden size={16} className="shrink-0" />{draft.id ? name : 'All pages'}
+      </button>
+      <h1 className="text-[21px] font-semibold tracking-tight md:text-2xl">{heading}</h1>
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:gap-6">
+        {/* Below lg the two columns dissolve, and `order` puts the cards one under the other. */}
+        <div className="contents min-w-0 flex-1 lg:flex lg:flex-col lg:gap-6">
+          <div className={`${CARD} order-1 grid grid-cols-[minmax(0,1fr)] gap-3 p-5`}>
+            <label className={LABEL}>Title<input ref={title} value={draft.title} maxLength={200} readOnly={busy} {...mark('title')}
+              onFocus={e => { if (!draft.id && draft.title === saved.title) e.target.select() }} onChange={e => onChange({ ...draft, title: e.target.value })} className={FIELD} /></label>
+            <div className="grid grid-cols-[minmax(0,1fr)] gap-3 md:grid-cols-2">
+              <div className="grid min-w-0 content-start gap-3">
+                <label className={LABEL}>Folder
+                  <select ref={folder} aria-label="Folder" value={naming ? '' : current} disabled={busy} onChange={e => pick(e.target.value)} className={FIELD}>
+                    {choices.map(f => <option key={f} value={f}>{f}</option>)}
+                    <option value="">New folder…</option>
+                  </select>
+                </label>
+                {naming && (
+                  <div className="grid gap-1.5">
+                    <label className={LABEL}>New folder<input autoFocus value={draft.folder} maxLength={100} readOnly={busy} aria-describedby="wiki-folder-hint"
+                      onChange={e => onChange({ ...draft, folder: e.target.value })} className={FIELD} /></label>
+                    <p id="wiki-folder-hint" className={HINT}>Left blank, the page is saved in General.</p>
+                  </div>
+                )}
+              </div>
+              <label className={LABEL}>Labels<input value={draft.labels} placeholder="Separate with commas" readOnly={busy} {...mark('labels')}
+                onChange={e => onChange({ ...draft, labels: e.target.value })} className={FIELD} /></label>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div role="radiogroup" aria-label="Show" className="flex gap-2 py-1">
+                {['Write', 'Preview'].map(way => (
+                  <label key={way} className={`${SEG} bg-bg-raised text-text-secondary`}>
+                    <input type="radio" name="wiki-show" checked={previewing === (way === 'Preview')} onChange={() => setPreviewing(way === 'Preview')} className="sr-only" />{way}
+                  </label>
+                ))}
+              </div>
+              <span className="ml-auto hidden text-xs text-text-muted md:inline">Markdown. Two square brackets link to another page.</span>
+            </div>
+            {previewing ? preview(draft.content) : (
+              <textarea rows={14} aria-label="Text of the page" spellCheck={false} value={draft.content} readOnly={busy} {...mark('content')}
+                onChange={e => onChange({ ...draft, content: e.target.value })} className={`${FIELD} resize-y py-2.5 font-mono leading-relaxed md:text-[13px]`} />
+            )}
           </div>
-        </div>
-      )}
-      {gone && !busy && (
-        <div ref={notice} role="alert" className={NOTICE}>
-          <p>This page was deleted elsewhere. Your text is still here.</p>
-          <div className="flex flex-wrap gap-3">
-            <button onClick={() => again()} className={BTN}>Save as a new page</button>
-            <button onClick={onCancel} className={BTN}>Drop mine</button>
+          <div className="sticky bottom-0 z-[2] order-3 -mx-4 flex flex-col gap-2.5 bg-bg-sidebar px-4 py-3 md:static md:mx-0 md:flex-row md:flex-wrap md:items-center md:gap-3 md:bg-transparent md:p-0">
+            {error && <div id="wiki-save-error" className="md:basis-full"><ErrorBanner message={`Not saved: ${error}. Your text is still here.`} onRetry={() => again()} retryLabel="Try again" /></div>}
+            <p role="status" className="text-[13px] text-text-secondary md:flex-[1_1_160px]">{busy ? 'Saving…' : unsaved(session) ? 'Changed, not saved yet.' : ''}</p>
+            {/* aria-disabled, not disabled: the buttons keep the focus while they wait. */}
+            <button aria-disabled={busy} onClick={() => { if (!busy) onCancel() }} className={`${BTN} justify-center aria-disabled:opacity-60`}>Cancel</button>
+            <button aria-disabled={wait} onClick={() => { if (!wait) onSave() }} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-md bg-accent px-[18px] text-sm font-semibold text-on-accent aria-disabled:opacity-60">
+              <Check aria-hidden size={16} />{busy ? 'Saving…' : 'Save the page'}
+            </button>
           </div>
+          {/* Below the bar in the page, so that the sticky bar never covers them. */}
+          {theirs && (
+            <div ref={notice} role="alert" className={`${NOTICE} order-3`}>
+              <p>Not saved: this page was changed elsewhere after you opened it. Your text is still here.</p>
+              <details>
+                <summary className="min-h-11 cursor-pointer content-center">See what is stored now</summary>
+                <p className="font-semibold">{theirs.title} · {theirs.folder}</p>
+                {Array.isArray(theirs.tags) && theirs.tags.length > 0 && <p>Labels: {theirs.tags.join(', ')}</p>}
+                <pre tabIndex={0} role="region" aria-label="Text stored now" className="max-h-40 overflow-auto whitespace-pre-wrap font-mono">{theirs.content}</pre>
+              </details>
+              {mine && <p>Saving yours replaces only what you changed: {mine}.</p>}
+              <div className="flex flex-wrap gap-3">
+                <button onClick={() => again(theirs.updatedAt)} className={BTN}>Save mine over it</button>
+                <button onClick={onCancel} className={BTN}>Drop mine</button>
+              </div>
+            </div>
+          )}
+          {gone && !busy && (
+            <div ref={notice} role="alert" className={`${NOTICE} order-3`}>
+              <p>This page was deleted elsewhere. Your text is still here.</p>
+              <div className="flex flex-wrap gap-3">
+                <button onClick={() => again()} className={BTN}>Save as a new page</button>
+                <button onClick={onCancel} className={BTN}>Drop mine</button>
+              </div>
+            </div>
+          )}
         </div>
-      )}
-      <div className="flex flex-wrap items-center gap-3">
-        <p role="status" className="flex-[1_1_160px] text-[13px] text-text-secondary">{busy ? 'Saving…' : unsaved(session) ? 'Changed, not saved yet.' : ''}</p>
-        <button aria-pressed={previewing} onClick={() => setPreviewing(!previewing)} className={BTN}>Preview</button>
-        {/* aria-disabled, not disabled: the buttons keep the focus while they wait. */}
-        <button aria-disabled={busy} onClick={() => { if (!busy) onCancel() }} className={`${BTN} aria-disabled:opacity-60`}>Cancel</button>
-        <button aria-disabled={busy} onClick={() => { if (!busy) onSave() }} className="inline-flex min-h-11 items-center gap-2 rounded-md bg-accent px-3.5 text-sm font-semibold text-on-accent aria-disabled:opacity-60">
-          <Check aria-hidden size={16} />{busy ? 'Saving…' : 'Save the page'}
-        </button>
+        <div className="contents w-[300px] shrink-0 lg:sticky lg:top-6 lg:flex lg:flex-col lg:gap-4">
+          <div className={`${SIDE} order-2`}>
+            <h2 className="text-[15px] font-semibold">Linking</h2>
+            <p className="mt-1.5 text-[13px] text-text-secondary">Type the title of a page between two square brackets to link to it: [[Title of the page]].</p>
+          </div>
+          {draft.id && !gone && onDelete && (
+            <div className={`${SIDE} order-4`}>
+              <h2 className="text-[15px] font-semibold">Delete</h2>
+              <p className="mt-1.5 mb-3 text-[13px] text-text-secondary">The page is removed.</p>
+              <button aria-disabled={wait} onClick={() => { if (!wait) onDelete() }} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-[#6b2a2a] bg-[#331a1a] px-3.5 text-sm font-medium text-status-error aria-disabled:opacity-60">
+                <Trash2 aria-hidden size={16} />Delete the page
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </section>
   )
