@@ -197,13 +197,13 @@ async function storeAttempts(url: string, token: string, id: string, gateState: 
   await prisma.factoryTask.updateMany({ where: live, data: { ...(brief !== null && { brief }), attemptCount: attempts.length, completeness } })
 }
 
-/** Inserts a task's gate entries and findings. Entries are only ever added, so a stored row, purged or not, is never written again. True when there are entries and all are purged. */
+/** Inserts a task's gate entries and findings. Entries are only ever added, so a stored row, purged or not, is never written again. True when there are stored entries and all are purged. */
 async function storeRounds(taskId: string, rounds: unknown, found: Found): Promise<boolean> {
   if (!Array.isArray(rounds)) throw new Error(`malformed gate of task ${taskId}`)
   const scrub = scrubber(ownSecrets(), found)
   const text = (v: unknown, max?: number) => (typeof v === 'string' ? scrub(v, max) : null)
   const seen = new Map<string, number>()
-  let purged = 0
+  let purged = 0, live = 0
   for (const r of rounds as Json[]) {
     const round = int(r?.round)
     if (round === null) {
@@ -223,6 +223,7 @@ async function storeRounds(taskId: string, rounds: unknown, found: Found): Promi
       purged++
       continue
     }
+    live++
     const findings = (Array.isArray(r.findings) ? r.findings : []) as Json[]
     const usable = findings.filter(f => count(f?.id) !== null)
     if (usable.length < findings.length) console.error(`[factory-tasks] left out a finding without a usable id in task ${taskId}, entry ${entry}`)
@@ -231,7 +232,7 @@ async function storeRounds(taskId: string, rounds: unknown, found: Found): Promi
       file: text(f.file), line: int(f.line), title: text(f.title), body: text(f.body, 64_000),
     })), skipDuplicates: true })
   }
-  return rounds.length > 0 && purged === rounds.length
+  return purged > 0 && live === 0
 }
 
 /** Reads one task's gate. While the dispatcher serves none, the task is only marked. */
@@ -318,7 +319,7 @@ async function rereadTasks(url: string, token: string): Promise<void> {
     const wait = (completeness as Json).reread === 'pending' ? RETRY_SKIPPED_MS : RETRY_UNAVAILABLE_MS
     if (Date.now() >= (reread.get(id) ?? 0) + wait) {
       try {
-        await counted(id, found => storeAttempts(url, token, id, gateState, found, {}))
+        await counted(id, found => storeAttempts(url, token, id, (completeness as Json).reread === 'pending' ? gateState : null, found, {}))
       } catch (e) {
         if (e instanceof Unavailable) {
           rereadFrom = id // the next run starts after it, so it does not hold up the others

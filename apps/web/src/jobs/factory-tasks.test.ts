@@ -454,7 +454,7 @@ describe('factory gate sync', () => {
     row('t1').purgedAt = new Date()
     await old('t2')
     await rounds.createMany({ data: [{ taskId: 't2', entry: '1:review:2027-01-01T00:00:00Z:r1', purgedAt: new Date() }] })
-    serve('t2', entry())
+    serve('t2', entry(), entry({ round: null }))
     await run()
     expect([gateAsked(), rounds.rows.size, findings.rows.size, ...gateOf('t2')]).toEqual([['t2'], 1, 0, 'purged'])
     expect([...rounds.rows.values()][0]).not.toHaveProperty('verdict')
@@ -508,6 +508,17 @@ describe('factory gate sync', () => {
     expect(gateOf('a2')).toEqual(['captured'])
   })
 
+  it.each(['stop', 'on'] as const)('stops between two gates (%s)', async flag => {
+    await old('a1', 'a2'); onGate = () => { h[flag] = flag === 'stop' }
+    await run(); expect([gateAsked(), ...gateOf('a1')]).toEqual([['a2'], 'pending'])
+  })
+
+  it('asks for a captured gate once, however often its attempts are read again', async () => {
+    pages.set('', open('c1')); answers.set('t1', [404, {}]); serve('t1', entry())
+    await run(); await after(25 * HOUR); await after(25 * HOUR)
+    expect([asked('t1'), gateAsked().length, ...gateOf('t1')]).toEqual([3, 1, 'captured'])
+  })
+
   it('asks again at once for a failed gate when the list sends the task again', async () => {
     pages.set('', open('c1'))
     gates.set('t1', [500, {}])
@@ -537,11 +548,11 @@ describe('factory gate sync', () => {
     expect(gateOf('a1', 'a2')).toEqual(['captured', 'captured'])
   })
 
-  it('tries a failing gate again hourly, without holding up the others or losing the re-read mark', async () => {
+  it.each([[500, {}], [200, { state: 'open' }]])('tries a failing gate (%i) again hourly, without holding up the others or losing the re-read mark', async (code, body) => {
     await old('a1', 'a2')
     row('a2').completeness.reread = 'not available'
     answers.set('a2', [404, {}])
-    gates.set('a2', [500, {}])
+    gates.set('a2', [code, body])
     await run(); await later()
     expect([gateAsked(), ...gateOf('a1', 'a2')]).toEqual([['a2', 'a1'], 'captured', 'pending'])
     gates.clear()
