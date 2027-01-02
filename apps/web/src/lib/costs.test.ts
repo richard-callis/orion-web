@@ -1,0 +1,63 @@
+import { describe, expect, it, vi } from 'vitest'
+import { priceUsage, summarize, usd, type Price, type Usage } from './costs'
+
+const db = vi.hoisted(() => ({ agentTokenUsage: { findMany: vi.fn() }, externalModel: { findMany: vi.fn() } }))
+vi.mock('@/lib/db', () => ({ prisma: db }))
+vi.mock('@/lib/auth', () => ({ requireServiceAuth: vi.fn() }))
+
+const price = (id: string, over: Partial<Price> = {}): Price => ({ id, name: id, provider: 'openai', modelId: `${id}-name`, selfHosted: false, inputPricePer1M: 1, outputPricePer1M: 2, ...over })
+const MODELS = [price('paid'), price('local', { provider: 'ollama', selfHosted: true })]
+const now = new Date('2027-03-10T12:00:00Z')
+const row = (modelId: string | null, over: Partial<Usage> = {}): Usage => ({
+  agentId: 'a', modelId, taskId: null, inputTokens: 1e6, outputTokens: 1e6, recordedAt: now, agent: { name: 'Alpha', role: null, tokenBudgetDay: null, tokenBudgetMonth: 9e6 }, ...over,
+})
+
+describe('priceUsage', () => {
+  it('counts money, keeps a self-hosted price apart, and never prices the unknown at zero', () => {
+    expect(priceUsage(MODELS[0], 1e6, 1e6)).toEqual({ usd: 3, equivalent: 0, unpriced: 0 })
+    expect(priceUsage(MODELS[1], 1e6, 1e6)).toEqual({ usd: 0, equivalent: 3, unpriced: 0 })
+    expect(priceUsage(undefined, 5, 5)).toEqual({ usd: 0, equivalent: 0, unpriced: 10 })
+    expect(priceUsage(price('half', { outputPricePer1M: null }), 5, 5)).toEqual({ usd: 0, equivalent: 0, unpriced: 10 })
+    expect(usd(0.001)).toBe('less than $0.01')
+  })
+})
+
+describe('summarize', () => {
+  const rows = [row('ext:paid', { taskId: 't' }), row('paid-name'), row('ollama:local-name', { agentId: 'b' }), row('dispatcher'), row(null, { recordedAt: new Date('2027-02-28T23:59:59Z') })]
+  const s = summarize(rows, MODELS, 'month', now)
+
+  it('makes the total the sum of the lines, each row once', () => {
+    expect(s.total).toMatchObject({ usd: 6, equivalent: 3, unpriced: 2e6, input: 4e6, output: 4e6, tasks: 1 })
+    for (const lines of [s.who, s.models])
+      for (const k of ['usd', 'equivalent', 'unpriced', 'input', 'output'] as const)
+        expect(lines.reduce((n, l) => n + l[k], 0)).toBe(s.total[k])
+    // The days are always the last 14, so they also hold last month's row.
+    expect(s.days.reduce((n, d) => n + d.input, 0)).toBe(5e6)
+    expect(s.days.reduce((n, d) => n + d.usd, 0)).toBe(s.total.usd)
+  })
+
+  it('shows coding agents as their own line, counted against the budget they are booked under', () => {
+    expect(s.who.map(w => [w.name, w.usd, w.runs])).toEqual([['Alpha', 6, 2], ['Alpha', 0, 1], ['Coding agents', 0, 0]])
+    expect(s.who[2].budgets).toEqual([{ when: 'this month', limit: 9e6, used: 6e6 }])
+  })
+
+  it('cuts periods at UTC midnight', () => {
+    expect(summarize(rows, MODELS, 'last-month', now).total.input).toBe(1e6)
+    expect(summarize(rows, MODELS, '7d', now).total.input).toBe(4e6)
+    expect(s.days.at(-1)?.date).toBe('2027-03-10')
+    // The 7 day bars do not depend on the period, nor on the order of the rows.
+    const days = ['2027-02-27', '2027-03-02'].map(d => row('paid', { recordedAt: new Date(d) }))
+    expect(summarize(days, MODELS, 'month', new Date('2027-03-02')).who[0].last7).toEqual([0, 0, 0, 2e6, 0, 0, 2e6])
+  })
+})
+
+describe('GET /api/cost/summary', () => {
+  it('asks two queries however many agents, and still gives tokens when prices fail', async () => {
+    const { GET } = await import('@/app/api/cost/summary/route')
+    db.agentTokenUsage.findMany.mockResolvedValue(['a', 'b', 'c'].map(agentId => row('paid', { agentId, recordedAt: new Date() })))
+    db.externalModel.findMany.mockRejectedValue(new Error('down'))
+    const body = await (await GET(new Request('https://example.com/api/cost/summary') as never)).json()
+    expect(body).toMatchObject({ pricesMissing: true, total: { usd: 0, unpriced: 6e6 } })
+    expect([db.agentTokenUsage.findMany.mock.calls.length, db.externalModel.findMany.mock.calls.length]).toEqual([1, 1])
+  })
+})
