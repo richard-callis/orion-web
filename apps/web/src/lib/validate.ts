@@ -125,6 +125,7 @@ export const UpdateNoteSchema = z.object({
   pinned: z.boolean().optional(),
   type: z.enum(['note', 'wiki', 'runbook', 'llm-context']).optional(),
   tags: z.array(z.string().max(50)).max(10).optional(),
+  ifUpdatedAt: z.iso.datetime().optional(), // refuse (409) if the note changed since
 })
 
 // ── Auth Schemas ────────────────────────────────────────────────────────────────
