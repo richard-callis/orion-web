@@ -1,6 +1,7 @@
 /** The Feature page's build steps, and the cost, project and pull requests beside them (SK-W11). Read only. */
 import { cn } from '@/components/ui/cn'
 import type { FeatureDetail } from '@/hooks/useFeatures'
+import { usd } from '@/lib/costs'
 import { safeLink } from './SafeMarkdown'
 
 export const CARD = 'rounded-lg border border-border-subtle bg-bg-card px-4 md:px-5 py-4'
@@ -44,7 +45,6 @@ export function BuildSteps({ f }: { f: FeatureDetail }) {
   )
 }
 
-const usd = (amount: number) => amount > 0 && amount < 0.005 ? 'less than $0.01' : `$${amount.toFixed(2)}`
 const DOC_NAMES = [['spec', 'Description'], ['plan', 'Plan'], ['tasks', 'Task list']] as const
 const ROW = 'flex justify-between gap-4 border-t border-border-subtle py-2.5 text-sm'
 

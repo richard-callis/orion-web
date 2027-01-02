@@ -120,6 +120,9 @@ lib/k8s.ts internal state:
 | GET | `/environments/[id]/infrastructure` | `environment.findUnique()`, `environmentSourceHealth.findUnique()` (`gateway_inbound`, only when the gateway call fails to connect) | gateway `kubectl_get` nodes + `nodes.metrics.k8s.io`, `kubectl_get_pods` | `{ nodes, pods, metrics, metricsError? }`; 502 `{ error }` (gateway answered with an error), or 502 `{ error, detail, diagnosis: { failureClass, errorCode } }` when ORION could not connect or timed out (class, target, last success, heartbeat age) |
 | POST | `/environments/[id]/metrics-server` | `environment.findUnique()` | gateway `kubectl_apply_manifest` (falls back to stored kubeconfig) | MetricsServerResult (502 on error) |
 
+### `/api/cost`
+GET `/cost/summary?period=month|last-month|7d|30d|90d` (default `month`): one `agentTokenUsage.findMany()`, one `externalModel.findMany()`; returns `{ total, days, models, who, pricesMissing, period }`, days in UTC; a non-admin gets no role or budgets of another user's agent; 401.
+
 ### `/api/admin`
 
 | Method | Route | DB Ops | Notes |
