@@ -1,4 +1,4 @@
-/** The dispatcher request variables reach orion-worker and no other service. Skipped without `docker compose`, except in CI, where it must run. */
+/** The dispatcher request and factory log variables reach only the services meant to have them. Skipped without `docker compose`, except in CI, where it must run. */
 import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
@@ -31,5 +31,33 @@ describe.skipIf(!hasCompose && !process.env.CI)('compose wiring of the dispatche
     for (const k of KEYS) expect(others.orion.environment).not.toHaveProperty(k)
     // Nor under another name, in any other service.
     expect(JSON.stringify(others)).not.toContain(values.DISPATCHER_REQUESTS_TOKEN)
+  }, 30_000)
+})
+
+describe.skipIf(!hasCompose && !process.env.CI)('compose wiring of the factory log store', () => {
+  const PUT = { FACTORY_LOGS_S3_ACCESS_KEY_ID: 'test-put-id', FACTORY_LOGS_S3_SECRET_ACCESS_KEY: 'test-put-secret' }
+  const GET = { FACTORY_LOGS_S3_READ_ACCESS_KEY_ID: 'test-get-id', FACTORY_LOGS_S3_READ_SECRET_ACCESS_KEY: 'test-get-secret' }
+  const STORE = { FACTORY_LOGS_S3_ENDPOINT: 'http://minio:9000', FACTORY_LOGS_S3_BUCKET: 'orion-factory-logs', FACTORY_LOGS_S3_REGION: 'us-east-1' }
+
+  it('starts with a .env that lacks the keys, which leaves them empty (not configured)', () => {
+    const services = render()
+    for (const name of ['orion', 'orion-worker']) expect(services[name].environment).toMatchObject(STORE)
+    for (const k of Object.keys(PUT)) expect(services['orion-worker'].environment?.[k]).toBe('')
+    for (const k of Object.keys(GET)) expect(services.orion.environment?.[k]).toBe('')
+  }, 30_000)
+
+  it('gives the put key to orion-worker only and the get key to web only', () => {
+    const { orion, 'orion-worker': worker, 'minio-init': init, ...others } = render({ ...PUT, ...GET })
+    expect(worker.environment).toMatchObject(PUT)
+    expect(orion.environment).toMatchObject(GET)
+    expect(init.environment).toMatchObject({ ...PUT, ...GET })
+    for (const k of Object.keys(PUT)) expect(orion.environment).not.toHaveProperty(k)
+    for (const k of Object.keys(GET)) expect(worker.environment).not.toHaveProperty(k)
+    for (const secret of ['test-put-secret', 'test-get-secret']) expect(JSON.stringify(others)).not.toContain(secret)
+  }, 30_000)
+
+  it('keeps the MinIO root password out of the init command line', () => {
+    const init = render({ MINIO_ROOT_PASSWORD: 'test-root-password' })['minio-init'] as Record<string, unknown>
+    expect(JSON.stringify([init.entrypoint, init.command])).not.toContain('test-root-password')
   }, 30_000)
 })

@@ -202,6 +202,23 @@ if ! grep -q "^MINIO_ROOT_PASSWORD=" "$DEPLOY_DIR/.env" || grep -q "^MINIO_ROOT_
   echo "Generated MINIO_ROOT_PASSWORD."
 fi
 
+# ── Factory log accounts (docs/design/factory-logging.md §3) ─────────────────
+# minio-init creates them on the local MinIO. Another store's keys are set in .env by hand.
+FACTORY_LOGS_ENDPOINT="${FACTORY_LOGS_S3_ENDPOINT:-http://minio:9000}"
+if [[ "${FACTORY_LOGS_ENDPOINT%/}" == http://minio:9000 ]]; then
+  for pair in ACCESS_KEY_ID:orion-logs-put SECRET_ACCESS_KEY: \
+              READ_ACCESS_KEY_ID:orion-logs-get READ_SECRET_ACCESS_KEY:; do
+    name="FACTORY_LOGS_S3_${pair%%:*}"
+    value="${pair#*:}"
+    if ! grep -q "^${name}=." "$DEPLOY_DIR/.env"; then
+      [[ -n "$value" ]] || value=$(openssl rand -hex 20)
+      sed -i "/^${name}=/d" "$DEPLOY_DIR/.env"
+      echo "${name}=${value}" >> "$DEPLOY_DIR/.env"
+      echo "Generated ${name}."
+    fi
+  done
+fi
+
 # ── Auto-generate Redis password if missing ───────────────────────────────────
 if ! grep -q "^REDIS_PASSWORD=" "$DEPLOY_DIR/.env" || grep -q "^REDIS_PASSWORD=change-me" "$DEPLOY_DIR/.env" || grep -q "^REDIS_PASSWORD=$" "$DEPLOY_DIR/.env"; then
   REDIS_PASS=$(openssl rand -hex 32)

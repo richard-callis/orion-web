@@ -1,4 +1,5 @@
 """Factory logs in deploy/backup.sh and restore.sh, with stub docker and mc."""
+import ast
 import os
 import shutil
 import subprocess
@@ -96,6 +97,17 @@ class BackupLogs(unittest.TestCase):
         out = self.run_script("backup.sh") + self.restore()
         self.assertNotIn("factory", out.lower())
         self.assertFalse(self.logs.exists())
+
+    def test_follows_the_bucket_name_and_warns_about_another_store(self):
+        self.put(self.s3 / "other-bucket", "a.gz")
+        out = self.run_script("backup.sh", FACTORY_LOGS_S3_BUCKET="other-bucket")
+        self.assertEqual(self.files(self.logs), ["a.gz"])
+        self.assertNotIn("WARNING", out)
+        url = "https://user:pw@s3.example.com"
+        for out in (self.run_script("backup.sh", FACTORY_LOGS_S3_ENDPOINT=url),
+                    self.restore(FACTORY_LOGS_S3_ENDPOINT=url)):
+            self.assertIn("another store", out)
+            self.assertNotIn("user:pw", out)
 
     def test_sync_keeps_deleted_objects_and_stays_out_of_the_mirror(self):
         self.put(self.bucket, "t/a.gz")
@@ -245,6 +257,92 @@ class BackupLogs(unittest.TestCase):
         self.restore()
         self.assertEqual(self.files(self.bucket), ["t/a.gz"])
 
+
+# Records argv, stdin and any policy file; ATTACH is the error a policy attach reports.
+INIT_MC = r"""#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+stdin = sys.stdin.read() if args[:2] == ["alias", "set"] or args[:3] == ["admin", "user", "add"] else ""
+policy = open(args[-1]).read() if args[:3] == ["admin", "policy", "create"] else ""
+with open(os.environ["CALLS"], "a") as f:
+    f.write(repr((args, stdin, policy)) + "\n")
+if args[:3] == ["admin", "policy", "attach"] and os.environ.get("ATTACH"):
+    sys.exit(os.environ["ATTACH"])
+"""
+
+KEYS = {"MINIO_ROOT_USER": "root", "MINIO_ROOT_PASSWORD": "root-secret",
+        "FACTORY_LOGS_S3_ACCESS_KEY_ID": "put-id", "FACTORY_LOGS_S3_SECRET_ACCESS_KEY": "put-secret",
+        "FACTORY_LOGS_S3_READ_ACCESS_KEY_ID": "get-id", "FACTORY_LOGS_S3_READ_SECRET_ACCESS_KEY": "get-secret"}
+
+
+class Installer(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        (self.tmp / "mc").write_text(INIT_MC)
+        (self.tmp / "mc").chmod(0o755)
+
+    def init(self, **env):
+        calls = self.tmp / "calls"
+        calls.write_text("")
+        env = {"PATH": f"{self.tmp}:{os.environ['PATH']}", "TMPDIR": str(self.tmp), "CALLS": str(calls), **env}
+        r = subprocess.run(["sh", str(DEPLOY / "minio-init.sh")], env=env, capture_output=True, text=True)
+        return r, [ast.literal_eval(line) for line in calls.read_text().splitlines()]
+
+    def test_init_creates_limited_accounts_and_can_run_again(self):
+        for attach in ("", "mc: <ERROR> The specified policy change is already in effect."):
+            r, calls = self.init(**KEYS, ATTACH=attach)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            argv = " ".join(" ".join(args) for args, _, _ in calls)
+            for secret in ("root-secret", "put-secret", "get-secret"):
+                self.assertNotIn(secret, argv + r.stdout + r.stderr)
+            self.assertIn("version enable myminio/orion-factory-logs", argv)
+            self.assertFalse({"rm", "rb", "remove", "suspend"} & set(argv.split()))
+            self.assertEqual([i for args, i, _ in calls if args[:3] == ["admin", "user", "add"]],
+                             ["put-id\nput-secret\n", "get-id\nget-secret\n"])
+            put, get = [p for _, _, p in calls if p]
+            self.assertIn('"s3:PutObject","s3:GetObject"', put)
+            self.assertNotIn("Put", get)
+            for policy in (put, get):
+                self.assertNotIn("Delete", policy)
+                self.assertNotIn("*\"", policy.replace('/*"', ""))
+                self.assertIn("arn:aws:s3:::orion-factory-logs/*", policy)
+        self.assertNotEqual(self.init(**KEYS, ATTACH="mc: <ERROR> Access Denied.")[0].returncode, 0)
+
+    def test_init_without_keys_or_with_unsafe_ones_adds_no_account(self):
+        for env, code, said in (({}, 0, "not configured"),
+                                ({**KEYS, "FACTORY_LOGS_S3_ENDPOINT": "https://s3.example.com"}, 0, "another store"),
+                                ({**KEYS, "FACTORY_LOGS_S3_READ_ACCESS_KEY_ID": "put-id"}, 1, "must differ"),
+                                ({**KEYS, "FACTORY_LOGS_S3_BUCKET": "orion-audit-logs"}, 1, "must not be")):
+            r, calls = self.init(**env)
+            self.assertEqual(r.returncode, code, r.stderr)
+            self.assertIn(said, r.stdout + r.stderr)
+            self.assertFalse([args for args, _, _ in calls if args[0] == "admin"])
+
+    def test_bootstrap_generates_each_missing_key_once(self):
+        text = (DEPLOY / "bootstrap.sh").read_text()
+        block = text[text.index("# ── Factory log accounts"):text.index("# ── Auto-generate Redis")]
+        env_file = self.tmp / ".env"
+        env_file.write_text("FACTORY_LOGS_S3_ACCESS_KEY_ID=\nFACTORY_LOGS_S3_READ_SECRET_ACCESS_KEY=kept-secret\n")
+
+        def run(**env):
+            return subprocess.run(["bash", "-euo", "pipefail", "-c", block], check=True, capture_output=True, text=True,
+                                  env={"PATH": os.environ["PATH"], "DEPLOY_DIR": str(self.tmp), **env}).stdout
+
+        before = env_file.read_text()
+        run(FACTORY_LOGS_S3_ENDPOINT="https://s3.example.com")
+        self.assertEqual(env_file.read_text(), before)
+        out = run()
+        values = dict(line.split("=", 1) for line in env_file.read_text().splitlines())
+        self.assertEqual(len(values), 4)
+        self.assertEqual(values["FACTORY_LOGS_S3_ACCESS_KEY_ID"], "orion-logs-put")
+        self.assertEqual(values["FACTORY_LOGS_S3_READ_ACCESS_KEY_ID"], "orion-logs-get")
+        self.assertEqual(values["FACTORY_LOGS_S3_READ_SECRET_ACCESS_KEY"], "kept-secret")
+        self.assertRegex(values["FACTORY_LOGS_S3_SECRET_ACCESS_KEY"], "^[0-9a-f]{40}$")
+        self.assertNotIn(values["FACTORY_LOGS_S3_SECRET_ACCESS_KEY"], out)
+        after = env_file.read_text()
+        run()
+        self.assertEqual(env_file.read_text(), after)
 
 if __name__ == "__main__":
     unittest.main()
