@@ -385,8 +385,12 @@ export async function runFactoryTasks(): Promise<void> {
   const token = process.env.DISPATCHER_EVENTS_TOKEN?.trim()
   const link = url && token ? 'set' : 'unset'
   if (link !== storedLink) {
-    await prisma.dispatcherCursor.upsert({ where: { id: 'tasks-connection' }, create: { id: 'tasks-connection', cursor: link }, update: { cursor: link } })
-    storedLink = link
+    try {
+      await prisma.dispatcherCursor.upsert({ where: { id: 'tasks-connection' }, create: { id: 'tasks-connection', cursor: link }, update: { cursor: link } })
+      storedLink = link
+    } catch (e) {
+      console.error(`[factory-tasks] connection state not stored: ${describeDbError(e)}`)
+    }
   }
   const off = !url || !token ? 'DISPATCHER_EVENTS_URL and DISPATCHER_EVENTS_TOKEN must both be set'
     : !(await captureOn()) ? 'the setting factory.logs.enabled is switched off' : ''
