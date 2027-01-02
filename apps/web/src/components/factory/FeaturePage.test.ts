@@ -58,6 +58,10 @@ describe('FeaturePage', () => {
   })
 
   const questions = { documents: docs({ questions: [{ line: 1, question: 'how long?' }] }) }
+  it('puts the open questions before the text and the decision after it', () => {
+    load(questions)
+    expect(render()).toMatch(/<textarea.*Paste a link\..*>Decide</s)
+  })
   const planChanged = { documents: docs({ stage: 'plan', changed: true }), stages: approved }
   const ANSWER = 'Answer the open questions in the description before you approve.'
   const [NEEDS, RUN, DONE, FAILED, MUTED] = ['bg-needs-chip', 'bg-run-bg', 'text-done', 'text-red-400', 'text-text-muted']
