@@ -185,6 +185,7 @@ E1a is the event ingester, done. **Done** means on `main` on 2027-01-02. "Owner"
 | D2a / D2b | talos-cluster | N2 / N3 | D1 |
 | L6a **done** | orion-web | Follow N1; backfill; completeness status | L5a, D1 |
 | L6b **done** | orion-web | Gate findings and attempts (N2, N3) | L6a, D2a, D2b |
+| L6c | orion-web | Migration: a column for the gate's `note` (owner); then the task sync stores it and reads captured gates again | L6b |
 | L7 | orion-web | Token accounting through one shared helper and per-task baseline; seed the two system agents (dispatcher, interactive) | L3a, L6b |
 | D3 | talos-cluster | N4 and the archive token (owner) | D2b |
 | L8 | orion-web | Bucket, keys and variables in the installer; audit-export credentials limited to their own bucket (owner) | L1 |
@@ -260,7 +261,7 @@ Computed on read by plain code, without a model, per repo, kind of work, profile
 
 | Measure | From | Needs |
 |---|---|---|
-| Passes review the first time; rounds | `FactoryGateRound`; until N2, the task's `gateState` and `gateRound` | L5a |
+| Passes review the first time; rounds | `FactoryGateRound` (the task's `gateState` and `gateRound` where its gate is not captured) | L5a |
 | Retries | build attempts after the first; until N3 only `attemptCount`, shown as "runs" because it may count fixes and reviews | L5a, L6b |
 | Tasks that ended stuck, failed, closed or superseded, each shown apart | `gateState`, else `state` | L5a |
 | Cost per merged pull request | sum of `FactoryAttempt.costUsd` (estimate) over all tasks with that `prUrl`, merged when `gateState` (else `state`) is `merged` (later `FactoryChange`); cost of work never merged is shown beside it | L5a, L6b |
@@ -270,7 +271,7 @@ Computed on read by plain code, without a model, per repo, kind of work, profile
 - Only ended tasks (`approved`, `merged`, `stuck`, `failed`, `closed`, `superseded`, or `done` without a gate) count, by `finishedAt`, over a period chosen on the screen (default `compareDays`). Passed the first time = approved or merged with no round after 1; round 0 or no gate = no data. Rounds and time are medians, with the number of tasks. Until N1 gives `finishedAt`, L5a sets it to the time of the task's last `DispatcherEvent`, or else the time the sync first saw the task ended; such times are marked in the task's `completeness` (`finishedAt`: `approximate`), and are set again when the ended state changes, for example from approved to merged: to the time of the last event if it is later than the time already stored, else to the time the sync first saw the new state; N1's time replaces them. An approved task whose pull request is not merged yet is shown as waiting for merge, not as work never merged.
 - A task has no kind of work of its own (`FactoryAttempt.kind` is build, fix or review). It is derived by task id: spec, plan or tasks from `SpecStage`, slice from `SpecSlice`, bug fix from `Bug.fixUsage`, else "other".
 - Models differ between attempts: a task counts under its first build attempt's model; cost is split by attempt.
-- A finding has no category today, so "kind of finding" is severity and file area, counted once per task and finding id; area = the first two folders of the path; no file = "none". SK-T5 (`spec-driven-factory.md` §3.8) gives findings a category; once it exists, N2 and a column of `FactoryFinding` should carry it.
+- A finding has no category today, so "kind of finding" is severity and file area, counted once per task, entry and finding id; area = the first two folders of the path; no file = "none". SK-T5 (`spec-driven-factory.md` §3.8) gives findings a category; once it exists, N2 and a column of `FactoryFinding` should carry it.
 - A dispatcher state or verdict the code does not know counts as "unknown", never as passed or merged.
 - **Small numbers:** below `minTasks` tasks, show counts ("2 of 3"): no percentage, ranking, arrow or trend. A task without the data is counted as "no data".
 
