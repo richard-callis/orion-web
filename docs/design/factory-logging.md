@@ -96,7 +96,7 @@ L12 adds a `factory_alert` event type to `notify()` and to the channel form. Exi
 
 A `factory-logs` entry on the Source Health panel shows not configured, healthy, stale or down. L12 excludes it from the security stale check and from self-diagnosis (`staleSources` in `jobs/self-diagnosis-sources.ts`, which would file a high-severity Bug and could send the dispatcher its own outage to fix), and alerts on it itself. It is separate from the existing `dispatcher_reach` check, which probes the requests API. These are operational alerts only. Security detection stays with the outside checker of `dispatcher-in-orion.md` C6: **these logs are not evidence**, because a compromised Orion can alter them. The hashes catch corruption, not an attacker.
 
-**Cost accounting.** Every dispatcher attempt's tokens must reach `AgentTokenUsage` exactly once. One shared helper becomes the only writer for dispatcher work, with one stored baseline per task id, seeded from `Bug.fixUsage` and `SpecStage`/`SpecSlice.usage`. The baseline is a `FactoryTaskUsage` row (task id, token totals recorded so far), locked and updated in the same transaction as the `AgentTokenUsage` row. Per-attempt data only splits the growth since that baseline; the sum recorded for a task never exceeds its total. `FactoryTaskUsage` rows are never deleted by `logs.retentionDays.records` (they hold only an id and numbers). The task sync calls it (per attempt with N3, otherwise from the task's usage total). Self-improvement and `spec-sync` (SK-W6) call the same helper, so usage is still recorded when the task sync is off or not configured, and never twice. Rows carry the attempt's end time (`recordTokenUsage` gains an optional date) and go under a dedicated system agent without a token budget, not Alpha; interactive sessions go under a second one. `cost_usd` is a subscription estimate, and is labelled so. Until L7, `lib/dispatcher-usage.ts` records dispatcher usage under Alpha, against baselines on the Bug and spec rows.
+**Cost accounting.** Every dispatcher attempt's tokens must reach `AgentTokenUsage` exactly once. One shared helper becomes the only writer for dispatcher work, with one stored baseline per task id, seeded from `Bug.fixUsage` and `SpecStage`/`SpecSlice.usage`. The baseline is a `FactoryTaskUsage` row (task id, token totals recorded so far), locked and updated in the same transaction as the `AgentTokenUsage` row. Per-attempt data only splits the growth since that baseline; the sum recorded for a task never exceeds its total. `FactoryTaskUsage` rows are never deleted by `logs.retentionDays.records` (they hold only an id and numbers). The task sync calls it (per attempt with N3, otherwise from the task's usage total). Self-improvement and `spec-sync` (SK-W6) call the same helper, so usage is still recorded when the task sync is off or not configured, and never twice. Rows carry the attempt's end time (`recordTokenUsage` gains an optional date) and go under a dedicated system agent without a token budget, not Alpha; interactive sessions go under a second one. `cost_usd` is a subscription estimate, and is labelled so. Until L7, `jobs/self-improvement.ts` and `jobs/spec-sync-dispatcher.ts` record it under Alpha, with the growth computed by `lib/dispatcher-usage.ts` against baselines on the Bug and spec rows.
 
 ## 6. Secrets and untrusted agent text
 
@@ -111,7 +111,7 @@ Agents read files and environments, so any log may hold a secret, and everything
 
 ## 7. Who may see it
 
-**Admins only**, through a signed-in session: not API keys, gateway tokens or agents. A setting can open the summary screens (task list, costs, builds, PRs) to the `user` role. Transcripts, briefs, findings, log tails and event text are admin-only in code and no setting opens them. For `user`, task, change and build details open with those sections replaced by "admin only"; Now, Sessions and transcripts stay admin-only. `readonly` sees nothing. Each transcript open, download or purge writes an audit row (`factory.logs.*`).
+**Admins only**, through a signed-in session: not API keys, gateway tokens or agents. A setting can open the summary screens (task list, costs, builds, PRs) to the `user` role. Transcripts, briefs, findings, log tails and event text are admin-only in code and no setting opens them. For `user`, task, change and build details open with those sections replaced by "admin only"; Now, Sessions, Measures, Lessons and transcripts stay admin-only. `readonly` sees nothing. Each transcript open, download or purge writes an audit row (`factory.logs.*`).
 
 ## 8. Screens (words only; a mock needs owner approval before any UI slice)
 
@@ -129,7 +129,7 @@ Every screen has these states: loading; empty ("no tasks yet"); not configured (
 
 ## 9. Settings (group "Factory logs", admin UI, effective without restart)
 
-In the settings registry with seeded defaults (needs SK-W5's handling of `factory.` keys), shown on the existing registry page (today labelled Discord & alerting); capture health links to it. URLs and tokens stay in the environment, never in settings.
+In the settings registry with seeded defaults (SK-W5's handling of `factory.` keys is done), shown on the existing registry page (today labelled Discord & alerting); capture health links to it. URLs and tokens stay in the environment, never in settings.
 
 Capture does not depend on `factory.enabled`. Turning `logs.enabled` off also stops the event ingester (L4 adds the check), and the form warns that events older than 30 days are then lost.
 
@@ -175,7 +175,7 @@ E1a is the event ingester, done. **Done** means on `main` on 2027-01-01. "Owner"
 | L3a **done** | orion-web | Migration: `FactoryTask`, `FactoryTaskUsage`, `FactoryUsageDay`, `FactoryAttempt` (owner) | – |
 | L3b **done** | orion-web | Migration: `FactoryGateRound`, `FactoryFinding`, `FactoryTranscript`, `FactoryBuildLog` (build id, object key, sizes, hashes, wrapped data key, status) (owner) | L3a |
 | L3c | orion-web | Migration: `FactoryChange`, `FactoryRunner`, `FactoryAlert` (owner) | L3b |
-| L4 | orion-web | Settings group; the event ingester checks `logs.enabled`; the scrubber reads the extra prefixes | SK-W5, E1a |
+| L4 | orion-web | Settings group; the event ingester checks `logs.enabled`; the scrubber reads the extra prefixes | E1a |
 | L5a | orion-web | Task sync from today's API: records and log tails | L2–L4 |
 | L5b | orion-web | Runner snapshot and daily usage | L5a |
 | D1 | talos-cluster | N1 | – |
@@ -214,22 +214,26 @@ E1a is the event ingester, done. **Done** means on `main` on 2027-01-01. "Owner"
 
 | # | Repo | Slice | After |
 |---|---|---|---|
-| M1 | orion-web | Measures per repo, kind of work and profile, with the small-number rule: pure functions and tests | L5a |
-| M2 | orion-web | Measures per model, retries from attempts, finding groups | M1, L6b |
-| M3 | orion-web | Measures read API (owner: security) | M2, L13a |
-| M4 | orion-web | UI after an approved mock: Measures | M3 |
-| LS1 | orion-web | Migration: `FactoryLesson`, `FactoryLessonEvidence`, `FactoryLessonUse` (owner) | L3b |
 | LS2 | orion-web | Learning settings and the `learning` system agent | L4 |
+| M1 | orion-web | Measures per repo, kind of work and profile, with the small-number rule: pure functions and tests | L5a, LS2 |
+| M3 | orion-web | Measures read API: its own admin route with audit (owner: security) | M1 |
+| M4 | orion-web | UI after an approved mock: Measures | M3 |
+| M2 | orion-web | Measures per model, retries from attempts, finding groups; added to the Measures API and screen (screen after an approved mock; owner: security) | M4, L6b |
+| M2b | orion-web | Merge and time per pull request from `FactoryChange` | M1, L10b |
+| LS1 | orion-web | Migration: `FactoryLesson`, `FactoryLessonEvidence`, `FactoryLessonUse`, `FactoryLessonRun` (owner) | L3b |
 | LS3 | orion-web | Input builder: picks tasks, cuts excerpts, caps, scrubs | M1, L6b, L9b, LS2 |
-| LS4 | orion-web | Claude sidecar: a one-shot run without an agent loads no MCP server, with a test (owner: deployment) | – |
-| LS5 | orion-web | Lesson job: model call, output checks, monthly limit, proposals (owner: security) | LS1, LS3 |
-| LS6a | orion-web | Approve, edit, reject, switch off: APIs with audit (owner: security) | LS5 |
-| LS6b | orion-web | Purge, retention and reconcile drop lesson evidence (owner: security) | LS6a, L9d |
-| LS7a | orion-web | Lessons in Orion's briefs and their use recorded; updates `spec-driven-factory.md` §3.7 | LS6b |
-| LS7b | orion-web | Pull requests that add or remove a lesson in a repo's agent instructions (owner: security) | LS6b |
-| LS8 | orion-web | Before/after comparison and removal proposals | M2, LS7a, LS7b |
+| LS4 | orion-web | Claude sidecar: a one-shot run without an agent loads no MCP server, takes its prompt on stdin, and refuses a prompt that is too long instead of cutting it, with tests (owner: deployment) | – |
+| LS6b | orion-web | Purge and reconcile drop lesson evidence; retention marks it expired (owner: security) | LS1, L9d |
+| LS5 | orion-web | Lesson job: model call, output checks, run records, monthly limit, proposals; test: an instruction in a transcript yields nothing outside the fixed shape (owner: security) | LS1, LS3, LS6b |
+| LS6a | orion-web | List, detail and last run, approve, edit, reject, switch off: APIs with audit (owner: security) | LS5 |
+| LS10a | orion-web | UI after an approved mock: Lessons proposals and approval, and their count on the Overview | LS6a |
+| D5 | talos-cluster | The reviewer does not get the lessons block, or gets it labelled as not being a review rule | – |
+| LS7a | orion-web | Lessons in Orion's briefs and their use recorded; updates `spec-driven-factory.md` §3.7 and §7.3 | LS10a, D5 |
+| LS7b1 | orion-web | Pull requests that add a lesson to a repo's agent instructions; test: a change to any other file is refused (owner: security) | LS10a |
+| LS7b2 | orion-web | Tracks the merge; pull requests that remove a lesson (owner: security) | LS7b1 |
+| LS8 | orion-web | Before/after comparison and removal proposals | M2, LS7a, LS7b2 |
 | LS9 | orion-web | Comparison with the memory repo | LS5 |
-| LS10 | orion-web | UI after an approved mock: Lessons | LS6a, LS8 |
+| LS10b | orion-web | UI after an approved mock: before/after and removal proposals | LS8 |
 
 ## 12. Open questions, with proposed answers
 
@@ -255,14 +259,15 @@ Computed on read by plain code, without a model, per repo, kind of work, profile
 |---|---|---|
 | Passes review the first time; rounds | `FactoryGateRound`; until N2, the task's `gateState` and `gateRound` | L5a |
 | Retries | build attempts after the first; until N3 only `attemptCount`, shown as "runs" because it may count fixes and reviews | L5a, L6b |
-| Stuck and failed tasks | `FactoryTask.state` | L5a |
-| Cost per merged pull request | `costUsd` (estimate) of all tasks with that `prUrl`, merged by state `merged` (later `FactoryChange`); cost of work never merged is shown beside it | L5a |
+| Tasks that ended stuck, failed, closed or superseded, each shown apart | `gateState`, else `state` | L5a |
+| Cost per merged pull request | `costUsd` (estimate) of all tasks with that `prUrl`, merged when `gateState` (else `state`) is `merged` (later `FactoryChange`); cost of work never merged is shown beside it | L5a |
 | Time per merged pull request | first task created → merged (`FactoryChange`; before L10b, the last task's `finishedAt`) | L5a |
 | Findings that come back | `FactoryFinding`, grouped by severity and area of the file | L6b |
 
+- Only ended tasks (`approved`, `merged`, `stuck`, `failed`, `closed`, `superseded`) count, by `finishedAt`, over a period chosen on the screen (default `compareDays`). Passed the first time = approved or merged with no round after 1; round 0 or no gate = no data. Rounds and time are medians, with the number of tasks.
 - A task has no kind of work of its own (`FactoryAttempt.kind` is build, fix or review). It is derived by task id: spec, plan or tasks from `SpecStage`, slice from `SpecSlice`, bug fix from `Bug.fixUsage`, else "other".
 - Models differ between attempts: a task counts under its first build attempt's model; cost is split by attempt.
-- A finding has no category, so "kind of finding" is severity and file area. A real category would need a new N2 field and column.
+- A finding has no category today, so "kind of finding" is severity and file area, counted once per task and finding id; area = the first two folders of the path; no file = "none". SK-T5 (`spec-driven-factory.md` §3.8) gives findings a category; once it exists, N2 and a column of `FactoryFinding` should carry it.
 - A dispatcher state or verdict the code does not know counts as "unknown", never as passed or merged.
 - **Small numbers:** below `minTasks` tasks, show counts ("2 of 3"): no percentage, ranking, arrow or trend. A task without the data is counted as "no data".
 
@@ -270,29 +275,33 @@ Computed on read by plain code, without a model, per repo, kind of work, profile
 
 Every `intervalDays` a worker job:
 
-1. picks, by plain code, tasks of one repo and kind of work that went well (merged, passed the first time, no retry) and badly (stuck, failed, or `badRounds` gate rounds). Without both, the group is skipped;
+1. picks, by plain code, tasks of one repo and kind of work that went well (merged, passed the first time, no retry) and badly (stuck, failed, or `badRounds` gate rounds), with merged and stuck read as in the measures. Without both, the group is skipped;
 2. builds the input from the stored, scrubbed copies: brief, findings, and transcript excerpts (first turn, failed tool results, last turns), capped per task, scrubbed again, quoted and labelled as untrusted data. Existing lessons, rejected ones too, are listed so they are not proposed again;
 3. asks a model that has **no tools and no secrets** for a fixed JSON structure: lessons, each with its text, the measure it should improve and the tasks it rests on;
-4. keeps a lesson only if it has exactly that shape, is one line of at most 300 characters with no URL or code block, passes the scrubber unchanged, and names at least `minEvidence` tasks, all from the input. The rest is dropped and counted.
+4. keeps a lesson only if it has exactly that shape, is one line of at most 300 characters (a fixed security limit, not a setting) with no URL or code block, passes the scrubber unchanged, and names at least `minEvidence` tasks, all from the input. The rest is dropped and counted.
 
-A line in a transcript can still steer what the model writes, so a proposal is untrusted too: until approved, only the Lessons screen shows it, as escaped text, and no model-written text reaches an agent unless the owner read and approved exactly that text. Lessons, raw replies and reasoning are never saved as notes or agent knowledge.
+One call is made per repo and kind of work; `maxTasksPerRun` is for all calls of a run together. A call takes tasks that ended since the group's last run, topped up with older ones from the last `compareDays`. If they don't fit the model's context, it takes fewer tasks, never cut text. `FactoryLessonRun` stores each group's run (time, repo and kind of work, model, task ids read, tokens, result with reason, lessons kept and dropped); `intervalDays` counts from it. The Lessons screen shows: off, never run, no proposals, model refused (also: none stored), limit reached, failed.
 
-**No tools** has to be proven. The job uses `completeOnce` (`lib/agent-runner/engine/complete.ts`): an OpenAI-compatible or Ollama call sends no tool definitions. For Claude, the sidecar turns built-in tools off (`--tools ''`) but also registers Orion's MCP server in its Claude config, and whether a one-shot run loads it is not verified. Until LS4, the job refuses a `claude` model, and it never falls back to another model. A hosted model receives record excerpts, and scrubbing is best effort: pick a self-hosted one if records must not leave.
+A line in a transcript can still steer what the model writes, so a proposal is untrusted too: until approved, only the Lessons screen shows it, as escaped text, and the lesson job's own input holds it, quoted as untrusted; no model-written text reaches an agent unless the owner read and approved exactly that text. Lessons, raw replies and reasoning are never saved as notes or agent knowledge.
+
+**No tools** has to be proven. The job uses `completeOnce` (`lib/agent-runner/engine/complete.ts`): an OpenAI-compatible or Ollama call sends no tool definitions. For Claude, the sidecar turns built-in tools off (`--tools ''`) but also registers Orion's MCP server in its Claude config, and whether a one-shot run loads it is not verified. The sidecar also silently keeps only the last 80,000 characters of a prompt (`truncatePrompt` in `deploy/orion-claude/prompt.js`, about 20,000 tokens, little more than one task at `maxTokensPerTask`), so the instructions and first tasks would be lost and a lesson could name tasks the model never saw; and it passes the prompt on the command line, so record excerpts would be in the process list (Article III). Until LS4 is on `main`, the job refuses a `claude` model; lifting the refusal is part of LS5 if LS4 is done first, else a small `orion-web` PR of its own (LS4 is a deployment change, Article X). It never falls back to another model, so it does not use the fallback of `getDefaultModelId()` (the first enabled external model, then `claude`). A hosted model receives record excerpts, and scrubbing is best effort: pick a self-hosted one if records must not leave.
 
 ### Approval
 
-A proposal does nothing until the owner approves it. Orion has no separate owner role, so this is a signed-in admin session (`requireAdmin`, as for spec approvals): never an API key, gateway token or agent. The screen shows the evidence and the exact change; the owner may edit the text first. The change is one of:
+A proposal does nothing until the owner approves it. Orion has no separate owner role, so this is a signed-in admin session (`requireAdmin`, as for spec approvals): never an API key, gateway token or agent. The screen shows the evidence and the exact change; the owner may edit the text first. Waiting proposals, removal proposals too, count in what needs the owner on the Factory Overview (`factory-products.md` §10). The change is one of:
 
-- **Brief text:** a block "Owner-approved lessons" in `problem` of the requests Orion sends for that repo and kind of work, within its 8,000 characters. Today Orion sends only self-improvement fix requests; stage and slice requests come with SK-W8. Tasks filed directly with the dispatcher get none.
-- **Repo instructions:** a pull request that adds one numbered line to `CLAUDE.md` or `AGENTS.md`. Orion never merges it; the owner does. For a public repo the screen warns that the line becomes public: the scrubber removes secrets, not names or hosts.
+- **Brief text:** a block "Owner-approved lessons" in `problem` of the requests Orion sends for that repo and kind of work, within its 8,000 characters. The block comes first and its length is reserved before the rest is cut; the same heading in untrusted text is neutralised. With more lessons than fit, the newest approved go in. Today Orion sends only self-improvement fix requests; stage and slice requests come with SK-W8. Tasks filed directly with the dispatcher get none.
+- **Repo instructions:** a pull request that adds one numbered line to `CLAUDE.md` if the repo has one, else `AGENTS.md`, never inside a generated block; with neither, approval as a repo instruction is refused with the reason. Orion never merges it; the owner does. Once C1 of `dispatcher-in-orion.md` is live, the owner applies the line by pushing it or by lifting the pattern for that merge. For every repo the screen warns that the line and the pull request text can become public (the scrubber removes secrets, not names or hosts); the pull request holds no evidence excerpts.
 
-A lesson is text only. It can't change a permission, limit, review rule or security setting: the pull request writer may touch only those two files (a fixed list), never the constitution, review checklist, `.claude/`, `.specify/`, hooks or CI. The review gate gets no brief lessons, and the brief says the constitution and the task override them.
+A lesson is text only. It can't change a permission, limit, review rule or security setting: the pull request writer may touch only those two files (a fixed list), never the constitution, review checklist, `.claude/`, `.specify/`, hooks or CI. The dispatcher must leave the block out of what the reviewer gets, or label it as not being a review rule (a change in the dispatcher repo, slice D5); the brief says the constitution and the task override it. A repo lesson is also read by the reviewer, so the approval screen asks the owner to check that it does not weaken review.
 
 Every lesson has a number, never reused, and can be switched off: it leaves new briefs at once; for a repo lesson Orion opens a pull request that removes the line. Approving, editing, rejecting and switching off are audited (`factory.learning.*`).
 
+States: proposed, rejected, waiting for merge, active, removal proposed, waiting for removal, off. A pull request that adds a lesson and is closed unmerged makes it rejected (a removal closed unmerged leaves it active); switching off before the merge closes the pull request. An edited text passes the checks of step 4 again; editing an active lesson makes a new number and switches the old one off.
+
 ### Did it help
 
-Each request records the lesson numbers it carried (`FactoryLessonUse`); a repo lesson counts from its merge. The same measures, for the same repo and kind of work, compare the `compareDays` before with the tasks that had the lesson, once both sides have `minTasks`; before that it says "not enough tasks". Changes of model or profile and other lessons in the period are shown: this is not proof. A lesson whose measure did not improve is **proposed for removal**; the owner decides.
+Each request records the lesson numbers it carried (`FactoryLessonUse`); a repo lesson counts from its merge. The same measures, for the same repo and kind of work, compare the `compareDays` before with the tasks that had the lesson, once both sides have `minTasks`; before that it says "not enough tasks". If the period before has too few tasks, the screen says so, and that the owner can raise `compareDays` or decide by hand. Changes of model or profile and other lessons in the period are shown: this is not proof. A lesson whose measure did not improve is **proposed for removal**; the owner decides. A lesson the owner keeps is not proposed again until `minTasks` more tasks have ended with it.
 
 ### The dispatcher's weekly lessons pass
 
@@ -300,23 +309,26 @@ The dispatcher already has a weekly lessons pass that opens **memory pull reques
 
 - the memory repo keeps what agents learn about their environment; Orion's lessons go only to briefs and repo instructions, and Orion never writes to the memory repo;
 - with `memoryRepo` set, the job reads its files and open pull requests (read-only, untrusted) as already known. Otherwise proposals say "not compared with memory". The model and the owner judge what repeats; nothing guarantees it;
-- the weekly pass does not see Orion's lessons. When it moves into Orion (P5 of `dispatcher-in-orion.md`), both should use one list; until then the owner can turn it off.
+- the weekly pass does not see Orion's lessons. If it moves into Orion too (it is not in the port list of `dispatcher-in-orion.md` yet; P5 covers only vetting memory pull requests), both should use one list; until then the owner can turn it off, if the dispatcher allows that (not verified).
 
 ### Purge and scrubbing
 
-§6 and §7 apply unchanged: the lesson job runs in the worker and reads only scrubbed copies, decrypting transcripts in memory. Purging any part of a task, or retention removing its record or transcripts, drops the task from every lesson's evidence and from later inputs, also again after a restore. A proposal that rested on it is deleted, since its text may repeat it; an approved lesson is flagged for the owner to re-read, and switched off when no evidence is left. This does not reach a brief already sent or a line in git history.
+§6 and §7 apply unchanged: the lesson job runs in the worker and reads only scrubbed copies, decrypting transcripts in memory. Purging any part of a task drops it from every lesson's evidence and from later inputs, also again after a restore. A proposal or a rejected lesson that rested on it is deleted, since its text may repeat it; an approved or switched-off one is flagged for the owner to re-read, and an active one is switched off when no evidence is left. Retention only marks the evidence as expired (the task id and counts stay) and changes no lesson; an expired task is not used in later inputs. This does not reach a brief already sent or a line in git history.
 
 ### Settings and cost
 
 | Key (all start `factory.learning.`; in the settings registry, §9) | Default | Meaning |
 |---|---|---|
-| `enabled` | false | the lesson job; measures need only captured logs |
-| `model` | empty | empty = the system default model |
+| `enabled` | false | the lesson job only; approved lessons stay in briefs until switched off, or set `maxLessonsPerBrief` to 0 |
+| `model` | empty | an external model's id, or `claude` (`claude:<model>` needs the registry's string type to accept a colon, LS2); empty = the model stored in `ai.default-model`, and if none usable is stored the job does not run and the screen says so |
 | `intervalDays` / `compareDays` | 7 / 30 | 1–90 / 7–365 |
 | `maxTasksPerRun` / `maxTokensPerTask` | 20 / 15000 | tasks in a run, 2–100 / input for one task, 1000–100000 |
-| `maxTokensPerMonth` | 2000000 | spending limit, input and output; 0 = no calls |
+| `maxContextTokensPerRun` | 50000 | input besides records (instructions, known lessons, memory) in a run, 1000–200000 |
+| `maxTokensPerMonth` | 2000000 | spending limit, input and output, per UTC calendar month; 0 = no calls |
 | `badRounds` / `minTasks` / `minEvidence` | 3 / 10 / 3 | 2–10 / 3–1000 / 2–20 |
-| `maxLessonsPerBrief` | 10 | 0–30 |
+| `maxLessonsPerBrief` | 10 | 0–20 |
 | `memoryRepo` | empty | `owner/name`, read only |
 
-**Cost:** measures use no model. A run reads at most 20 × 15,000 = 300,000 input tokens, about 1.3 million a month at one run a week. At an assumed USD 3 per million (an example, not a quote) that is about USD 4 a month; a self-hosted model has no token bill. Usage goes to `AgentTokenUsage` under a `learning` system agent; a call that would pass the monthly limit is not made, and the screen says so.
+A write that would put `minEvidence` above `maxTasksPerRun` is refused (LS2).
+
+**Cost:** measures use no model. A run reads at most 20 × 15,000 = 300,000 input tokens of records, plus at most 50,000 for instructions, known lessons and memory: about 1.5 million a month at one run a week. With output assumed at 20,000 tokens a run, and USD 3 per million input and 15 per million output (examples, not quotes), that is about USD 6 a month; a self-hosted model has no token bill. Usage goes to `AgentTokenUsage` under a `learning` system agent; unreported usage is estimated with `estimateTokens`. A call that would pass the monthly limit is not made, and the screen says so.
