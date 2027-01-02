@@ -226,7 +226,7 @@ L8 sets the store's variables, all starting `FACTORY_LOGS_S3_`: `ENDPOINT`, `BUC
 |---|---|---|---|
 | LS2 (`compareDays`, `minTasks` done) | orion-web | Learning settings and the `learning` system agent | L4 |
 | M1 **done** | orion-web | Measures per repo, kind of work and profile, with the small-number rule: pure functions and tests | L5a, LS2 |
-| M3 | orion-web | Measures read API: its own admin route with audit (owner: security) | M1 |
+| M3 **done** | orion-web | Measures read API: its own admin route with audit (owner: security) | M1 |
 | M4 | orion-web | UI after an approved mock: Measures | M3 |
 | M2 | orion-web | Measures per model, retries from attempts, finding groups; added to the Measures API and screen (screen after an approved mock; owner: security) | M4, L6b |
 | M2b | orion-web | Merge and time per pull request from `FactoryChange` | M1, L10b |
@@ -281,6 +281,7 @@ Computed on read by plain code, without a model, per repo, kind of work, profile
   - A pull request counts once, under its first work task, in the period of its tasks' latest `finishedAt`. Merge not known (a work task in an unknown state, or `done` without a gate) is neither merged nor never merged. A task without `finishedAt` is not counted.
   - A cost is no data when an attempt has none, attempts are missing or the task waits to be read again.
   - Medians, like percentages, need `minTasks` values (for merged pull requests: that many of them).
+  - The API (`GET /api/admin/factory-measures`, audited as `factory.logs.measures.read`) takes a period of 1–365 days, and gives each figure as `ok`, `too few`, `no data` (data is missing), `unknown`, `waiting for merge`, `none` (nothing to measure) or, for the cost never merged, `partial` (at least this much), with the number only when `ok` or `partial`. Only the worker has the dispatcher variables, so the task sync stores whether they are set.
 - A task has no kind of work of its own (`FactoryAttempt.kind` is build, fix or review). It is derived by task id: spec, plan or tasks from `SpecStage`, slice from `SpecSlice`, bug fix from `Bug.fixUsage` (their `taskId` or `fixTaskId`, and the task ids in their usage), else "other".
 - Models differ between attempts: a task counts under its first build attempt's model; cost is split by attempt.
 - A finding has no category today, so "kind of finding" is severity and file area, counted once per task, entry and finding id; area = the first two folders of the path; no file = "none". SK-T5 (`spec-driven-factory.md` §3.8) gives findings a category; once it exists, N2 and a column of `FactoryFinding` should carry it.

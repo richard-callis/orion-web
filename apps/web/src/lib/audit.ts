@@ -104,6 +104,7 @@ export type AuditAction =
   | 'dco.setting.change'
   | 'notes.setting.change'
   | 'factory.setting.change'
+  | 'factory.logs.measures.read'
   | 'factory.stage.approve'
   | 'factory.stage.request_changes'
   | 'vault_unseal'

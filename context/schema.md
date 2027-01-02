@@ -2270,7 +2270,7 @@
 | Field | Type | Attributes | Notes |
 |---|---|---|---|
 | id | String | `@id` |  |
-| cursor | String |  | "<stream>:<seq>" for "events"; an event id or "done" for "scrub-v1"; the dispatcher's opaque cursor for "tasks" |
+| cursor | String |  | "<stream>:<seq>" for "events"; an event id or "done" for "scrub-v1"; the dispatcher's opaque cursor for "tasks"; "set" or "unset" for "tasks-connection" |
 | updatedAt | DateTime | `@updatedAt` |  |
 
 ### DispatcherGap

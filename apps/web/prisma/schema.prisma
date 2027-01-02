@@ -2557,10 +2557,10 @@ model FactoryBuild {
   @@index([repo])
 }
 
-// id "events": where the ingester is up to; id "tasks": the task sync's place in the task list; id "scrub-v1": last rewritten event id, then "done".
+// id "events": where the ingester is up to; id "tasks": the task sync's place in the task list; id "scrub-v1": last rewritten event id, then "done"; id "tasks-connection": whether the worker has both dispatcher variables.
 model DispatcherCursor {
   id        String   @id
-  cursor    String // "<stream>:<seq>" for "events"; an event id or "done" for "scrub-v1"; the dispatcher's opaque cursor for "tasks"
+  cursor    String // "<stream>:<seq>" for "events"; an event id or "done" for "scrub-v1"; the dispatcher's opaque cursor for "tasks"; "set" or "unset" for "tasks-connection"
   updatedAt DateTime @updatedAt
 }
 

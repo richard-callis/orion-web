@@ -396,6 +396,34 @@ describe('factory task sync', () => {
     expect(fetchMock).not.toHaveBeenCalled()
     expect(console.warn).toHaveBeenCalledTimes(2)
   })
+
+  it('stores whether the variables are set, never what they hold, also while capture is off', async () => {
+    h.on = false
+    const link = () => cursors.rows.get('tasks-connection')?.cursor
+    const upsert = vi.spyOn(cursors, 'upsert')
+    await run(); await later()
+    expect([link(), upsert.mock.calls.length]).toEqual(['set', 1])
+    vi.stubEnv('DISPATCHER_EVENTS_TOKEN', '')
+    await later()
+    expect(link()).toBe('unset')
+  })
+
+  it('goes on syncing when the connection state cannot be stored, and tries again', async () => {
+    vi.spyOn(cursors, 'upsert').mockRejectedValueOnce(new Error('database down'))
+    pages.set('', list('c1', 't1'))
+    await expect(run()).resolves.toBeUndefined()
+    expect([cursor(), cursors.rows.has('tasks-connection')]).toEqual(['c1', false])
+    expect(logged()).toContain('connection state not stored')
+    await later()
+    expect(cursors.rows.get('tasks-connection')?.cursor).toBe('set')
+  })
+
+  it("writes the 'tasks' row also for a page with an unchanged cursor: its time is the last sync", async () => {
+    await cursors.upsert({ where: { id: 'tasks' }, create: { id: 'tasks', cursor: 'c1' } })
+    const upsert = vi.spyOn(cursors, 'upsert')
+    await run()
+    expect(upsert).toHaveBeenCalledWith({ where: { id: 'tasks' }, create: { id: 'tasks', cursor: 'c1' }, update: { cursor: 'c1' } })
+  })
 })
 
 describe('factory transcript rows', () => {

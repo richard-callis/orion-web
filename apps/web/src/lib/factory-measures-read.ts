@@ -33,10 +33,10 @@ export async function loadFactoryRows(from: Date, to: Date): Promise<Rows> {
   return { tasks: [...tasks.values()], attempts, rounds, stages, slices, bugs }
 }
 
-/** The measures of the factory.learning.compareDays days before `to`. */
-export async function readFactoryMeasures(to = new Date()) {
-  const days = await getSetting<number>('factory.learning.compareDays')
+/** The measures of the `period` days before `to`; without one, of factory.learning.compareDays days. */
+export async function readFactoryMeasures(to = new Date(), period?: number) {
+  const days = period ?? await getSetting<number>('factory.learning.compareDays')
   const minTasks = await getSetting<number>('factory.learning.minTasks')
   const from = new Date(to.getTime() - days * 86_400_000)
-  return { from, to, minTasks, measures: factoryMeasures(await loadFactoryRows(from, to), { from, to, minTasks }) }
+  return { days, from, to, minTasks, measures: factoryMeasures(await loadFactoryRows(from, to), { from, to, minTasks }) }
 }
