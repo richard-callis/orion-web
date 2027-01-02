@@ -90,13 +90,13 @@ describe('Devices list', () => {
     expect(html).not.toContain('Show all')
   })
   it('offers "Show all" with the real number of matches', () => {
-    h.swr.data = { total: 47, networks: [], sources: [], assets: [device()] }
-    expect(inv()).toContain('Show all 47')
+    Object.assign(h.swr, { isLoading: true, data: { total: 47, networks: [], sources: [], assets: [device()] } })
+    expect(inv()).toMatch(/<button type="button" aria-disabled="true" class="[^"]*">Show all 47</)
   })
   it('never shows a failed load as an empty list', () => {
-    h.swr.error = new Error('boom')
+    Object.assign(h.swr, { error: new Error('boom'), isValidating: true })
     const html = inv()
-    expect(html).toContain('role="alert"')
+    expect(html).toMatch(/role="alert".*<button type="button" aria-disabled="true"/)
     expect(html).not.toContain('No devices')
   })
   it('shows no earlier empty result while the next list loads, or after it fails', () => {
@@ -110,7 +110,7 @@ describe('Devices list', () => {
     h.cached = false
     Object.assign(h.swr, { error: new Error('boom'), data: { total: 47, networks: [], sources: [], assets: [device()] } })
     const html = inv()
-    expect(html).toContain('showing the previous list, not these filters')
+    expect(html).toContain('showing the previous list, not what you asked for')
     expect(html).not.toContain('Show all')
   })
   it('takes every filter from the address, asks for all of them and hands them to the device page', () => {

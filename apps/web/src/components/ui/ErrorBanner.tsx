@@ -27,7 +27,7 @@ export function ErrorBanner({
       <AlertCircle size={14} className="shrink-0 mt-px text-red-400" aria-hidden="true" />
       <div className="flex-1 wrap-break-word">{message}</div>
       {onRetry && (
-        <button type="button" onClick={onRetry} disabled={retrying} aria-busy={retrying} className="text-red-300 underline hover:text-red-200 shrink-0 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+        <button type="button" onClick={retrying ? undefined : onRetry} aria-disabled={retrying} aria-busy={retrying} className="text-red-300 underline hover:text-red-200 shrink-0 aria-disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
           {retryLabel}
         </button>
       )}

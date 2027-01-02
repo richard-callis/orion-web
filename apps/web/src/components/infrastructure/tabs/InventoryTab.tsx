@@ -72,7 +72,7 @@ export function InventoryTab() {
   const dq = useDebounced(q.trim())
   const filtered = !!(dq || kind || state || network || unknown)
   const qs = new URLSearchParams({ ...(dq && { q: dq }), ...(kind && { kind }), ...(state.startsWith('new:') ? { unknown: '1', state: state.slice(4) } : state && { state }), ...(network && { network }), ...(unknown && { unnamed: '1' }), ...(all && { all: '1' }) }).toString()
-  useEffect(() => { window.history.replaceState(null, '', `?tab=inventory${qs && `&${qs}`}`) }, [qs])
+  useEffect(() => { window.history.replaceState(null, '', `?tab=inventory${qs && `&${qs}`}`) }, [qs, sp])
   const url = `/api/monitoring/security/assets?${qs}`
   const { cache } = useSWRConfig()
   const { data, error, isLoading, isValidating, mutate } = useSWR<Inventory>(url, {
@@ -86,7 +86,7 @@ export function InventoryTab() {
   // Enabling a source creates its health row (and disabling deletes it), so a row means configured and enabled.
   const configured = [...new Set((data?.sources ?? []).map(label))]
   // Rows kept from another request are not cached under this one.
-  const kept = !data?.assets.length ? '' : cache.get(url)?.data ? ' (showing last data)' : ' (showing the previous list, not these filters)'
+  const kept = !data?.assets.length ? '' : cache.get(url)?.data ? ' (showing last data)' : ' (showing the previous list, not what you asked for)'
 
   return (
     <div className="space-y-4">
@@ -138,7 +138,7 @@ export function InventoryTab() {
         </div>
       )}
       <div className="flex flex-wrap items-center gap-4">
-        {!error && data && (data.total > data.assets.length || data.assets.length > PAGE) && <button type="button" disabled={isLoading} onClick={() => setAll(!all)} className={`${link} disabled:opacity-60`}>{all && data.assets.length > PAGE ? 'Show fewer' : `Show all ${data.total}`}</button>}
+        {!error && data && (data.total > data.assets.length || data.assets.length > PAGE) && <button type="button" aria-disabled={isLoading} onClick={() => { if (!isLoading) setAll(!all) }} className={`${link} aria-disabled:opacity-60`}>{all && data.assets.length > PAGE ? 'Show fewer' : `Show all ${data.total}`}</button>}
         {!!data?.assets.length && <p className="text-[13px] text-text-muted">The list comes from your router and the cluster. Set this up under <Link href={SOURCES} className="underline">Security › Sources</Link>.</p>}
       </div>
     </div>
