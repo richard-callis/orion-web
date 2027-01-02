@@ -28,7 +28,7 @@ Builds on `spec-driven-factory.md`, `factory-build-deploy.md`, `dispatcher-in-or
 | PRs, reviews, merges, CI statuses, direct pushes | **Yes**, from the git provider, no dispatcher change (list methods: done for Gitea and GitHub, not GitLab). Repos: every repo seen in a dispatcher task or event, plus `FactoryRepo` rows. A direct push is a default-branch commit that belongs to no PR | `FactoryChange` |
 | Specs, approvals, slices | Already Orion's (`Spec*`); joined by `taskId` and by every task id in the row's `usage` | existing |
 
-The tables of L3a and L3b exist on `main`, but nothing writes them yet; of the factory log tables only `DispatcherEvent` (with its cursor and gaps) and `FactoryBuild` are written.
+The tables of L3a and L3b exist on `main`. The task sync writes `FactoryTask`, `FactoryAttempt` and `FactoryTranscript` (rows only, no objects); nothing writes `FactoryGateRound`, `FactoryFinding`, `FactoryBuildLog`, `FactoryTaskUsage` and `FactoryUsageDay` yet. `DispatcherEvent` (with its cursor and gaps) and `FactoryBuild` are written too.
 
 Each `FactoryTask` records, per item, `captured`, `pending`, `too large`, `purged`, `off` (capture disabled), `lost`, `not available` or `approximate` (only for `finishedAt`), so "complete" is something the screen shows rather than assumes. Deploy history is out of scope here.
 
@@ -44,7 +44,7 @@ All are read-only `GET`, Bearer auth, additive, JSON unless noted: `401` bad tok
 | N4 | `/api/v1/transcripts/<transcript_id>` | **archive** (new) | the stored gzip bytes, `ETag` = sha256, `Range` supported; `410` if the file is gone. The id is looked up in the dispatcher's index, never used as a path |
 | N5 | `/api/v1/builds?cursor=<c>&limit=1..200` and `/api/v1/builds/<id>/log` | observer | `{ next, more, reset?, builds: [{ id, seq, repo, sha, task_id?, state, images: [{ service, name, digest }], created_at, finished_at }] }`; the log is gzip text. Check first what the builder keeps; a log never stored cannot be served. Ascending by an update sequence; a changed build appears again; `seq`, set at creation, is the creation-order tie-break `FactoryBuild` needs |
 
-**As served (2027-01-02), where N1–N3 differ from the table above.** N1 tasks also have `summary`, `error`, `role`, `origin_task`, `gate_state` and `gate_round`. N2 can have several entries per round, each with a `kind` and `task_id`; findings have no status, and their ids count from 1 within an entry. N3 attempts also have `id`, `substrate` and `state`, but no `round` (`FactoryAttempt.round` stays null). `usage` can have `models` and `truncated` (kept as `FactoryAttempt.usageModels` and `usageTruncated`). A transcript has no uncompressed size but a `truncated` flag (`FactoryTranscript.truncated`). N2 entries have `high`, `medium` and `low` counts, and neither `head_sha` nor `report`. N2 also answers the gate's `state` and an optional `note`; the note has no column yet, the gate sync adds one. N1 sends a task again only when its state, attempts or gate change; the table also promises PR, findings and transcripts. The task sync (`jobs/factory-tasks.ts`) reads N1 and N3; N2 is not read yet.
+**As served (2027-01-02), where N1–N3 differ from the table above.** N1 tasks also have `summary`, `error`, `role`, `origin_task`, `gate_state` and `gate_round`. N2 can have several entries per round, each with a `kind` and `task_id`; findings have no status, and their ids count from 1 within an entry. N3 attempts also have `id`, `substrate` and `state`, but no `round` (`FactoryAttempt.round` stays null). `usage` can have `models` and `truncated` (kept as `FactoryAttempt.usageModels` and `usageTruncated`). A transcript has no uncompressed size but a `truncated` flag (`FactoryTranscript.truncated`). N2 entries have `high`, `medium` and `low` counts, and neither `head_sha` nor `report`. N2 also answers the gate's `state` and an optional `note`; the note has no column yet, the gate sync adds one. N1 sends a task again only when its state, attempts or gate change; the table also promises PR, findings and transcripts. N1 has no usage, so `FactoryTask.costUsd` and its token columns stay null; the cost of a task is the sum over its `FactoryAttempt` rows. The task sync (`jobs/factory-tasks.ts`) reads N1 and N3; N2 is not read yet.
 
 The **archive token** is separate because transcripts hold far more than the observer reads today. It goes to `orion-worker` only, requires `https`, and is revocable alone. Set as `DISPATCHER_ARCHIVE_TOKEN` on `orion-worker`; with an `http` `DISPATCHER_EVENTS_URL` the archive stays off and capture health says why. These endpoints are temporary: the port in `dispatcher-in-orion.md` §6 will write the same tables directly. Its P8 (retiring the Python service) must wait until every transcript file is imported, or is listed as too large and moved to the archive of §12 question 1.
 
@@ -179,12 +179,12 @@ E1a is the event ingester, done. **Done** means on `main` on 2027-01-02. "Owner"
 | L3c | orion-web | Migration: `FactoryChange`, `FactoryRunner`, `FactoryAlert` (owner) | L3b |
 | L4 **done** | orion-web | Settings group; the event ingester checks `logs.enabled`. Only the keys `logs.enabled`, `logs.transcripts.enabled`, `logs.syncSeconds`, `logs.pollMinutes`, `logs.backfill.perMinute` and `monitor.tailSeconds`; every other §9 key arrives with the slice that uses it | E1a |
 | L4b | orion-web | The scrubber reads the extra prefixes, with their key `logs.redact.tokenPrefixes` (owner: security) | L2, L4 |
-| L5a | orion-web | Task sync from today's API: records and log tails; sets an approximate `finishedAt`, and adds that value to the schema comment | L2–L4 |
+| L5a (records done; log tails open) | orion-web | Task sync from today's API: records and log tails; sets an approximate `finishedAt`, and adds that value to the schema comment | L2–L4 |
 | L5b | orion-web | Runner snapshot and daily usage | L5a |
 | D1 | talos-cluster | N1 | – |
 | D2a / D2b | talos-cluster | N2 / N3 | D1 |
-| L6a | orion-web | Follow N1; backfill; completeness status | L5a, D1 |
-| L6b | orion-web | Gate findings and attempts (N2, N3) | L6a, D2a, D2b |
+| L6a **done** | orion-web | Follow N1; backfill; completeness status | L5a, D1 |
+| L6b (attempts (N3) done; gate rounds and findings (N2) open) | orion-web | Gate findings and attempts (N2, N3) | L6a, D2a, D2b |
 | L7 | orion-web | Token accounting through one shared helper and per-task baseline; seed the two system agents (dispatcher, interactive) | L3a, L6b |
 | D3 | talos-cluster | N4 and the archive token (owner) | D2b |
 | L8 | orion-web | Bucket, keys and variables in the installer; audit-export credentials limited to their own bucket (owner) | L1 |
@@ -263,7 +263,7 @@ Computed on read by plain code, without a model, per repo, kind of work, profile
 | Passes review the first time; rounds | `FactoryGateRound`; until N2, the task's `gateState` and `gateRound` | L5a |
 | Retries | build attempts after the first; until N3 only `attemptCount`, shown as "runs" because it may count fixes and reviews | L5a, L6b |
 | Tasks that ended stuck, failed, closed or superseded, each shown apart | `gateState`, else `state` | L5a |
-| Cost per merged pull request | `costUsd` (estimate) of all tasks with that `prUrl`, merged when `gateState` (else `state`) is `merged` (later `FactoryChange`); cost of work never merged is shown beside it | L5a |
+| Cost per merged pull request | sum of `FactoryAttempt.costUsd` (estimate) over all tasks with that `prUrl`, merged when `gateState` (else `state`) is `merged` (later `FactoryChange`); cost of work never merged is shown beside it | L5a, L6b |
 | Time per merged pull request | first task created → merged (`FactoryChange`; before L10b, the last task's `finishedAt`) | L5a |
 | Findings that come back | `FactoryFinding`, grouped by severity and area of the file | L6b |
 

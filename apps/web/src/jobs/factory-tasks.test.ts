@@ -81,6 +81,8 @@ describe('factory task sync', () => {
     await run()
     expect(cursor()).toBe('c2')
     expect(h.waits).toEqual([0, 2000, 2000, 2000])
+    expect(String(fetchMock.mock.calls[0][0])).toContain('limit=20')
+    for (const [, init] of fetchMock.mock.calls) expect(init).toMatchObject({ headers: { Authorization: 'Bearer observer-token' }, redirect: 'error' })
     expect(tasks.rows.get('t2')).toMatchObject({ role: 'fix', originTask: 't1', brief: 'use password=[REDACTED]', attemptCount: 1, completeness: { brief: 'captured', attempts: 'captured', transcripts: 'pending' } })
     expect(attempts.rows.get('t1 1')).toMatchObject({ inputTokens: 5, outputTokens: null, costUsd: 0.5, endedAt: null })
     expect(logged()).toContain('scrubbed 1 secret(s) from task t1')
@@ -248,6 +250,32 @@ describe('factory task sync', () => {
     expect(row('t1').completeness).toMatchObject({ brief: 'captured', attempts: 'captured' })
   })
 
+  it('keeps the brief when a later answer has none', async () => {
+    pages.set('', list('c1', 't1'))
+    await run()
+    pages.set('c1', list('c2', 't1'))
+    answers.set('t1', [200, { attempts: [] }])
+    await later()
+    expect([cursor(), row('t1').brief, row('t1').completeness.brief]).toEqual(['c2', 'use password=[REDACTED]', 'captured'])
+  })
+
+  it('marks the gate pending and the transcripts off when it skips a task while transcripts are switched off', async () => {
+    h.transcripts = false
+    pages.set('', list('c1', 't1'))
+    await run()
+    pages.set('c1', { next: 'c2', more: false, tasks: [task('t1', { gate_state: 'open' })] })
+    answers.set('t1', [500, {}])
+    await later(); await later(); await later()
+    expect([cursor(), transcripts.rows.get('x1')!.status]).toEqual(['c2', 'off'])
+    expect(row('t1').completeness).toEqual({ ...captured, transcripts: 'off', gate: 'pending', reread: 'pending' })
+  })
+
+  it('records no gap when the first run is answered with a reset', async () => {
+    pages.set('', { ...list('c1', 't1'), reset: true })
+    await run()
+    expect([cursor(), gaps.rows.size]).toEqual(['c1', 0])
+  })
+
   it('gives a skipped task that comes again three tries', async () => {
     pages.set('', list('c1', 't1'))
     answers.set('t1', [500, {}])
@@ -307,11 +335,19 @@ describe('factory task sync', () => {
     expect(fetchMock).toHaveBeenCalledTimes(4)
   })
 
-  it('never skips a task for a rejected token', async () => {
+  it.each([401, 429])('never skips a task for a rejected token or a rate limit (%i)', async status => {
     pages.set('', list('c1', 't1'))
-    answers.set('t1', [401, {}])
+    answers.set('t1', [status, {}])
     for (let i = 0; i < 5; i++) await later()
     expect([cursor(), row('t1').completeness]).toEqual([undefined, undefined])
+  })
+
+  it('sends nothing to a URL with a password, and does not log it', async () => {
+    vi.stubEnv('DISPATCHER_EVENTS_URL', 'https://user:hunter8x@dispatcher.example.com')
+    await run()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(logged()).toContain('without credentials')
+    expect(logged()).not.toContain('hunter8x')
   })
 
   it('does not log the token of a failing request', async () => {

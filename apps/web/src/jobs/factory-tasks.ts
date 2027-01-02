@@ -206,7 +206,8 @@ async function syncTask(url: string, token: string, task: Json): Promise<void> {
     tries.set(id, tried)
     if (tried < TRIES) throw e
     await prisma.factoryTask.createMany({ data: [{ id, repo: '' }], skipDuplicates: true })
-    const completeness = await merged(id, { brief: 'pending', attempts: 'pending', transcripts: 'pending' })
+    const gate: Record<string, string> = found.record && typeof task.gate_state === 'string' && task.gate_state ? { gate: 'pending' } : {}
+    const completeness = await merged(id, { ...gate, brief: 'pending', attempts: 'pending', transcripts: (await transcriptsOn()) ? 'pending' : 'off' })
     completeness.record = found.record ? 'captured' : 'lost' // a re-read only fetches the attempts
     await prisma.factoryTask.updateMany({ where: { id, purgedAt: null }, data: { completeness: { ...completeness, reread: 'pending' } } })
     reread.set(id, Date.now())
