@@ -100,8 +100,11 @@ export async function* runTask(
   const taskPrompt = await buildTaskPrompt(ctx)
   const gatewaySchemas = new Map<string, unknown>(gatewayTools.map(t => [t.name, t.inputSchema]))
 
+  // Held here so the turns already paid for are still reported if a later one fails.
+  const usage = { inputTokens: 0, outputTokens: 0, reported: false }
   try {
     for await (const ev of runToolLoop({
+      usage,
       provider: withTrimmedHistory(provider),
       messages: [
         { role: 'system', content: ctx.systemPrompt },
@@ -128,6 +131,9 @@ export async function* runTask(
     }
     yield { type: 'done' }
   } catch (err) {
+    if (usage.inputTokens > 0 || usage.outputTokens > 0) {
+      yield { type: 'usage', inputTokens: usage.inputTokens, outputTokens: usage.outputTokens }
+    }
     yield { type: 'error', error: describeRunnerError(err) }
   }
 }

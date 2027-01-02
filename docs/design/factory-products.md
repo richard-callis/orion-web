@@ -148,7 +148,7 @@ Rules:
 6. Turning "Orion may work here" off lets the running task finish and starts nothing new.
 7. Pause everything stops new work in all products; running tasks finish.
 8. Stop and Drop are red, apart from ordinary actions, and confirm with what is lost and what is kept.
-9. Phone is its own layout: bottom tabs with Factory in place of Notes (Notes moves to the menu), needs-you first, then spend, products, running; rows become cards; targets at least 44px.
+9. Phone is its own layout: bottom tabs Home, Chat, Tasks, Factory, More (see ui.md), needs-you first, then spend, products, running; rows become cards; targets at least 44px.
 10. Every page has loading, empty, error, paused and limit-reached states.
 
 Until products exist (P1 to P6), Overview lists features in place of products.

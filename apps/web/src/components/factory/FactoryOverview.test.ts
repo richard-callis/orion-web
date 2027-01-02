@@ -133,7 +133,7 @@ describe('Factory menu entry', () => {
   it('shows admins the entry with the waiting count, and nobody else', () => {
     load(feature('a', { waitingForOwner: { kind: 'blocked' } }), feature('b'))
     expect(menu()).toMatch(/href="\/factory".*?bg-status-warning[^>]*>1</)
-    expect([...menu().matchAll(/href="([^"]*)"/g)].map(m => m[1]).join(' ')).toContain('/agents /factory /security')
+    expect([...menu().matchAll(/href="([^"]*)"/g)].map(m => m[1]).join(' ')).toContain('/tasks /factory /agents')
     h.role = 'user'
     expect(menu()).not.toContain('href="/factory"')
   })
