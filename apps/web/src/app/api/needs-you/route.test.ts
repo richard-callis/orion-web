@@ -19,7 +19,7 @@ vi.mock('@/lib/auth', () => ({
 import { GET } from './route'
 
 const at = (n: number) => new Date(n * 1000)
-const task = (id: string, metadata: object, n: number) => ({ id, title: `Task ${id}`, metadata, updatedAt: at(900), events: [{ createdAt: at(n) }] })
+const task = (id: string, metadata: object, n: number) => ({ id, title: `Task ${id}`, metadata, updatedAt: at(900), events: [{ eventType: 'budget_gate', createdAt: at(n) }] })
 const get = async () => { const res = await GET(); return { status: res.status, body: await res.json() } }
 const pausedFor = (where: any) => where.AND[0].metadata.equals
 const spec = (id: string, status: string, stages: object[] = [], slices: object[] = []) =>
@@ -73,7 +73,7 @@ describe('GET /api/needs-you', () => {
       [{ metadata: { path: ['pendingReason'], equals: 'budget_paused' } }],
     ])
     expect(calls.map(c => [c.select.events.where.eventType, c.select.events.orderBy]))
-      .toEqual([['plan_pending_approval', { createdAt: 'desc' }], ['budget_gate', { createdAt: 'desc' }]])
+      .toEqual([['plan_pending_approval', { createdAt: 'desc' }], [{ in: ['budget_gate', 'started', 'federated'] }, { createdAt: 'desc' }]])
   })
 
   it('reads the actions of ENVIRONMENT_ID when it is set', async () => {
@@ -89,6 +89,14 @@ describe('GET /api/needs-you', () => {
     expect((await get()).body.items.map((i: any) => [i.id, i.since])).toEqual([['a', at(900).toISOString()], ['b', at(900).toISOString()]])
   })
 
+  it('leaves out a task that ran again after its budget pause', async () => {
+    h.user = { id: 'u1', role: 'user' }
+    h.task.mockImplementation(async ({ where }) => pausedFor(where) === 'plan_approval' ? []
+      : [task('paused', {}, 1), ...['started', 'federated'].map(eventType => ({ ...task(eventType, {}, 2), events: [{ eventType, createdAt: at(2) }] }))])
+    const { body } = await get()
+    expect([body.items.map((i: any) => i.id), body.total]).toEqual([['paused'], 1])
+  })
+
   it('names each stage and the merge in plain words, dated by the waiting row', async () => {
     const pr = 'https://git.example.com/pr/1'
     const slice = (state: string, n: number, prUrl: string | null = null) => ({ state, gateState: 'approved', prUrl, updatedAt: at(n) })
@@ -98,6 +106,10 @@ describe('GET /api/needs-you', () => {
       spec('c', 'draft', [stage('spec', 'approved', 800), stage('plan', 'approved', 800), stage('tasks', 'ready', 3)]),
       spec('d', 'in progress', [], [slice('running', 800), slice('in_review', 4, pr)]),
       spec('e', 'in progress', [], [slice('blocked', 5), slice('running', 800)]),
+      // Several wait: the oldest counts, whatever the row order.
+      spec('f', 'in progress', [], [slice('blocked', 800), slice('blocked', 6)]),
+      spec('g', 'in progress', [], [slice('in_review', 800, pr), slice('in_review', 7, `${pr}1`)]),
+      spec('h', 'planned', [{ ...stage('tasks', 'approved', 8), prUrl: pr }, stage('spec', 'approved', 800)]),
     ])
     const { body } = await get()
     expect(body.items.filter((i: any) => i.kind === 'factory').map((i: any) => [i.id, i.detail, i.since])).toEqual([
@@ -106,6 +118,9 @@ describe('GET /api/needs-you', () => {
       ['c', 'The task list is ready for your approval.', at(3).toISOString()],
       ['d', 'A pull request is ready to merge.', at(4).toISOString()],
       ['e', 'The work is blocked.', at(5).toISOString()],
+      ['f', 'The work is blocked.', at(6).toISOString()],
+      ['g', 'A pull request is ready to merge.', at(7).toISOString()],
+      ['h', 'A pull request is ready to merge.', at(8).toISOString()],
     ])
   })
 

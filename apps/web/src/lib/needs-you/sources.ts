@@ -49,7 +49,8 @@ export async function securityItems(): Promise<Item[]> {
 
 const PAUSES = {
   plan: { pendingReason: 'plan_approval', eventType: 'plan_pending_approval' },
-  limit: { pendingReason: 'budget_paused', eventType: 'budget_gate' },
+  // A run that got past the budget gate logs one of the other two; the pendingReason stays.
+  limit: { pendingReason: 'budget_paused', eventType: { in: ['budget_gate', 'started', 'federated'] } },
 }
 export async function pausedTaskItems(kind: keyof typeof PAUSES, caller: Caller): Promise<Item[]> {
   if (caller.role === 'readonly') return []
@@ -66,9 +67,10 @@ export async function pausedTaskItems(kind: keyof typeof PAUSES, caller: Caller)
       ...(caller.role !== 'admin' && { OR: [{ createdBy: caller.id }, { createdBy: null, assignedUserId: caller.id }] }),
     },
     // The pause event dates the wait: updatedAt moves again when an approval is escalated.
-    select: { id: true, title: true, metadata: true, updatedAt: true, events: { where: { eventType }, orderBy: { createdAt: 'desc' }, take: 1, select: { createdAt: true } } },
+    select: { id: true, title: true, metadata: true, updatedAt: true, events: { where: { eventType }, orderBy: { createdAt: 'desc' }, take: 1, select: { eventType: true, createdAt: true } } },
   })
-  return rows.map(t => {
+  const paused = kind === 'limit' ? rows.filter(t => !t.events[0] || t.events[0].eventType === 'budget_gate') : rows
+  return paused.map(t => {
     const meta = (t.metadata ?? {}) as Record<string, unknown>
     const risk = ['low', 'medium', 'high', 'critical'].find(r => r === meta.planRisk)
     const reason = typeof meta.budgetReason === 'string' && meta.budgetReason ? meta.budgetReason : 'Token budget exceeded'
@@ -94,11 +96,12 @@ export async function factoryItems(): Promise<Item[]> {
     const owed = specWaiting(row)
     if (!owed) return []
     const detail = owed.kind === 'approve' ? `The ${DOCS[owed.stage ?? 'spec']} is ready for your approval.` : OWED[owed.kind]
-    const own = owed.kind === 'approve' || owed.kind === 'answer_questions' ? row.stages.find(s => s.stage === owed.stage)
-      : owed.kind === 'blocked' ? row.slices.find(s => s.state === 'blocked')
-      : row.slices.find(s => s.prUrl && s.prUrl === owed.url) ?? row.stages.find(s => s.stage === 'tasks')
-    // No row records when the wait began; the waiting row's last change is the nearest.
-    const since = own?.updatedAt ?? new Date(lastChange(row))
+    const ready = row.slices.filter(s => s.state === 'in_review' && s.gateState === 'approved' && s.prUrl)
+    const waiting = owed.kind === 'approve' || owed.kind === 'answer_questions' ? row.stages.filter(s => s.stage === owed.stage)
+      : owed.kind === 'blocked' ? row.slices.filter(s => s.state === 'blocked')
+      : ready.length ? ready : row.stages.filter(s => s.stage === 'tasks')
+    // No row records when the wait began; the last change of the oldest waiting row is the nearest.
+    const since = new Date(waiting.length ? Math.min(...waiting.map(r => r.updatedAt.getTime())) : lastChange(row))
     return [{ id: row.id, kind: 'factory' as const, title: row.title, detail, since, href: '/factory' }]
   })
 }
