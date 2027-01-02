@@ -137,8 +137,8 @@ export async function GET() {
         },
         'PUT /api/notes/:id': {
           description: 'Update note',
-          body: { title: 'string?', content: 'string?', folder: 'string?', pinned: 'boolean?' },
-          response: 'Note',
+          body: { title: 'string?', content: 'string?', folder: 'string?', pinned: 'boolean?', ifUpdatedAt: 'ISO date? (the updatedAt you read; 409 if the note changed since)' },
+          response: 'Note, or 409 { error: string, note: Note (as stored now) }',
         },
         'DELETE /api/notes/:id': {
           description: 'Delete note',
