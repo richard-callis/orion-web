@@ -188,7 +188,7 @@ E1a is the event ingester, done. **Done** means on `main` on 2027-01-02. "Owner"
 | L7 | orion-web | Token accounting through one shared helper and per-task baseline; seed the two system agents (dispatcher, interactive) | L3a, L6b |
 | D3 | talos-cluster | N4 and the archive token (owner) | D2b |
 | L8 | orion-web | Bucket, keys and variables in the installer; audit-export credentials limited to their own bucket (owner) | L1 |
-| L9a | orion-web | Encrypted object store for logs: put, get, verify; data-key re-wrap in the rotation route (owner: security) | L3b, L8 |
+| L9a (store done; re-wrap open) | orion-web | Encrypted object store for logs: put, get, verify (`lib/factory-log-store.ts`); data-key re-wrap in the rotation route, in its own PR (owner: security) | L3b; L8 before it is used |
 | L9b | orion-web | Transcript archive job: fetch, verify, scrub, store | L6b, L9a, D3 |
 | L9c | orion-web | Deletion list; purge job (objects and Postgres text) and purge API with audit; ingest paths skip purged items (owner: security) | L9b |
 | L9c2 | orion-web | Retention and re-scrub jobs, using the deletion list (owner: security) | L9c |
@@ -212,6 +212,10 @@ E1a is the event ingester, done. **Done** means on `main` on 2027-01-02. "Owner"
 | L15c | orion-web | Session usage: read each stored part once, count each message id once through `FactorySessionUsage`, add the growth to `FactorySession` and record it in `AgentTokenUsage` under the interactive system agent, if B | L7, L15b |
 | L16 | orion-web | Uploader script, continuing each file from the position the API reports, if B | L15b |
 | L17 | orion-web | Session read API, Sessions screen with purge button, sessions in the Costs screen and machine-token admin UI after an approved mock, if B | L13b, L14d, L15c |
+
+**No object may be stored before the rotation route re-wraps the data keys** (the open half of L9a). A data key left wrapped with the old `ORION_ENCRYPTION_KEY` makes its object unreadable for good, so nothing calls `putLogObject` until then; the re-wrap must also cover objects stored between a rotation and the restart with the new key.
+
+L8 sets the store's variables, all starting `FACTORY_LOGS_S3_`: `ENDPOINT`, `BUCKET` (default `orion-factory-logs`) and `REGION` on both containers, `ACCESS_KEY_ID` and `SECRET_ACCESS_KEY` (put and get) on `orion-worker`, `READ_ACCESS_KEY_ID` and `READ_SECRET_ACCESS_KEY` (get only) on the web container. The store applies `logs.transcripts.maxMiB` to the bytes it is handed (gzip); L9b must also apply it to the uncompressed size.
 
 ### Learning slices (§13; measures first, they need no transcripts)
 
