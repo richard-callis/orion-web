@@ -188,7 +188,7 @@ E1a is the event ingester, done. **Done** means on `main` on 2027-01-02. "Owner"
 | L7 | orion-web | Token accounting through one shared helper and per-task baseline; seed the two system agents (dispatcher, interactive) | L3a, L6b |
 | D3 | talos-cluster | N4 and the archive token (owner) | D2b |
 | L8 | orion-web | Bucket, keys and variables in the installer; audit-export credentials limited to their own bucket (owner) | L1 |
-| L9a (store done; re-wrap open) | orion-web | Encrypted object store for logs: put, get, verify (`lib/factory-log-store.ts`); data-key re-wrap in the rotation route, in its own PR (owner: security) | L3b; L8 before it is used |
+| L9a **done** | orion-web | Encrypted object store for logs: put, get, verify (`lib/factory-log-store.ts`); data-key re-wrap in the rotation route, in its own PR (owner: security) | L3b; L8 before it is used |
 | L9b | orion-web | Transcript archive job: fetch, verify, scrub, store | L6b, L8, L9a (with the re-wrap), D3 |
 | L9c | orion-web | Deletion list; purge job (objects and Postgres text) and purge API with audit; ingest paths skip purged items (owner: security) | L9b |
 | L9c2 | orion-web | Retention and re-scrub jobs, using the deletion list (owner: security) | L9c |
@@ -213,7 +213,7 @@ E1a is the event ingester, done. **Done** means on `main` on 2027-01-02. "Owner"
 | L16 | orion-web | Uploader script, continuing each file from the position the API reports, if B | L15b |
 | L17 | orion-web | Session read API, Sessions screen with purge button, sessions in the Costs screen and machine-token admin UI after an approved mock, if B | L13b, L14d, L15c |
 
-**No object may be stored before the rotation route re-wraps the data keys** (the open half of L9a). A data key left wrapped with the old `ORION_ENCRYPTION_KEY` makes its object unreadable for good, so nothing calls `putLogObject` until then; the re-wrap must also cover objects stored between a rotation and the restart with the new key.
+**The rotation route re-wraps the data keys** (done), in one transaction with the other values it covers; an unreadable value stops the whole rotation. The worker may wrap with the old key until it restarts, so after restarting web and worker with the new key the operator calls the route again with `previousKey` set to the old one, and keeps the old key until that succeeds. **Still needed before any object is stored: L8** (bucket, keys and variables). L11 and L15b add their own `wrappedKey` columns to the route.
 
 L8 sets the store's variables, all starting `FACTORY_LOGS_S3_`: `ENDPOINT`, `BUCKET` (default `orion-factory-logs`) and `REGION` on both containers, `ACCESS_KEY_ID` and `SECRET_ACCESS_KEY` (put and get) on `orion-worker`, `READ_ACCESS_KEY_ID` and `READ_SECRET_ACCESS_KEY` (get only) on the web container. `backup.sh` and `restore.sh` know only the bucket `orion-factory-logs` on the local MinIO; L8 must pass them the same bucket name, and warn when the endpoint is another store, which they do not back up. Both keys also need `s3:ListBucket` on this bucket; without it AWS answers 403, not 404, for a missing object. The store applies `logs.transcripts.maxMiB` to the bytes it is handed (gzip); L9b must also apply it to the uncompressed size.
 
