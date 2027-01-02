@@ -1,12 +1,11 @@
 /**
- * POST /api/internal/encryption/rotate — Re-encrypt the values below with a new key.
+ * POST /api/internal/encryption/rotate — Re-encrypt every value in lib/encrypted-fields.ts with a new key.
  *
  * Internal-only endpoint (Docker network). Requires Authorization: Bearer <ORION_ROTATION_TOKEN>.
  * Body: { key, previousKey? }, each base64 of 32 bytes.
  *
  * One transaction, all or nothing: a value no known key can read is reported (409) and nothing
  * changes. A value already under `key` is left as it is, so the call is safe to repeat.
- * Not rotated, as they are minted again when unreadable: EnvironmentGitCredential.secret, FactoryRepoKey.secret.
  * Web and worker keep writing with the old key until they restart, so:
  *   1. POST { key: NEW }
  *      Do step 2 at once: until then neither process reads rotated values. To go back: POST { key: OLD, previousKey: NEW }
@@ -20,22 +19,9 @@ import { timingSafeEqual } from 'crypto'
 import { prisma } from '@/lib/db'
 import { decryptWithKey, encryptWithKey, PREFIX } from '@/lib/encryption'
 import { logAudit } from '@/lib/audit'
+import { ENCRYPTED_FIELDS, type EncryptedField } from '@/lib/encrypted-fields'
 import type { Prisma } from '@prisma/client'
 
-// An unprefixed value is legacy plaintext to encrypt, not a secret to skip, or damage to report.
-type Plain = 'encrypt' | 'skip' | 'report'
-// The largest table first, so row locks on the small, busy ones are held only briefly.
-const COLUMNS: Array<[table: string, idColumn: string, column: string, plain: Plain]> = [
-  ['FactoryTranscript', 'id', 'wrappedKey', 'report'], // only the wrapping: the data key and object stay
-  ['Environment', 'id', 'gatewayToken', 'encrypt'],
-  ['Environment', 'id', 'kubeconfig', 'encrypt'],
-  ['Environment', 'id', 'federationToken', 'encrypt'],
-  ['ExternalModel', 'id', 'apiKey', 'encrypt'],
-  ['WebhookTrigger', 'id', 'secret', 'skip'],
-  ['User', 'id', 'totpSecretEncrypted', 'skip'], ['User', 'id', 'totpRecoveryCodesEncrypted', 'skip'],
-  ['User', 'id', 'githubTokenEncrypted', 'skip'], ['Agent', 'id', 'mcpToken', 'skip'],
-  ['SystemSetting', 'key', 'value', 'skip'],
-]
 const PAGE = 1000
 const TRANSACTION = { maxWait: 15_000, timeout: 120_000 } // Prisma's 5 s is too short for 100,000 rows
 
@@ -46,7 +32,7 @@ function opens(value: string, key: string): string | undefined {
 }
 
 /** The value under `newKey`; null if there is nothing to write; undefined if no key reads it. */
-function rewrap(value: string, plain: Plain, newKey: string, oldKeys: string[]): string | null | undefined {
+function rewrap(value: string, plain: EncryptedField['plaintext'], newKey: string, oldKeys: string[]): string | null | undefined {
   if (!value.startsWith(PREFIX)) {
     if (plain === 'encrypt') return encryptWithKey(value, newKey)
     return plain === 'skip' ? null : undefined
@@ -106,9 +92,9 @@ export async function POST(req: NextRequest) {
   const errors: Array<{ model: string; id: string; field: string; error: string }> = []
   let at = 'start' // the table and column in work, for the log
 
-  async function rotate(tx: Prisma.TransactionClient, [table, idColumn, column, plain]: (typeof COLUMNS)[number]) {
+  async function rotate(tx: Prisma.TransactionClient, { model: table, id: idColumn, field: column, format, plaintext }: EncryptedField) {
     at = `${table}.${column}`
-    const json = table === 'SystemSetting'
+    const json = format === 'jsonString'
     const read = json ? `"${column}" #>> '{}'` : `"${column}"`
     let after = ''
     for (;;) {
@@ -120,7 +106,7 @@ export async function POST(req: NextRequest) {
       const ids: string[] = []
       const values: string[] = []
       for (const row of rows) {
-        const next = rewrap(row.value, plain, newKeyBase64!, oldKeys)
+        const next = rewrap(row.value, plaintext, newKeyBase64!, oldKeys)
         if (next === undefined) {
           failed++
           if (errors.length < 20) errors.push({ model: table, id: row.id, field: column, error: 'Cannot be read with any given key' })
@@ -144,7 +130,7 @@ export async function POST(req: NextRequest) {
   let broken = false
   try {
     await prisma.$transaction(async tx => {
-      for (const column of COLUMNS) await rotate(tx, column)
+      for (const field of ENCRYPTED_FIELDS) await rotate(tx, field)
       if (failed > 0) throw unreadable
     }, TRANSACTION)
   } catch (e) {
@@ -176,7 +162,7 @@ export async function POST(req: NextRequest) {
     errors,
     restartNeeded,
     message: failed > 0
-      ? `Nothing was changed: ${failed} value(s) cannot be read (at most 20 are listed). If an earlier key wrote them, pass it as previousKey; otherwise set those values again or clear them, then retry. Keep the old key.`
+      ? `Nothing was changed: ${failed} value(s) cannot be read (at most 20 are listed). If an earlier key wrote them, pass it as previousKey; otherwise set those values again or clear them, then retry. Keep the old key. See Key Rotation in docs/SECURITY.md.`
       : `Re-encryption complete: ${migrated} fields migrated${restartNeeded ? '. This process still uses the old key: set ORION_ENCRYPTION_KEY to the new key, recreate web and worker, then call again with previousKey set to the old key. Keep the old key.' : ''}`,
   }, { status: failed > 0 ? 409 : 200 })
 }

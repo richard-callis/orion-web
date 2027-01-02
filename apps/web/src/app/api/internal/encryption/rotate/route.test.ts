@@ -2,7 +2,7 @@ import { Readable } from 'node:stream'
 import { randomBytes } from 'node:crypto'
 import { NextRequest } from 'next/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { decryptWithKey, encrypt } from '@/lib/encryption'
+import { decryptJsonStrict, decryptStrict, decryptWithKey, encrypt, encryptJson } from '@/lib/encryption'
 import { getLogObject, putLogObject, type LogObjectRef } from '@/lib/factory-log-store'
 import { POST } from './route'
 
@@ -17,7 +17,7 @@ vi.mock('@/lib/db', () => {
     $queryRawUnsafe: async (sql: string, after: string) => {
       const [, id, column, table] = sql.match(/SELECT "(\w+)" AS id, "(\w+)".*?FROM "(\w+)"/)!
       h.sql.push(sql)
-      if (!h.tables[table].some(r => column in r)) throw new Error(`no column ${table}.${column}`)
+      if (h.tables[table].length && !h.tables[table].some(r => column in r)) throw new Error(`no column ${table}.${column}`)
       return h.tables[table].filter(r => r[id] > after && r[column]).sort((a, b) => (a[id] < b[id] ? -1 : 1))
         .slice(0, Number(sql.match(/LIMIT (\d+)/)![1])).map(r => ({ id: r[id], value: r[column] }))
     },
@@ -87,16 +87,19 @@ beforeEach(() => {
   h.tables.User = [{ id: 'u1', totpSecretEncrypted: encrypt('totp'), totpRecoveryCodesEncrypted: encrypt('codes'), githubTokenEncrypted: encrypt('pat') }]
   Object.assign(h.tables, { ExternalModel: [{ id: 'x1', apiKey: encrypt('api-key') }], Agent: [{ id: 'a1', mcpToken: encrypt('mcp') }] })
   h.tables.SystemSetting = [{ key: 's1', value: encrypt('secret') }, { key: 's2', value: 'not a secret' }]
+  h.tables.FactoryBuildLog = [{ buildId: 'b1', wrappedKey: encrypt('build-data-key') }]
+  h.tables.EnvironmentGitCredential = [{ id: 'g1', secret: encrypt('git-token') }, { id: 'g2', secret: 'unprefixed-git-token' }]
+  h.tables.FactoryRepoKey = [{ id: 'k1', secret: encrypt('private-key') }]
 })
 
 describe('key rotation', () => {
   it('re-wraps so that only the new key reads the object, without touching the store', async () => {
     const ref = await store('t-1')
     h.storeCalls = 0
-    expect(await rotate()).toMatchObject({ status: 200, body: { migrated: 11, failed: 0, restartNeeded: true, message: expect.stringContaining('still uses the old key') } })
+    expect(await rotate()).toMatchObject({ status: 200, body: { migrated: 14, failed: 0, restartNeeded: true, message: expect.stringContaining('still uses the old key') } })
     expect(h.storeCalls).toBe(0)
     const sealed = Object.values(h.tables).flat().flatMap(Object.values<string>).filter(v => v.startsWith('enc:v1:'))
-    expect(sealed.map(v => decryptWithKey(v, NEW))).toHaveLength(11) // throws for a value left under the old key
+    expect(sealed.map(v => decryptWithKey(v, NEW))).toHaveLength(14) // throws for a value left under the old key
     expect(h.tables.WebhookTrigger[1].secret).toBe('unprefixed-hook')
     expect(h.options).toMatchObject({ timeout: 120_000 })
     expect(h.sql.filter(s => s.startsWith('SELECT') && !s.endsWith('FOR NO KEY UPDATE'))).toEqual([])
@@ -140,7 +143,7 @@ describe('key rotation', () => {
     await store('t-1')
     const before = structuredClone(h.tables)
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
-    h.failAtWrite = 3
+    h.failAtWrite = 4
     const res = await rotate()
     expect(res.status).toBe(500)
     expect(h.tables).toEqual(before)
@@ -151,8 +154,42 @@ describe('key rotation', () => {
 
   it('reads in pages until every row is done', async () => {
     h.tables.FactoryTranscript = Array.from({ length: 2500 }, (_, i): Row => ({ id: `t-${String(i).padStart(4, '0')}`, wrappedKey: encrypt('data-key') }))
-    expect((await rotate()).body.migrated).toBe(2510)
+    expect((await rotate()).body.migrated).toBe(2513)
     expect(transcripts().every(r => decryptWithKey(r.wrappedKey, NEW) === 'data-key')).toBe(true)
+  })
+
+  it('round-trips every format, recovery codes included, and leaves plain text the app still reads', async () => {
+    const codes = JSON.stringify(['$2b$10$syntheticHashOne', '$2b$10$syntheticHashTwo'])
+    const config = JSON.stringify({ type: 'gitea', url: 'https://git.example.com', token: 'synthetic', webhookSecret: 'hook' })
+    const sshKey = '-----BEGIN KEY-----\nsynthetic\n-----END KEY-----\n'
+    h.tables.User[0].totpRecoveryCodesEncrypted = encrypt(codes)
+    h.tables.SystemSetting[0] = { key: 'git.provider.config', value: encryptJson(JSON.parse(config)) }
+    h.tables.FactoryRepoKey[0].secret = encrypt(sshKey)
+    expect((await rotate()).status).toBe(200)
+    useKey(NEW)
+    expect(decryptStrict(h.tables.User[0].totpRecoveryCodesEncrypted)).toBe(codes)
+    expect(decryptJsonStrict(h.tables.SystemSetting[0].value)).toEqual(JSON.parse(config))
+    expect(decryptStrict(h.tables.FactoryRepoKey[0].secret)).toBe(sshKey)
+    expect(decryptStrict(h.tables.FactoryBuildLog[0].wrappedKey)).toBe('build-data-key')
+    expect(decryptStrict(h.tables.EnvironmentGitCredential[0].secret)).toBe('git-token')
+    expect(h.tables.EnvironmentGitCredential[1].secret).toBe('unprefixed-git-token')
+  })
+
+  it.each(['EnvironmentGitCredential', 'FactoryRepoKey'])('changes nothing when a %s secret cannot be read', async model => {
+    const lost = encrypt('lost-secret') // its ciphertext is then damaged
+    h.tables[model].push({ id: 'z9', secret: lost.slice(0, -8) + 'AAAAAAA=' })
+    const before = structuredClone(h.tables)
+    const res = await rotate()
+    expect(res).toMatchObject({ status: 409, body: { migrated: 0, failed: 1, errors: [{ model, id: 'z9', field: 'secret' }] } })
+    expect(h.tables).toEqual(before)
+    expect(JSON.stringify([res.body, h.audit])).not.toContain('enc:v1:')
+  })
+
+  it('changes nothing when a build log data key was never wrapped', async () => {
+    h.tables.FactoryBuildLog = [{ buildId: 'b1', wrappedKey: newKey() }]
+    const before = structuredClone(h.tables)
+    expect(await rotate()).toMatchObject({ status: 409, body: { migrated: 0, failed: 1, errors: [{ model: 'FactoryBuildLog', id: 'b1', field: 'wrappedKey' }] } })
+    expect(h.tables).toEqual(before)
   })
 
   it('keeps its access check and refuses a malformed key', async () => {
