@@ -2,27 +2,38 @@ import { apiFetch, ApiError, errorMessage } from '@/lib/api'
 import { holdBack } from '@/lib/hold-back'
 import type { Note } from './wiki'
 
-export interface Draft { id: string; title: string; content: string; folder: string; labels: string }
+export interface Draft { id: string; title: string; content: string; folder: string; labels: string; stored?: string[] }
 export interface Editing { draft: Draft; saved: Draft; at: string; moving?: boolean; busy?: boolean; error?: string; theirs?: Note; gone?: boolean }
 
 export const toDraft = ({ id, title, content, folder, tags }: Note): Draft =>
-  ({ id, title, content, folder, labels: Array.isArray(tags) ? tags.join(', ') : '' })
-/** The labels as they are stored: tags. */
-const tagsOf = (labels: string) => [...new Set(labels.split(',').map(l => l.trim()).filter(Boolean))]
-const sameLabels = (a: string, b: string) => JSON.stringify(tagsOf(a)) === JSON.stringify(tagsOf(b))
+  ({ id, title, content, folder, ...(Array.isArray(tags) ? { labels: tags.join(', '), stored: tags } : { labels: '' }) })
+/** The labels as they are stored: tags. A stored one with a comma stays whole while the field still holds it. */
+function tagsOf({ labels = '', stored = [] }: { labels?: string; stored?: string[] }) {
+  const whole = stored.filter(t => typeof t === 'string' && t.includes(',')).sort((a, b) => b.length - a.length)
+  const parts = labels.split(','), tags: string[] = []
+  while (parts.length) {
+    const kept = whole.find(t => parts.slice(0, t.split(',').length).join(',').trim() === t.trim())
+    tags.push(kept ?? parts[0].trim())
+    parts.splice(0, kept ? kept.split(',').length : 1)
+  }
+  return [...new Set(tags.filter(Boolean))]
+}
+const sameLabels = (a: Draft, b: Draft) => JSON.stringify(tagsOf(a)) === JSON.stringify(tagsOf(b))
+const folderName = (folder: string) => folder.trim() || 'General' // as it is stored
 const FIELDS = ['title', 'content', 'folder', 'labels'] as const
-export const edited = (e: Editing) => FIELDS.filter(f => f === 'labels' ? !sameLabels(e.draft[f], e.saved[f]) : e.draft[f] !== e.saved[f])
+export const edited = (e: Editing) => FIELDS.filter(f => f === 'labels' ? !sameLabels(e.draft, e.saved)
+  : f === 'folder' ? folderName(e.draft[f]) !== folderName(e.saved[f]) : e.draft[f] !== e.saved[f])
 // A page deleted elsewhere is stored nowhere: all of its text is unsaved.
 export const unsaved = (e: Editing | null) => !!e && (!!e.gone || edited(e).length > 0)
 // Labels count only when they were changed here: otherwise they are not sent.
 const same = (a: Draft, b: Draft, labels: boolean) =>
-  a.title.trim() === b.title.trim() && a.content === b.content && a.folder === b.folder && (!labels || sameLabels(a.labels, b.labels))
+  a.title.trim() === b.title.trim() && a.content === b.content && a.folder === b.folder && (!labels || sameLabels(a, b))
 
 /** What the server would refuse (UpdateNoteSchema), in plain words. `labels` only when they are sent. */
-export function problem({ title, content, labels }: { title: string; content: string; labels?: string }) {
+export function problem({ title, content, labels, stored }: { title: string; content: string; labels?: string; stored?: string[] }) {
   if (!title.trim()) return { field: 'title', message: 'Give the page a title' } as const
   if (content.length > 50_000) return { field: 'content', message: 'The text is longer than 50,000 characters' } as const
-  const tags = tagsOf(labels ?? '')
+  const tags = tagsOf({ labels, stored })
   if (tags.length > 10) return { field: 'labels', message: 'A page can have 10 labels at most' } as const
   if (tags.some(t => t.length > 50)) return { field: 'labels', message: 'A label is longer than 50 characters' } as const
 }
@@ -38,8 +49,8 @@ export async function saveDraft(open: Editing, at: string, again = true): Promis
   const { draft, saved } = open
   const wrong = draftProblem(open)
   if (wrong) return { error: wrong.message }
-  const tags = tagsOf(draft.labels)
-  const all = { title: draft.title, content: draft.content, folder: draft.folder.trim() || 'General', tags }
+  const tags = tagsOf(draft)
+  const all = { title: draft.title, content: draft.content, folder: folderName(draft.folder), tags }
   const changed = edited(open)
   const patch = Object.fromEntries(changed.map(f => f === 'labels' ? ['tags', tags] : [f, all[f]]))
   const labelled = changed.includes('labels')
@@ -166,8 +177,8 @@ export function editingSession({ confirm, merge, onChange, select, refresh, anno
     }),
     change(draft: Draft) {
       if (!current) return
-      const fixed = draftProblem(current) && !draftProblem({ ...current, draft }) // the error no longer applies
-      set({ ...current, draft, error: fixed ? undefined : current.error })
+      const was = draftProblem(current)?.message, now = draftProblem({ ...current, draft })?.message // a field's error follows
+      set({ ...current, draft, error: was && current.error === was ? now : current.error })
     },
   }
 }

@@ -3,7 +3,7 @@ import { useState, useEffect, useRef } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import useSWR from 'swr'
-import { apiFetch, errorMessage, swrFetcher } from '@/lib/api'
+import { apiFetch, ApiError, errorMessage, swrFetcher } from '@/lib/api'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
 import { ErrorBanner } from '@/components/ui/ErrorBanner'
 import { useToast } from '@/components/ui/Toast'
@@ -53,7 +53,7 @@ export default function NotesPage() {
     try {
       if (!(await askDelete(target, confirm, id => {
         setDeleting(ids => [...ids, id])
-        return apiFetch(`/api/notes/${id}`, { method: 'DELETE' })
+        return apiFetch(`/api/notes/${id}`, { method: 'DELETE' }).catch(e => { if (!(e instanceof ApiError && e.status === 404)) throw e }) // 404: already deleted
       }))) return
       // Both in one step, so the focus effect no longer finds the deleted row.
       void mutate(prev => prev?.filter(n => n.id !== target.id), { revalidate: false })

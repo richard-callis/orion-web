@@ -12,10 +12,10 @@ const BTN = 'inline-flex min-h-11 items-center gap-2 rounded-md border border-bo
 const ICON = 'flex size-11 cursor-pointer list-none items-center justify-center rounded-md'
 const ROW = 'flex min-h-11 w-full items-center gap-2 rounded-md pr-2.5 text-left hover:bg-bg-raised'
 const NOTICE = 'grid gap-2 rounded-lg border border-status-warning bg-status-warning/10 p-3 text-[13px]'
-const FIELD = 'min-h-11 w-full rounded-md border border-gray-500 bg-bg-page px-3 text-base text-text-primary md:text-sm'
+const FIELD = 'min-h-11 w-full rounded-md border border-gray-500 bg-bg-page px-3 text-base text-text-primary max-md:scroll-mb-60 md:text-sm'
 const LABEL = 'grid min-w-0 content-start gap-1.5 text-[13px] font-medium text-text-secondary'
 const HINT = 'text-xs font-normal text-text-muted'
-const SEG = 'inline-flex min-h-11 cursor-pointer items-center rounded-full px-3.5 text-[13px] has-checked:bg-[#0d2a35] has-checked:text-[#5fd0f5] has-checked:ring-1 has-checked:ring-inset has-checked:ring-accent has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent'
+const SEG = 'inline-flex min-h-11 cursor-pointer items-center rounded-full px-3.5 text-[13px] has-checked:bg-run-bg has-checked:text-run-text has-checked:ring-1 has-checked:ring-inset has-checked:ring-accent has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent'
 const SIDE = `${CARD} px-5 py-[18px]`
 export const key = (title: string) => title.trim().replace(/\s+/g, ' ').toLowerCase()
 export const folderOf = (n: Note) => n.folder.trim() || 'General'
@@ -174,14 +174,14 @@ export function WikiEditor({ session, folders, blocked, preview, onChange, onSav
   const wrong = error ? draftProblem(session)?.field : undefined
   const title = useRef<HTMLInputElement>(null)
   const folder = useRef<HTMLSelectElement>(null)
-  // Not autoFocus: a confirm dialog that is closing would take the focus back, and "New page" twice keeps this editor.
+  // Not autoFocus: a confirm dialog that is closing would take the focus back.
   useEffect(() => { setPreviewing(false); setNaming(false); (moving ? folder : title).current?.focus() }, [saved, moving])
   const notice = useRef<HTMLDivElement>(null) // it opens below the fold
   useEffect(() => { notice.current?.scrollIntoView({ block: 'nearest' }) }, [theirs, gone, busy])
   const mine = edited(session).map(f => f === 'content' ? 'text' : f).join(', ')
   const mark = (field: string) => wrong === field ? { 'aria-invalid': true, 'aria-describedby': 'wiki-save-error' } : {}
-  const again = (at?: string) => { section.current?.focus(); onSave(at) } // its button vanishes: keep the focus
   const wait = busy || blocked
+  const again = (at?: string) => { if (wait) return; section.current?.focus(); onSave(at) } // its button vanishes: keep the focus
   const name = draft.id ? saved.title : 'New page'
   const heading = draft.id ? 'Edit the page' : 'New page'
   const stored = saved.folder.trim() || 'General'
@@ -189,13 +189,13 @@ export function WikiEditor({ session, folders, blocked, preview, onChange, onSav
   const choices = [...new Set(['General', stored, ...(naming ? [] : [current]), ...folders])].sort()
   const pick = (value: string) => {
     setNaming(!value)
-    onChange({ ...draft, folder: value === stored ? saved.folder : value })
+    onChange({ ...draft, folder: value })
   }
   return (
     <section ref={section} tabIndex={-1} aria-label={heading} className="flex flex-col gap-4 [overflow-wrap:anywhere] md:gap-6">
-      <nav aria-label="You are here" className="hidden min-h-5 flex-wrap items-center gap-2 text-[13px] text-text-muted md:flex">
-        <button onClick={onWiki} className="hover:text-text-primary">Wiki</button><span aria-hidden>/</span>
-        {draft.id && <><button onClick={onCancel} className="text-left hover:text-text-primary">{name}</button><span aria-hidden>/</span></>}
+      <nav aria-label="You are here" className="-my-3 hidden min-h-5 flex-wrap items-center gap-2 text-[13px] text-text-muted md:flex">
+        <button onClick={onWiki} className="inline-flex min-h-11 items-center hover:text-text-primary">Wiki</button><span aria-hidden>/</span>
+        {draft.id && <><button onClick={onCancel} className="inline-flex min-h-11 items-center text-left hover:text-text-primary">{name}</button><span aria-hidden>/</span></>}
         <span aria-current="page" className="text-text-secondary">{draft.id ? 'Edit' : name}</span>
       </nav>
       <button onClick={draft.id ? onCancel : onWiki} className="-mt-2.5 -mb-3.5 flex min-h-11 items-center gap-1.5 self-start text-left text-sm text-text-secondary md:hidden">
@@ -218,20 +218,24 @@ export function WikiEditor({ session, folders, blocked, preview, onChange, onSav
                 </label>
                 {naming && (
                   <div className="grid gap-1.5">
-                    <label className={LABEL}>New folder<input autoFocus value={draft.folder} maxLength={100} readOnly={busy} aria-describedby="wiki-folder-hint"
+                    <label className={LABEL}>New folder<input value={draft.folder} maxLength={100} readOnly={busy} aria-describedby="wiki-folder-hint"
                       onChange={e => onChange({ ...draft, folder: e.target.value })} className={FIELD} /></label>
                     <p id="wiki-folder-hint" className={HINT}>Left blank, the page is saved in General.</p>
                   </div>
                 )}
               </div>
-              <label className={LABEL}>Labels<input value={draft.labels} placeholder="Separate with commas" readOnly={busy} {...mark('labels')}
-                onChange={e => onChange({ ...draft, labels: e.target.value })} className={FIELD} /></label>
+              <div className="grid min-w-0 content-start gap-1.5">
+                <label className={LABEL}>Labels<input value={draft.labels} readOnly={busy} {...mark('labels')}
+                  aria-describedby={wrong === 'labels' ? 'wiki-labels-hint wiki-save-error' : 'wiki-labels-hint'}
+                  onChange={e => onChange({ ...draft, labels: e.target.value })} className={FIELD} /></label>
+                <p id="wiki-labels-hint" className={HINT}>Separate with commas.</p>
+              </div>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <div role="radiogroup" aria-label="Show" className="flex gap-2 py-1">
                 {['Write', 'Preview'].map(way => (
                   <label key={way} className={`${SEG} bg-bg-raised text-text-secondary`}>
-                    <input type="radio" name="wiki-show" checked={previewing === (way === 'Preview')} onChange={() => setPreviewing(way === 'Preview')} className="sr-only" />{way}
+                    <input type="radio" name="wiki-show" checked={previewing === (way === 'Preview')} onChange={() => setPreviewing(way === 'Preview')} className="sr-only max-md:scroll-mb-60" />{way}
                   </label>
                 ))}
               </div>
@@ -257,13 +261,13 @@ export function WikiEditor({ session, folders, blocked, preview, onChange, onSav
               <p>Not saved: this page was changed elsewhere after you opened it. Your text is still here.</p>
               <details>
                 <summary className="min-h-11 cursor-pointer content-center">See what is stored now</summary>
-                <p className="font-semibold">{theirs.title} · {theirs.folder}</p>
-                {Array.isArray(theirs.tags) && theirs.tags.length > 0 && <p>Labels: {theirs.tags.join(', ')}</p>}
+                <p className="font-semibold">{theirs.title} · {folderOf(theirs)}</p>
+                <p>Labels: {Array.isArray(theirs.tags) && theirs.tags.length ? theirs.tags.join(', ') : 'none'}</p>
                 <pre tabIndex={0} role="region" aria-label="Text stored now" className="max-h-40 overflow-auto whitespace-pre-wrap font-mono">{theirs.content}</pre>
               </details>
               {mine && <p>Saving yours replaces only what you changed: {mine}.</p>}
               <div className="flex flex-wrap gap-3">
-                <button onClick={() => again(theirs.updatedAt)} className={BTN}>Save mine over it</button>
+                <button aria-disabled={wait} onClick={() => again(theirs.updatedAt)} className={`${BTN} aria-disabled:opacity-60`}>Save mine over it</button>
                 <button onClick={onCancel} className={BTN}>Drop mine</button>
               </div>
             </div>
@@ -272,7 +276,7 @@ export function WikiEditor({ session, folders, blocked, preview, onChange, onSav
             <div ref={notice} role="alert" className={`${NOTICE} order-3`}>
               <p>This page was deleted elsewhere. Your text is still here.</p>
               <div className="flex flex-wrap gap-3">
-                <button onClick={() => again()} className={BTN}>Save as a new page</button>
+                <button aria-disabled={wait} onClick={() => again()} className={`${BTN} aria-disabled:opacity-60`}>Save as a new page</button>
                 <button onClick={onCancel} className={BTN}>Drop mine</button>
               </div>
             </div>
