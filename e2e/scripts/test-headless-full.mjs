@@ -66,14 +66,14 @@ async function run() {
   const afterLoginUrl = page.url()
   console.log(`  URL after login: ${afterLoginUrl}`)
   const loggedOut = afterLoginUrl.includes('/login')
-  const hasError = loggedOut && (await page.textContent('body'))?.includes('Invalid')
+  const hasError = loggedOut && (await page.textContent('body'))?.includes('is not right')
   if (loggedOut) {
     check('Login succeeded (redirected away from /login)', false)
     console.log('  Login failed - check credentials or server logs')
     // Log the error
     const body = await page.textContent('body')
-    if (body?.includes('Invalid')) {
-      console.log('  Error message: Invalid username or password')
+    if (body?.includes('is not right')) {
+      console.log('  Error message: Username or password is not right.')
     }
   } else {
     check('Login succeeded', true)
