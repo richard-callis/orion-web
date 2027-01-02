@@ -51,6 +51,9 @@ function connect(access: 'put' | 'get'): NotConfigured | { client: S3Client; buc
   return { client, bucket: env.FACTORY_LOGS_S3_BUCKET || 'orion-factory-logs' } // the only name backup.sh handles
 }
 
+/** The variables storing still needs. Throws, naming the variable, if one is malformed. */
+export const logStoreMissing = () => { const s = connect('put'); if ('status' in s) return s.missing; s.client.destroy(); return [] }
+
 /** Encrypts and stores `plain`. `id` is the kind and the row's id: transcript:<id>, build:<buildId>, session-part:<id>.
  *  Throws if the store cannot be reached, stalls or refuses the object, or a variable is malformed. */
 export async function putLogObject(id: string, plain: Buffer): Promise<PutResult> {
@@ -81,7 +84,7 @@ export async function putLogObject(id: string, plain: Buffer): Promise<PutResult
 }
 
 /** The body if it is exactly `size` bytes, else null; never holds more than that. */
-async function readExactly(body: AsyncIterable<Uint8Array>, size: number): Promise<Buffer | null> {
+export async function readExactly(body: AsyncIterable<Uint8Array>, size: number): Promise<Buffer | null> {
   const out = Buffer.allocUnsafe(size)
   let at = 0
   for await (const chunk of body) {

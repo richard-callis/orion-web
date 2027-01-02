@@ -29,9 +29,9 @@ const RETRY_BUSY_MS = 5 * 60_000 // of a gate the dispatcher was too busy for
 const RETRY_UNAVAILABLE_MS = 24 * 60 * 60_000
 const MODELS_MAX = 16_000 // characters of usage.models
 const ID = /^\w[\w.:-]{0,199}$/ // no leading dot: '.' and '..' would change the request's path
-const SETTLED = ['captured', 'too large', 'purged'] // statuses a later failure must not replace
+const SETTLED = ['captured', 'truncated', 'too large', 'not kept', 'failed', 'purged'] // statuses a later failure must not replace
 // Least complete first: a task's transcripts item is the first that any of its rows has.
-const TRANSCRIPT_ORDER = ['pending', 'off', 'lost', 'too large', 'not available', 'purged', 'captured']
+export const TRANSCRIPT_ORDER = ['pending', 'off', 'failed', 'lost', 'too large', 'not kept', 'not available', 'purged', 'truncated', 'captured']
 
 /** The dispatcher as a whole can't answer: never a reason to skip a task. */
 class Unavailable extends Error {}
@@ -60,10 +60,16 @@ const transcriptsOn = () => getSetting<boolean>('factory.logs.transcripts.enable
 const why = (e: unknown, token: string) =>
   scrubSecrets(e instanceof Error && e.name.startsWith('Prisma') ? describeDbError(e).split(token).join('[REDACTED]') : failureText(e, token)).text.trim()
 
-async function get(url: string, token: string, path: string): Promise<{ status: number; body: Json | null }> {
+/** Waits for a request slot: factory.logs.backfill.perMinute covers this sync and the transcript archive together. */
+export async function pace(): Promise<void> {
   const perMinute = await getSetting<number>('factory.logs.backfill.perMinute')
-  await sleep(Math.max(0, lastRequest + 60_000 / perMinute - Date.now()))
-  lastRequest = Date.now()
+  const at = Math.max(Date.now(), lastRequest + 60_000 / perMinute)
+  lastRequest = at // taken before the wait, so the two jobs can't get the same slot
+  await sleep(at - Date.now())
+}
+
+async function get(url: string, token: string, path: string): Promise<{ status: number; body: Json | null }> {
+  await pace()
   const res = await fetch(`${url}/api/v1/tasks${path}`, {
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
     redirect: 'error',
