@@ -2594,7 +2594,7 @@ model FactoryTask {
   cacheCreationTokens BigInt?
   cacheReadTokens     BigInt?
   attemptCount        Int?
-  completeness        Json               @default("{}") // { item: captured | pending | too large | purged | off | lost | not available }, plus reread while the task sync has to read it again
+  completeness        Json               @default("{}") // { item: captured | truncated | pending | too large | not kept | failed | purged | off | lost | not available }, plus reread while the task sync has to read it again
   purgedAt            DateTime? // content purged by an admin; no ingest path writes it again
   createdAt           DateTime? // the dispatcher's times
   updatedAt           DateTime?
@@ -2718,7 +2718,7 @@ model FactoryTranscript {
   attempt        FactoryAttempt @relation(fields: [taskId, attemptN], references: [taskId, n], onDelete: Restrict)
   complete       Boolean        @default(false) // the dispatcher's flag
   truncated      Boolean? // the dispatcher's flag: the file is cut short
-  status         String         @default("pending") // captured | pending | too large | purged | off | lost | not available
+  status         String         @default("pending") // captured | truncated | pending | too large | not kept | failed | purged | off | lost | not available
   objectKey      String?        @unique
   bytes          BigInt? // uncompressed
   gzBytes        BigInt? // the dispatcher's gzip file
