@@ -2663,7 +2663,7 @@ model FactoryAttempt {
 
 // One entry of a task's review gate. A round can have several (review, precheck, merge check,
 // ...), so the key is (taskId, entry): entry is "<round>:<kind>:<at>:<task_id>" as the
-// dispatcher sends them, plus ":<n>" for an exact repeat. The gate sync (not built yet) builds it.
+// dispatcher sends them, plus ":<n>" for an exact repeat. The task sync builds it.
 model FactoryGateRound {
   id           String           @id @default(cuid()) // Orion's own id
   taskId       String

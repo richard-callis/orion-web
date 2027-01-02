@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 const h = vi.hoisted(() => {
   type Row = Record<string, any>
   const match = (r: Row, where: Row): boolean => Object.entries(where).every(([k, v]) =>
-    k === 'OR' ? v.some((w: Row) => match(r, w)) : v?.path ? r[k]?.[v.path[0]] === v.equals : v?.gt !== undefined ? r[k] > v.gt : v?.in ? v.in.includes(r[k]) : (r[k] ?? null) === v)
+    k === 'OR' ? v.some((w: Row) => match(r, w)) : v?.notIn ? !v.notIn.includes(r[k]) : v?.path ? r[k]?.[v.path[0]] === v.equals : v?.gt !== undefined ? r[k] > v.gt : v?.in ? v.in.includes(r[k]) : (r[k] ?? null) === v)
   const table = (...key: string[]) => {
     const rows = new Map<string, Row>()
     return {
@@ -15,13 +15,15 @@ const h = vi.hoisted(() => {
         hit.forEach(r => Object.assign(r, data))
         return { count: hit.length }
       },
-      findMany: async ({ where, take }: Row) => [...rows.values()].filter(r => match(r, where)).sort((a, b) => String(a.id).localeCompare(b.id)).slice(0, take),
+      // An orderBy list means newest first; otherwise by id.
+      findMany: async ({ where, take, orderBy }: Row) => [...rows.values()].filter(r => match(r, where))
+        .sort((a, b) => Array.isArray(orderBy) ? (b.createdAt ?? 0) - (a.createdAt ?? 0) : String(a.id).localeCompare(b.id)).slice(0, take),
       findUnique: async ({ where }: Row) => [...rows.values()].find(r => match(r, where)) ?? null,
       findFirst: async ({ where }: Row) => [...rows.values()].find(r => match(r, where)) ?? null,
       upsert: async ({ where, create }: Row) => { rows.set(where.id, create) },
     }
   }
-  const db = { factoryTask: table('id'), factoryAttempt: table('taskId', 'n'), factoryTranscript: table('id'), dispatcherCursor: table('id'), dispatcherGap: table('after', 'before', 'reason') }
+  const db = { factoryTask: table('id'), factoryAttempt: table('taskId', 'n'), factoryTranscript: table('id'), dispatcherCursor: table('id'), dispatcherGap: table('after', 'before', 'reason'), factoryGateRound: table('taskId', 'entry'), factoryFinding: table('taskId', 'entry', 'findingId') }
   return { on: true, transcripts: true, stop: false, down: false, db, waits: [] as number[] }
 })
 vi.mock('@/lib/db', () => ({ prisma: h.db }))
@@ -34,11 +36,13 @@ const fetchMock = vi.fn()
 const pages = new Map<string, unknown>() // cursor -> list answer
 const answers = new Map<string, [number, unknown, Record<string, string>?]>() // task id ('' for the list) -> answer
 let onAttempts = (_id: string) => {}
+const gates = new Map<string, [number, unknown]>() // task id -> gate answer
 const task = (id: string, extra: object = {}) => ({ id, repo: 'o/r', state: 'done', role: 'work', created_at: '2027-01-01T00:00:00Z', ...extra })
 const attempt = { n: 1, kind: 'build', model: 'm', ended_at: null, usage: { input_tokens: 5, cost_usd: 0.5 }, transcripts: [{ id: 'x1', gz_bytes: 9, complete: false }] }
 const { factoryTask: tasks, factoryAttempt: attempts, factoryTranscript: transcripts, dispatcherCursor: cursors } = h.db
 const cursor = () => cursors.rows.get('tasks')?.cursor
-const { dispatcherGap: gaps } = h.db
+const { dispatcherGap: gaps, factoryGateRound: rounds, factoryFinding: findings } = h.db
+const gateAsked = () => fetchMock.mock.calls.flatMap(c => String(c[0]).match(/tasks\/(\w+)\/gate$/)?.[1] ?? [])
 const row = (id: string) => tasks.rows.get(id)!
 const asked = (id: string) => fetchMock.mock.calls.filter(c => String(c[0]).endsWith(`/tasks/${id}/attempts`)).length
 const list = (next: string, ...ids: string[]) => ({ next, more: false, tasks: ids.map(id => task(id)) })
@@ -53,12 +57,16 @@ const later = () => after(10 * 60_000)
 const HOUR = 60 * 60_000
 
 beforeEach(async () => {
-  Object.values(h.db).forEach(t => t.rows.clear()); pages.clear(); answers.clear(); onAttempts = () => {}
+  Object.values(h.db).forEach(t => t.rows.clear()); pages.clear(); answers.clear(); gates.clear(); onAttempts = () => {}
   Object.assign(h, { on: true, transcripts: true, stop: false, down: false, waits: [] })
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.stubGlobal('fetch', fetchMock.mockReset().mockImplementation(async (input: string) => {
     const url = new URL(input)
-    const id = url.pathname.split('/')[4]
+    const [, , , , id, item] = url.pathname.split('/')
+    if (item === 'gate') {
+      const [status, body] = gates.get(id) ?? [200, { state: null, rounds: [] }]
+      return new Response(JSON.stringify(body), { status })
+    }
     if (id) onAttempts(id)
     const [status, body, headers] = answers.get(id ?? '') ?? (id
       ? [200, { brief: 'use password=hunter2x', attempts: [{ ...attempt, transcripts: [{ ...attempt.transcripts[0], id: `x${id.slice(1)}` }] }] }]
@@ -93,7 +101,7 @@ describe('factory task sync', () => {
     pages.set('c2', { next: 'c3', more: false, reset: true, tasks: [task('t1', { state: 'failed', gate_state: 'open', summary: 'password=hunter3x', error: 'password=hunter4x' })] })
     await later()
     expect([tasks.rows.size, attempts.rows.size, transcripts.rows.size, cursor()]).toEqual([2, 2, 2, 'c3'])
-    expect(tasks.rows.get('t1')).toMatchObject({ state: 'failed', completeness: { gate: 'pending' } })
+    expect(tasks.rows.get('t1')).toMatchObject({ state: 'failed', completeness: { gate: 'captured' } })
     expect(logged()).toContain('started again')
     expect([...gaps.rows.values()]).toEqual([{ reason: 'task_list_reset', after: 'c2', before: 'c3' }])
     expect(row('t1')).toMatchObject({ summary: 'password=[REDACTED]', error: 'password=[REDACTED]' })
@@ -264,7 +272,7 @@ describe('factory task sync', () => {
     pages.set('', list('c1', 't1'))
     await run()
     pages.set('c1', { next: 'c2', more: false, tasks: [task('t1', { gate_state: 'open' })] })
-    answers.set('t1', [500, {}])
+    answers.set('t1', [500, {}]); gates.set('t1', [500, {}])
     await later(); await later(); await later()
     expect([cursor(), transcripts.rows.get('x1')!.status]).toEqual(['c2', 'off'])
     expect(row('t1').completeness).toEqual({ ...captured, transcripts: 'off', gate: 'pending', reread: 'pending' })
@@ -378,5 +386,86 @@ describe('factory task sync', () => {
     await later(); await later()
     expect(fetchMock).not.toHaveBeenCalled()
     expect(console.warn).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('factory gate sync', () => {
+  const finding = { id: 1, severity: 'high', file: 'a/b.ts', line: 3, title: 't', body: 'password=hunter9x' }
+  const entry = (extra: object = {}) => ({ round: 1, kind: 'review', at: '2027-01-01T00:00:00Z', verdict: 'changes', task_id: 'r1', model: 'm', high: 1, medium: 0, low: 0, findings: [finding], ...extra })
+  const serve = (id: string, ...entries: object[]) => gates.set(id, [200, { state: 'open', rounds: entries }])
+  const open = (next: string, id = 't1') => ({ next, more: false, tasks: [task(id, { gate_state: 'open' })] })
+  /** Tasks as stored before gates were read; a later name is a newer task. */
+  const old = (...ids: string[]) => tasks.createMany({ data: ids.map((id, i) => ({ id, repo: 'o/r', createdAt: new Date(i * 1000), completeness: { gate: 'pending' } })) })
+  const gateOf = (...ids: string[]) => ids.map(id => row(id).completeness.gate)
+
+  it('stores the entries of a round and their findings, scrubbed, and an entry added later without doubles', async () => {
+    const two = [entry(), entry({ kind: 'precheck', task_id: 'r2' })]
+    serve('t1', ...two)
+    pages.set('', open('c1'))
+    await run()
+    expect([rounds.rows.size, findings.rows.size, ...gateOf('t1')]).toEqual([2, 2, 'captured'])
+    expect([...findings.rows.values()][0]).toMatchObject({ round: 1, findingId: '1', file: 'a/b.ts', line: 3, body: 'password=[REDACTED]' })
+    expect([...rounds.rows.values()][1]).toMatchObject({ entry: '1:precheck:2027-01-01T00:00:00Z:r2', reviewTaskId: 'r2', verdict: 'changes', high: 1 })
+    expect(logged()).not.toContain('hunter9x')
+
+    serve('t1', ...two, two[1]) // an exact repeat is an entry of its own
+    pages.set('c1', open('c2'))
+    await later()
+    expect([rounds.rows.size, findings.rows.size]).toEqual([3, 3])
+    expect([...rounds.rows.values()][2].entry).toBe('1:precheck:2027-01-01T00:00:00Z:r2:2')
+  })
+
+  it('catches up newest first, over a restart, asking only for gates, and then stops', async () => {
+    await old('a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7')
+    await run()
+    expect(gateAsked()).toEqual(['a7', 'a6', 'a5', 'a4', 'a3'])
+    vi.resetModules()
+    run = (await import('./factory-tasks')).runFactoryTasks
+    await later(); await later()
+    expect(gateAsked().slice(5)).toEqual(['a2', 'a1'])
+    expect(gateOf('a1', 'a7')).toEqual(['captured', 'captured'])
+    expect(fetchMock.mock.calls.filter(c => String(c[0]).endsWith('/attempts'))).toEqual([])
+  })
+
+  it('stores no gate entry for a task without one', async () => {
+    pages.set('', list('c1', 't1'))
+    await run()
+    expect([gateAsked(), rounds.rows.size, row('t1').completeness.gate]).toEqual([[], 0, undefined])
+    await old('a1')
+    await later()
+    expect([rounds.rows.size, ...gateOf('a1')]).toEqual([0, 'captured'])
+  })
+
+  it('never writes a purged task, entry or finding again', async () => {
+    await old('t1')
+    row('t1').purgedAt = new Date()
+    await old('t2')
+    await rounds.createMany({ data: [{ taskId: 't2', entry: '1:review:2027-01-01T00:00:00Z:r1', purgedAt: new Date() }] })
+    serve('t2', entry())
+    await run()
+    expect([gateAsked(), rounds.rows.size, findings.rows.size]).toEqual([['t2'], 1, 0])
+    expect([...rounds.rows.values()][0]).not.toHaveProperty('verdict')
+  })
+
+  it('asks an older dispatcher once a day, and catches up once it serves gates', async () => {
+    await old('a1', 'a2')
+    gates.set('a1', [404, {}]); gates.set('a2', [404, {}])
+    await run(); await later()
+    expect([gateAsked(), ...gateOf('a1', 'a2')]).toEqual([['a2'], 'not available', 'not available'])
+    gates.clear()
+    await after(24 * HOUR)
+    expect(gateOf('a1', 'a2')).toEqual(['captured', 'captured'])
+  })
+
+  it('tries a failing gate again hourly, without holding up the others or losing the re-read mark', async () => {
+    await old('a1', 'a2')
+    row('a2').completeness.reread = 'not available'
+    answers.set('a2', [404, {}])
+    gates.set('a2', [500, {}])
+    await run(); await later()
+    expect([gateAsked(), ...gateOf('a1', 'a2')]).toEqual([['a2', 'a1'], 'captured', 'pending'])
+    gates.clear()
+    await after(HOUR)
+    expect(row('a2').completeness).toMatchObject({ gate: 'captured', reread: 'not available' })
   })
 })
