@@ -110,7 +110,7 @@ export function workerJobs(): ScheduledJob[] {
     // Long-polls the agent dispatcher's events into the database. Ingest is off unless DISPATCHER_EVENTS_* are set and the setting factory.logs.enabled is on;
     // the one-time rewrite of stored events and build errors always runs.
     { name: 'Dispatcher events',            intervalMs: 5_000, fn: runDispatcherEvents },
-    // Stores the dispatcher's tasks, briefs and attempts. Runs every factory.logs.syncSeconds; off like the events above.
+    // Stores the dispatcher's tasks, briefs, attempts and gate findings. Runs every factory.logs.syncSeconds; off like the events above.
     { name: 'Factory task sync',            intervalMs: 5_000, fn: runFactoryTasks },
     // Check in-flight federated tasks for completion.
     { name: 'Federation spoke polling',     intervalMs: MINUTE, fn: pollFederatedTasks },
