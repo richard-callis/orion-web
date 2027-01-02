@@ -1,6 +1,6 @@
 # Authentik OIDC login
 
-Orion offers **Sign in with Authentik** (authorization code + PKCE; NextAuth verifies the
+Orion offers single sign-on through Authentik, shown on the login page as **Sign in with your sign-in service** (authorization code + PKCE; NextAuth verifies the
 ID token signature, `state` and `nonce`). Local username/password + TOTP stays available as
 a break-glass fallback (a local account with TOTP enabled cannot currently complete the
 login page's password form, so the break-glass account should not rely on TOTP).
@@ -99,7 +99,7 @@ The token used is the wizard-minted admin token, else `VAULT_TOKEN`.
 
 **Migrating an install that has the values in `.env`:** run the automated step above (it creates or
 reuses the Authentik provider and writes Vault; or write the three existing values into Vault by
-hand), restart Orion, confirm *Sign in with Authentik* still works, then delete the three
+hand), restart Orion, confirm *Sign in with your sign-in service* still works, then delete the three
 `AUTHENTIK_OIDC_ISSUER/CLIENT_ID/CLIENT_SECRET` lines from `deploy/.env` and run
 `docker compose up -d orion` so the container drops the old env values. Vault wins when both
 exist, so do not leave stale values in Vault. If the automated step created a new provider, the old
