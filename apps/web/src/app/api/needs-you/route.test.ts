@@ -97,6 +97,14 @@ describe('GET /api/needs-you', () => {
     expect(select).toEqual({ id: true, action: true, createdAt: true, incident: { select: { severity: true } } })
   })
 
+  it('scrubs secrets from a security title before underscores become spaces', async () => {
+    const text = 'rotate api_key=abcdef123456'
+    h.actionAudit.mockResolvedValue([{ id: 'a1', actionType: text, proposedBy: 'warden', createdAt: at(50), incident: null }])
+    h.containmentRequest.mockResolvedValue([{ id: 'c1', action: text, createdAt: at(70), incident: { severity: 90 } }])
+    expect((await get()).body.items.slice(0, 2).map((i: any) => i.title))
+      .toEqual(['Security action: rotate api key=[REDACTED]', 'Containment request: rotate api key=[REDACTED]'])
+  })
+
   it('dates a task without a pause event by its last change, and sorts equal dates by id', async () => {
     h.task.mockImplementation(async ({ where }) => pausedFor(where) === 'plan_approval'
       ? ['b', 'a'].map(id => ({ ...task(id, {}, 0), events: [] })) : [])

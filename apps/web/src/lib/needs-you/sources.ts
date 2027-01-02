@@ -4,6 +4,7 @@
  */
 import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
+import { scrubSecrets } from '@/lib/redact'
 import { ACTION_LABELS } from '@/lib/security/action-labels'
 import { waitingForOwner, type WaitingForOwner } from '@/lib/specs/waiting'
 
@@ -39,6 +40,9 @@ export const specWaiting = ({ status, source, stages, slices, docsPrUrl }: OpenS
   status, source, stages, slices, docsPrUrl: docsPrUrl ?? stages.find(s => s.stage === 'tasks')?.prUrl ?? null, clarifications: null,
 })
 
+/** An identifier as words. Scrubbed first: token formats need their underscores. */
+const words = (name: string) => scrubSecrets(name).text.replace(/_/g, ' ')
+
 export async function securityItems(): Promise<Item[]> {
   const [actions, containment] = await Promise.all([
     prisma.actionAudit.findMany({
@@ -53,12 +57,12 @@ export async function securityItems(): Promise<Item[]> {
   return [
     ...actions.map(a => ({
       id: a.id, kind: 'security' as const, since: a.createdAt, href: '/security/approvals',
-      title: `Security action: ${ACTION_LABELS[a.actionType] ?? a.actionType.replace(/_/g, ' ')}`,
+      title: `Security action: ${ACTION_LABELS[a.actionType] ?? words(a.actionType)}`,
       detail: `Proposed by ${a.proposedBy}.${a.incident ? ` Incident severity ${a.incident.severity} of 100.` : ''}`,
     })),
     ...containment.map(c => ({
       id: c.id, kind: 'security' as const, since: c.createdAt, href: '/security/approvals',
-      title: `Containment request: ${c.action.replace(/_/g, ' ')}`,
+      title: `Containment request: ${words(c.action)}`,
       detail: `Incident severity ${c.incident.severity} of 100.`,
     })),
   ]
