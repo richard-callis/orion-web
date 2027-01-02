@@ -76,7 +76,10 @@ describe('FactoryOverview', () => {
       feature('f', { waitingForOwner: { kind: 'blocked', url: pr(6) }, slices: { merged: 0, running: 0, total: 2 } }),
     )
     const html = render()
-    expect([...html.matchAll(/href="([^"]*)"/g)].map(m => m[1])).toEqual([pr(1), pr(2), pr(6)])
+    const links = [...html.matchAll(/href="([^"]*)"/g)].map(m => m[1])
+    expect(links.filter(l => !l.startsWith('/'))).toEqual([pr(1), pr(2), pr(6)])
+    // Each needs-you item and each row opens its feature.
+    for (const id of 'abcdef') expect(links.filter(l => l === `/factory/${id}`)).toHaveLength(2)
     expect([...html.matchAll(/aria-label="([^"]*new tab[^"]*)"/g)].map(m => m[1])).toEqual([
       'Read the plan: Feature a (opens in a new tab)',
       'Open pull request: Feature b (opens in a new tab)',
@@ -86,7 +89,7 @@ describe('FactoryOverview', () => {
     expect(text(html)).toContain('Read the plan')
     expect(text(html)).toContain('this pull request is ready to merge')
     expect(text(html)).toContain('something is stuck until you look at it')
-    expect(render({ gitOrigin: null })).not.toContain('href=')
+    expect(render({ gitOrigin: null })).not.toContain('href="http')
   })
 
   /** The text of each feature row's status badge. */
