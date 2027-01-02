@@ -115,17 +115,16 @@ export function editingSession({ confirm, merge, onChange, select, refresh, anno
   }), () => set(null))
 
   const save = (at?: string) => {
-    const open = current
-    if (!open || saving) return
+    if (!current || saving) return
+    const open = at ? { ...current, at } : current // a chosen version stays, also for Try again
     if (open.draft.id && !unsaved(open)) return set(null)
     set({ ...open, busy: true, error: undefined, theirs: undefined })
     const sent = open.gone ? { ...open, draft: { ...open.draft, id: '' } } : open // stored as a new page
-    saving = saveDraft(sent, at ?? open.at).then(async ({ note, theirs, gone, error }) => {
+    saving = saveDraft(sent, open.at).then(async ({ note, theirs, gone, error }) => {
       const newest = note ?? theirs
       if (newest) await merge(newest)
       if (gone) void refresh()
       saving = null
-      if (current?.saved !== open.saved) return !!note // left in the meantime
       set(note ? null : { ...open, busy: false, theirs, error, gone: gone || open.gone })
       if (note) { select(note.id); announce() }
       return !!note

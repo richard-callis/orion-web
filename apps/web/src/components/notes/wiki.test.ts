@@ -318,7 +318,7 @@ describe('Wiki: unsaved text', () => {
 
   it('writes over a newer page only when asked, with its version', async () => {
     const theirs = page('1', { content: 'their words', updatedAt: '2027-01-02T00:00:00.000Z' })
-    const { body } = server(reply(409, { note: theirs }), reply(200, page('1')))
+    const { body } = server(reply(409, { note: theirs }), reply(500, { error: 'down' }), reply(200, page('1')))
     const { edits, open, shown } = editing()
     open()
     edits.save()
@@ -326,7 +326,10 @@ describe('Wiki: unsaved text', () => {
     expect(shown()?.theirs?.content).toBe('their words')
     edits.save(shown()!.theirs!.updatedAt)
     await tick()
+    edits.save() // Try again, after that save failed
+    await tick()
     expect(body(1).ifUpdatedAt).toBe(theirs.updatedAt)
+    expect(body(2).ifUpdatedAt).toBe(theirs.updatedAt)
     expect(shown()).toBeNull()
   })
 
@@ -338,6 +341,9 @@ describe('Wiki: unsaved text', () => {
     const { body } = server(reply(409, { note: pinned }), reply(200, stored))
     expect(await saveDraft(session(), session().at)).toEqual({ note: stored })
     expect(body(1).ifUpdatedAt).toBe(pinned.updatedAt)
+    const { send } = server(reply(409, { note: pinned }), reply(409, { note: pinned }))
+    expect(await saveDraft(session(), session().at)).toEqual({ theirs: pinned })
+    expect(send).toHaveBeenCalledTimes(2) // sent again once, not without end
   })
 
   it('waits for a running save before leaving, and asks about the next page', async () => {
@@ -363,7 +369,7 @@ describe('Wiki: unsaved text', () => {
   })
 
   it('stores the text of a page deleted elsewhere as a new page', async () => {
-    const { send, body } = server(reply(404, null), reply(201, page('2')))
+    const { send, body } = server(reply(404, null), reply(500, { error: 'down' }), reply(201, page('2')))
     const { edits, open, shown, refresh, select } = editing(false)
     open()
     edits.save()
@@ -376,8 +382,11 @@ describe('Wiki: unsaved text', () => {
     expect(shown()).not.toBeNull() // nothing of it is stored any more
     edits.save()
     await tick()
-    expect(send.mock.calls[1][0]).toBe('/api/notes')
-    expect(body(1)).toEqual({ title: 'Page 1', content: 'old', folder: 'How to' })
+    expect(shown()).toMatchObject({ gone: true, error: 'down (500)' })
+    edits.save()
+    await tick()
+    expect(send.mock.calls[2][0]).toBe('/api/notes')
+    expect(body(2)).toEqual({ title: 'Page 1', content: 'old', folder: 'How to' })
     expect(select).toHaveBeenLastCalledWith('2')
   })
 
