@@ -246,7 +246,7 @@ export function WikiEditor({ session, folders, blocked, preview, onChange, onSav
                 onChange={e => onChange({ ...draft, content: e.target.value })} className={`${FIELD} resize-y py-2.5 font-mono leading-relaxed md:text-[13px]`} />
             )}
           </div>
-          <div className="sticky bottom-0 z-[2] group-has-[textarea:focus]:static order-3 -mx-4 flex flex-col gap-2.5 bg-bg-sidebar px-4 py-3 md:static md:mx-0 md:flex-row md:flex-wrap md:items-center md:gap-3 md:bg-transparent md:p-0">
+          <div className="sticky bottom-0 z-[2] group-has-[textarea:focus]:static order-3 -mx-4 flex flex-col gap-2.5 bg-bg-sidebar px-4 py-3 md:static md:mx-0 md:flex-row md:flex-wrap md:items-center md:gap-3 md:bg-transparent md:p-0" onMouseDown={e => { if (document.activeElement?.tagName === 'TEXTAREA') e.preventDefault() }}>
             {error && <div id="wiki-save-error" className="md:basis-full"><ErrorBanner message={`Not saved: ${error}. Your text is still here.`} onRetry={() => again()} retryLabel="Try again" /></div>}
             <p role="status" className="text-[13px] text-text-secondary md:flex-[1_1_160px]">{busy ? 'Saving…' : unsaved(session) ? 'Changed, not saved yet.' : ''}</p>
             {/* aria-disabled, not disabled: the buttons keep the focus while they wait. */}

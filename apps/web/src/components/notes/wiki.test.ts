@@ -201,7 +201,7 @@ describe('Wiki', () => {
     const onSave = vi.fn()
     for (const [over, label] of [[{ error: 'x' }, 'Try again'], [{ theirs: page('1') }, 'Save mine over it'], [{ gone: true }, 'Save as a new page']] as const) {
       const shown = editor(over, { onSave, blocked: true })
-      if (!over.hasOwnProperty('error')) expect(shown).toContain(`disabled:opacity-60">${label}<`)
+      if (!('error' in over)) expect(shown).toContain(`disabled:opacity-60">${label}<`)
       buttons.find(b => [b.children].flat().includes(label))?.onClick()
     }
     expect(onSave).not.toHaveBeenCalled()
