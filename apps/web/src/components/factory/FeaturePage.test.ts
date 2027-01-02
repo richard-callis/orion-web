@@ -106,6 +106,7 @@ describe('FeaturePage', () => {
     [{ stages: { ...approved, plan: stage('requested') }, documents: docs({ stage: 'plan', files: [file('plan.md', null, 'missing')] }) }, 'The plan Not written yet.'],
     [{ documents: docs({ files: [file('spec.md', ' \n')] }) }, 'The description This file is empty.'],
     [{ documents: docs({ errors: ['line 3: Slice S1: depends: must be slice keys'] }) }, 'line 3: Step S1: depends: must be step keys'],
+    [{ documents: docs({ errors: ['entry 1 is not a plain repo-relative file path'] }) }, 'entry 1 is not a plain project-relative file path'],
   ])('state %#', (over, words) => {
     load(over)
     expect(text()).toContain(words)
@@ -133,9 +134,13 @@ describe('FeaturePage', () => {
     ['a very long run of dashes', '-'.repeat(200000) + 'x'],
     ['deeply nested emphasis', '*'.repeat(12000) + 'a' + '*'.repeat(12000)],
     ['a quote that runs on for thousands of lines', '>'.repeat(99) + 'a\n' + 'b\n'.repeat(12000)],
+    ['emphasis that opens and closes thousands of times', '*a '.repeat(2450) + 'b* '.repeat(2450)],
+    ['an address that ends in thousands of marks', 'http://a.example.com/' + '!'.repeat(24000) + 'x'],
+    ['one table row of thousands of cells', '| a |\n| - |\n' + '|a'.repeat(24000)],
+    ['thousands of unclosed comments', 'x <!--'.repeat(8000)],
   ])('shows a file with %s as it is', (_, content) => {
     load({ documents: docs({ files: [file('spec.md', content)] }) })
-    expect(render()).toContain('<pre')
+    expect(render()).toContain('<pre class="whitespace-pre-wrap')
   })
 
   it('renders a file with a deeply indented line that opens no quote or list', () => {

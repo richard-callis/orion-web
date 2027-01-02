@@ -36,6 +36,8 @@ const TOO_DEEP = /^\uFEFF?(?=[ \t]*(?:>|[-*+][ \t]|\d{1,9}[.)][ \t]))(?:[ \t>]|[
 /** Security limits against input the markdown library takes seconds to minutes to parse. */
 const tooCostly = (text: string) => TOO_DEEP.test(text) || text.split(']').length > 1_000 || (text.match(/^[ \t>|:-]+$/gm)?.length ?? 0) > 500 || text.split(/[^-.\w+]+/).some(run => run.length > 10_000)
   || text.split(/\r\n?|\n/).length > 3_000 || (text.match(/[*_~>`]|[-+][ \t]|\d[.)][ \t]/g)?.length ?? 0) > 5_000
+  || text.length > 150_000 || text.split(/\s+/).some(word => word.length > 1_000)
+  || ([[/[*_~]/g, 2_500], [/\|/g, 10_000], [/</g, 1_000]] as const).some(([char, most]) => (text.match(char)?.length ?? 0) > most)
 
 /** File text can make the renderer throw (say, a thousand nested lists): that file alone is then shown as it is. */
 export class PlainOnError extends Component<{ plain: ReactNode; children: ReactNode }, { failed: boolean }> {
@@ -143,7 +145,7 @@ export function FeaturePage({ id, gitOrigin }: { id: string; gitOrigin: string |
             <h2 className="mb-3 text-base font-semibold text-text-primary wrap-anywhere">{i ? file.path.split('/').slice(2).join('/') : `The ${WORDS[doc.stage]}`}</h2>
             {!i && doc.errors.length > 0 && (
               <ul className="mb-3 text-sm text-red-400 wrap-anywhere">
-                {doc.errors.map((e, n) => <li key={n}>{e.replace(/slice/g, 'step').replace(/Slice/g, 'Step')}</li>)}
+                {doc.errors.map((e, n) => <li key={n}>{e.replace(/slice/g, 'step').replace(/Slice/g, 'Step').replace(/repo-relative/g, 'project-relative')}</li>)}
               </ul>
             )}
             {note ? <p className="text-sm text-text-muted">{note}</p>
