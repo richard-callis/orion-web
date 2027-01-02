@@ -127,6 +127,20 @@ describe('FeaturePage', () => {
     expect(render()).toContain('<pre')
   })
 
+  it.each([
+    ['nested links', '['.repeat(5000) + 'a' + '](b)'.repeat(5000)],
+    ['thousands of small tables', '| h |\n| - |\n| x |\n\n'.repeat(5000)],
+    ['a very long run of dashes', '-'.repeat(200000) + 'x'],
+  ])('shows a file with %s as it is', (_, content) => {
+    load({ documents: docs({ files: [file('spec.md', content)] }) })
+    expect(render()).toContain('<pre')
+  })
+
+  it('renders a file with a deeply indented line that opens no quote or list', () => {
+    load({ documents: docs({ files: [file('spec.md', '# T\n\n```\n' + ' '.repeat(100) + 'x\n```')] }) })
+    expect(render()).toContain('<h3')
+  })
+
   it('shows the file as it is once rendering it has thrown', () => {
     const boundary = new PlainOnError({ plain: 'as it is', children: 'rendered' })
     expect(boundary.render()).toBe('rendered')

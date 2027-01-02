@@ -31,8 +31,10 @@ const LINES: Record<string, string> = {
   tasked: 'No step has started yet.',
 }
 
-/** A line with 100 characters or markers of quotes, lists and indentation before its text: parsing such nesting can hang the tab before anything throws. A security limit. */
-const TOO_DEEP = /^\uFEFF?(?:[ \t>]|[-*+][ \t]|\d{1,9}[.)][ \t]){100}/m
+/** A line that opens a quote or list and has 100 characters or markers of quotes, lists and indentation before its text: parsing such nesting can hang the tab before anything throws. A security limit. */
+const TOO_DEEP = /^\uFEFF?(?=[ \t]*(?:>|[-*+][ \t]|\d{1,9}[.)][ \t]))(?:[ \t>]|[-*+][ \t]|\d{1,9}[.)][ \t]){100}/m
+/** Security limits against input the markdown library takes seconds to minutes to parse. */
+const tooCostly = (text: string) => TOO_DEEP.test(text) || text.split(']').length > 1_000 || (text.match(/^[ \t>|:-]+$/gm)?.length ?? 0) > 500 || text.split(/[^-.\w+]+/).some(run => run.length > 10_000)
 
 /** File text can make the renderer throw (say, a thousand nested lists): that file alone is then shown as it is. */
 export class PlainOnError extends Component<{ plain: ReactNode; children: ReactNode }, { failed: boolean }> {
@@ -144,7 +146,7 @@ export function FeaturePage({ id, gitOrigin }: { id: string; gitOrigin: string |
               </ul>
             )}
             {note ? <p className="text-sm text-text-muted">{note}</p>
-              : file.path.endsWith('.md') && !TOO_DEEP.test(file.content!) ? <PlainOnError key={file.content} plain={asIs}><SafeMarkdown text={file.content!} gitOrigin={gitOrigin} /></PlainOnError>
+              : file.path.endsWith('.md') && !tooCostly(file.content!) ? <PlainOnError key={file.content} plain={asIs}><SafeMarkdown text={file.content!} gitOrigin={gitOrigin} /></PlainOnError>
                 : asIs}
           </section>
         )
