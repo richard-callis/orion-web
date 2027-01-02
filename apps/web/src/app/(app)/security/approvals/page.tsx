@@ -6,7 +6,7 @@ import useSWR from 'swr'
 import { apiFetch, errorMessage } from '@/lib/api'
 import { useToast } from '@/components/ui/Toast'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
-import { escalationMessage, decisionBody, needsConfirmation } from './decision'
+import { escalationMessage, decisionBody, needsConfirmation, failureText } from './decision'
 import { severityText } from '@/components/security/incident/shared'
 import { ShieldAlert, CheckCircle, XCircle, Clock, RefreshCw, AlertTriangle, Loader2 } from 'lucide-react'
 
@@ -84,12 +84,12 @@ export default function SecurityApprovalsPage() {
     }
   }
 
-  const decideContainment = async (c: Containment, decision: 'approve' | 'reject') => {
+  const decideContainment = async (c: Containment, decision: 'approve' | 'reject', byHand = decision === 'approve' && !c.run) => {
     const { id } = c
-    const run = c.run && { ...c.run, environment: c.environment }
+    const run = !byHand && c.run ? { ...c.run, environment: c.environment } : null
     if (run && decision === 'approve' && needsConfirmation(run, decision) && !await confirm({
       title: 'Confirm escalated action',
-      message: escalationMessage(run, getActionLabel(run.actionType)),
+      message: escalationMessage(run, getActionLabel(run.actionType)) + (run.duration ? `\nDuration: ${run.duration}` : ''),
       confirmLabel: 'Run action',
     })) return
     startActing(id)
@@ -98,10 +98,10 @@ export default function SecurityApprovalsPage() {
         method: 'POST',
         body: decision === 'reject' ? undefined : run ? decisionBody(run, decision, '') : { byHand: true, note: note[id] ?? '' },
       })
-      if (res.success === false) toast.error(`The action failed, the request is still open: ${res.result}`)
-      else toast.success(decision === 'approve' ? 'Containment approved' : 'Containment rejected')
+      if (res.success === false) toast.error(`The action failed, the request is still open: ${failureText(res.result ?? '')}`)
+      else toast.success(byHand ? 'Recorded as done by hand' : decision === 'approve' ? 'Containment approved' : 'Containment rejected')
     } catch (e) {
-      toast.error(`Failed to ${decision}: ${errorMessage(e)}`)
+      toast.error(`Failed to ${byHand ? 'record' : decision}: ${errorMessage(e)}`)
     } finally {
       await mutate()
       stopActing(id)
@@ -273,9 +273,10 @@ export default function SecurityApprovalsPage() {
               </div>
               <div><span className="text-text-muted">Environment: </span>{c.environment ?? 'none'}</div>
               <div><span className="text-text-muted">Requested by: </span>{c.requestedBy}</div>
-              {c.failure && <p className="text-status-error break-words">Last attempt failed: {c.failure}</p>}
-              {!c.run && (
+              {c.failure && <p className="text-status-error break-words">Last attempt failed: {failureText(c.failure)}</p>}
+              {(!c.run || c.failure) && (
                 <input
+                  maxLength={2000}
                   aria-label="What you did"
                   value={note[c.id] ?? ''}
                   onChange={e => setNote(prev => ({ ...prev, [c.id]: e.target.value }))}
@@ -306,6 +307,16 @@ export default function SecurityApprovalsPage() {
                 >
                   <CheckCircle size={12} /> {c.run ? 'Approve' : 'I have done this myself'}
                 </button>
+                {c.run && c.failure && (
+                  <button
+                    onClick={() => decideContainment(c, 'approve', true)}
+                    aria-label={`I have done this myself: ${c.action} for ${c.summary || c.incidentId}`}
+                    disabled={acting.has(c.id) || !note[c.id]?.trim()}
+                    className="flex items-center gap-1 px-3 py-1.5 rounded-sm font-medium bg-status-healthy/15 text-status-healthy border border-status-healthy/30 hover:bg-status-healthy/25 transition-colors disabled:opacity-50 shrink-0"
+                  >
+                    <CheckCircle size={12} /> I have done this myself
+                  </button>
+                )}
               </div>
             </div>
           ))}

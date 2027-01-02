@@ -240,6 +240,11 @@ describe('action-service: gatewayExecutor results', () => {
     expect((await run('firewall_block', result)).success).toBe(false)
   })
 
+  it('does not read the echoed reason of a success as an error', async () => {
+    const result = JSON.stringify({ success: true, reason: 'brute force, earlier Wazuh error on host-2' }, null, 2)
+    expect((await run('crowdsec_decision_create', result)).success).toBe(true)
+  })
+
   it.each(EXECUTABLE_ACTION_TYPES)('has a case for %s', async (actionType) => {
     expect(await run(actionType, 'ok')).toEqual({ success: true, result: 'ok' })
   })

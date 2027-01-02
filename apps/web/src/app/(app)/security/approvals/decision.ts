@@ -21,3 +21,12 @@ export function decisionBody(row: Row, action: Decision, note: string) {
   const { actionType, target } = row
   return { action, note, ...(needsConfirmation(row, action) ? { confirm: { actionType, target } } : {}) }
 }
+
+/** A failure can be a JSON error body or a whole error page: show its message, cut short. */
+export function failureText(text: string): string {
+  try {
+    const { error } = JSON.parse(text)
+    if (typeof error === 'string') text = error
+  } catch { /* plain text */ }
+  return text.slice(0, 300)
+}

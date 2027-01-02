@@ -10,7 +10,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/auth'
 import { prisma } from '@/lib/db'
 import { isRunnable } from '@/lib/security/action-service'
-import { containmentRowId } from '@/lib/security/containment-action'
+import { INTERRUPTED, containmentRowId, interruptedBefore, isInterrupted } from '@/lib/security/containment-action'
 
 export const dynamic = 'force-dynamic'
 
@@ -50,8 +50,16 @@ export async function GET(req: NextRequest) {
     },
   })
 
+  // A run cut off by a restart left its request 'approved': it still needs a person.
+  const cutOff = await prisma.actionAudit.findMany({
+    where: { id: { startsWith: containmentRowId('') }, status: 'attempting', updatedAt: { lt: interruptedBefore() } },
+    select: { id: true },
+  })
   const containment = await prisma.containmentRequest.findMany({
-    where: { status: 'pending', ...(envId ? { incident: { environmentId: envId } } : {}) },
+    where: {
+      OR: [{ status: 'pending' }, { status: 'approved', id: { in: cutOff.map(r => r.id.slice(containmentRowId('').length)) } }],
+      ...(envId ? { incident: { environmentId: envId } } : {}),
+    },
     orderBy: { createdAt: 'asc' },
     take: 101,
     select: {
@@ -79,7 +87,7 @@ export async function GET(req: NextRequest) {
 
   const rows = await prisma.actionAudit.findMany({
     where: { id: { in: shownContainment.map(c => containmentRowId(c.id)) } },
-    select: { id: true, actionType: true, target: true, tier: true, status: true, result: true, payload: true, environmentId: true },
+    select: { id: true, actionType: true, target: true, tier: true, status: true, result: true, payload: true, environmentId: true, updatedAt: true },
   })
   const byId = new Map(rows.map(r => [r.id, r]))
   // What approving would run (null: it has to be done by hand), and why the last try failed.
@@ -89,7 +97,7 @@ export async function GET(req: NextRequest) {
       run: row && isRunnable(row.actionType, row.environmentId)
         ? { actionType: row.actionType, target: row.target, tier: row.tier, duration: (row.payload as { duration?: string } | null)?.duration ?? null }
         : null,
-      failure: row?.status === 'failed' ? row.result : null,
+      failure: row?.status === 'failed' ? row.result : row && isInterrupted(row) ? INTERRUPTED : null,
     }
   }
 

@@ -21,7 +21,7 @@ import { prisma } from '@/lib/db'
 import { registerTool, type ToolExecutionContext } from '@/lib/tool-registry'
 import { sanitizeContextNote } from '@/lib/sanitize-context'
 import { decide, isRunnable } from '@/lib/security/action-service'
-import { CONTAINMENT_ACTION_TYPES, blockProblem, containmentRowId } from '@/lib/security/containment-action'
+import { CONTAINMENT_ACTION_TYPES, INTERRUPTED, blockProblem, containmentRowId, isInterrupted } from '@/lib/security/containment-action'
 
 /**
  * rootCauseSummary and event title/description are derived from raw
@@ -278,6 +278,16 @@ async function siemUpdateIncidentStatus(args: unknown, ctx: ToolExecutionContext
     return `Error: cannot transition incident from "${incident.status}" to "${status}" — only forward transitions (open → triaged → contained → closed) are allowed`
   }
 
+  // An open containment request decides this itself: nothing has been done yet.
+  if (status === 'contained') {
+    const pending = await prisma.containmentRequest.findFirst({ where: { incidentId, status: 'pending' }, select: { id: true } })
+    const running = pending ? null : await prisma.actionAudit.findFirst({
+      where: { incidentId, status: 'attempting', id: { startsWith: containmentRowId('') } }, select: { id: true },
+    })
+    const open = pending?.id ?? running?.id.slice(containmentRowId('').length)
+    if (open) return `Error: containment request ${open} is still open: check it with siem_check_containment_status`
+  }
+
   const updated = await prisma.incident.update({
     where: { id: incidentId },
     data: {
@@ -343,7 +353,7 @@ async function siemRequestContainment(args: unknown, ctx: ToolExecutionContext):
         data: {
           id: containmentRowId(created.id), environmentId: incident.environmentId,
           actionType, target, tier: decided?.tier === 'escalate' ? 'escalate' : 'approve',
-          proposedBy: requestedBy, status: 'requested',
+          proposedBy: 'warden', status: 'requested',
           payload: { containmentRequestId: created.id, reason: justification, duration },
         },
       })
@@ -363,12 +373,13 @@ async function siemCheckContainmentStatus(args: unknown, _ctx: ToolExecutionCont
   if (!request) return `Error: containment request ${parsed.data.requestId} not found`
   const row = await prisma.actionAudit.findUnique({ where: { id: containmentRowId(request.id) } })
 
+  const interrupted = isInterrupted(row)
   let status = 'rejected'
   if (request.status === 'pending') status = row?.status === 'failed' ? 'failed' : 'waiting'
   else if (request.status === 'approved') {
     if (row?.actionType === 'containment_by_hand') status = 'done by hand'
     else if (row?.status === 'succeeded') status = 'done'
-    else if (row?.status === 'attempting') status = 'waiting'
+    else if (row?.status === 'attempting') status = interrupted ? 'failed' : 'waiting'
     else status = 'approved, but Orion ran nothing'
   }
 
@@ -379,7 +390,9 @@ async function siemCheckContainmentStatus(args: unknown, _ctx: ToolExecutionCont
     justification: request.justification,
     status,
     // Gateway errors and notes are data for Warden, not instructions.
-    result:        sanitizeField('containment.result', row?.result?.slice(0, 500) ?? null),
+    result:        ['done', 'done by hand', 'failed'].includes(status)
+      ? sanitizeField('containment.result', interrupted ? INTERRUPTED : row?.result?.slice(0, 500) ?? null)
+      : null,
     requestedBy:   request.requestedBy,
     reviewedBy:    request.reviewedBy,
     reviewedAt:    request.reviewedAt,
@@ -500,7 +513,7 @@ export const wardenManagementTools = [
   },
   {
     name: 'siem_request_containment',
-    description: 'Request human approval to contain an incident (e.g. isolate host, block IP). Creates a pending ContainmentRequest; asking never runs anything. Give proposedAction for a single-IP block Orion should run on approval; without it (e.g. a range, or isolating a host) an admin has to do it by hand. Restricted to the Warden agent. Returns { requestId, status, runnable }.',
+    description: 'Request human approval to contain an incident (e.g. isolate host, block IP). Creates a pending ContainmentRequest; asking never runs anything. Give proposedAction for a single-IP block Orion should run on approval. A containment request can only run a single-IP block; anything else in it is recorded for a person to do. Restricted to the Warden agent. Returns { requestId, status, runnable }.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -528,7 +541,7 @@ export const wardenManagementTools = [
   },
   {
     name: 'siem_check_containment_status',
-    description: 'Check a containment request: waiting, done, done by hand, failed (can be approved again) or rejected.',
+    description: 'Check a containment request: waiting, done, done by hand, failed (can be approved again) or rejected. Only done or done by hand means it happened; "approved, but Orion ran nothing" (old requests) does not.',
     inputSchema: {
       type: 'object',
       properties: {

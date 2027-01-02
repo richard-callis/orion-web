@@ -9,7 +9,7 @@ vi.mock('@/components/ui/Toast', () => ({ useToast: () => ({}) }))
 vi.mock('@/components/ui/ConfirmDialog', () => ({ useConfirm: () => vi.fn() }))
 
 import SecurityApprovalsPage from './page'
-import { decisionBody, escalationMessage, needsConfirmation } from './decision'
+import { decisionBody, escalationMessage, failureText, needsConfirmation } from './decision'
 
 const row = {
   id: 'a1', actionType: 'wazuh_active_response', target: 'host-1', tier: 'escalate', proposedBy: 'warden',
@@ -58,7 +58,14 @@ describe('SecurityApprovalsPage', () => {
     const run = { actionType: 'crowdsec_decision_create', target: '10.0.0.9', tier: 'approve', duration: '24h' }
     const html = render({ pending: [], containment: [{ ...request, run, failure: 'gateway down', incidentStatus: 'closed' }] })
     for (const text of ['Approving runs Block IP (CrowdSec) on 10.0.0.9 for 24h.', 'Last attempt failed: gateway down',
-      'stays closed', 'aria-label="Approve isolate_host for SSH attack"']) expect(html).toContain(text)
+      'stays closed', 'aria-label="Approve isolate_host for SSH attack"',
+      // After a failure it can also be recorded as done by hand.
+      'aria-label="I have done this myself: isolate_host for SSH attack"', 'maxLength="2000"']) expect(html).toContain(text)
+  })
+
+  it('shows the message of an error body, cut short', () => {
+    expect(failureText(JSON.stringify({ error: 'token: expired' }, null, 2))).toBe('token: expired')
+    expect(failureText('<html>'.repeat(100))).toHaveLength(300)
   })
 
   it('says when the list is cut', () => {

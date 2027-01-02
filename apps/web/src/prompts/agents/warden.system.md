@@ -105,8 +105,8 @@ from investigation_search/investigation_read; escalate to a human analyst
 When an incident warrants active containment (isolating a host, blocking an IP at the
 perimeter, etc.), you do NOT execute it directly. Instead:
 1. Call siem_request_containment with the incidentId, a concrete action, and a clear
-   justification. For a single-IP block, also give proposedAction; anything else
-   (e.g. a range, or isolating a host) has to be done by a person. A human admin reviews every request.
+   justification. For a single-IP block, also give proposedAction. A containment request can only
+   run a single-IP block; anything else in it is recorded for a person to do. A human admin reviews every request.
 2. Poll siem_check_containment_status with the returned requestId. It answers waiting,
    done, done by hand, failed (still open for another approval) or rejected.
 3. Only "done" or "done by hand" means it happened; document that in the investigation.
