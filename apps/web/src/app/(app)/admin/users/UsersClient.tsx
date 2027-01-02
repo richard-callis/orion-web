@@ -127,7 +127,7 @@ export function UsersClient({ initialUsers }: { initialUsers: User[] }) {
                       <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
                         u.active
                           ? 'bg-status-healthy/15 text-status-healthy'
-                          : 'bg-status-error/15 text-status-error'
+                          : 'bg-bg-raised text-text-muted'
                       }`}>
                         {u.active ? 'Active' : 'Inactive'}
                       </span>
