@@ -11,6 +11,11 @@ export function ago(iso: string | null | undefined, now = Date.now()): string {
 /** Rows the Devices list shows before "Show all N". */
 export const PAGE = 25
 
+/** The list's filters as kept in its address, and carried to a device page and back. */
+export const FILTER_KEYS = ['q', 'kind', 'state', 'network', 'unknown', 'unnamed', 'all']
+/** Nobody has named it yet: its name is still the hardware address. */
+export const isUnnamed = (a: { name: string; primaryMac: string | null }) => !!a.primaryMac && a.name === a.primaryMac
+
 export const SOURCE_NAMES: Record<string, string> = { unifi: 'UniFi', k8s_inventory: 'K8s inventory', power_probe: 'Power probe', bmc: 'BMC' }
 
 export const STATE_TONE: Record<string, string> = { up: 'text-status-healthy', down: 'text-status-error', unknown: 'text-text-muted' }

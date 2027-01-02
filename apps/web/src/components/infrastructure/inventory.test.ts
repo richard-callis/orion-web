@@ -3,13 +3,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-const h = vi.hoisted(() => ({ swr: {} as any, dq: '' }))
-vi.mock('swr', () => ({ default: () => h.swr }))
+const h = vi.hoisted(() => ({ swr: {} as any, dq: '', key: '', sp: '', cached: true }))
+vi.mock('swr', () => ({ default: (k: string) => { h.key = k; return h.swr }, useSWRConfig: () => ({ cache: { get: () => ({ data: h.cached }) } }) }))
 vi.mock('@/hooks/useDebounced', () => ({ useDebounced: () => h.dq }))
-vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn() }) }))
+vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn() }), useSearchParams: () => new URLSearchParams(h.sp) }))
 
 import { InventoryTab } from './tabs/InventoryTab'
 import { HostPage } from './HostPage'
+import { lastSeen } from './hostFormat'
 import { ApiError } from '@/lib/api'
 
 const inv = () => renderToStaticMarkup(createElement(InventoryTab))
@@ -19,7 +20,7 @@ const asset = (over: Record<string, unknown> = {}) => ({
   vlan: 'lab', known: false, expectedPower: 'scheduled', lastSeen: new Date().toISOString(), addresses: [], workloadAddresses: [], stateChanges: [], ...over,
 })
 
-beforeEach(() => { h.dq = ''; h.swr = { data: undefined, error: undefined, isLoading: false, mutate: vi.fn() } })
+beforeEach(() => { h.dq = ''; h.sp = ''; h.cached = true; h.swr = { data: undefined, error: undefined, isLoading: false, mutate: vi.fn() } })
 
 describe('InventoryTab', () => {
   it('shows skeleton rows while loading', () => {
@@ -84,6 +85,7 @@ describe('Devices list', () => {
     const html = inv()
     expect(html).toContain('>Unknown device</a>')
     expect(html).toContain('>Not named yet</span>')
+    expect(html).toContain('>New · not checked</span>')
     expect(html).toContain('Server · part of lab')
     expect(html).not.toContain('Show all')
   })
@@ -97,9 +99,49 @@ describe('Devices list', () => {
     expect(html).toContain('role="alert"')
     expect(html).not.toContain('No devices')
   })
+  it('shows no earlier empty result while the next list loads, or after it fails', () => {
+    Object.assign(h.swr, { isLoading: true, data: { total: 0, assets: [], networks: [], sources: [] } })
+    expect(inv()).toContain('skeleton-row')
+    expect(inv()).not.toContain('No devices')
+    Object.assign(h.swr, { isLoading: false, error: new Error('boom') })
+    expect(inv()).not.toContain('No devices')
+  })
+  it('does not present rows kept from other filters as the answer', () => {
+    h.cached = false
+    Object.assign(h.swr, { error: new Error('boom'), data: { total: 47, networks: [], sources: [], assets: [device()] } })
+    const html = inv()
+    expect(html).toContain('showing the previous list, not these filters')
+    expect(html).not.toContain('Show all')
+  })
+  it('takes every filter from the address, asks for all of them and hands them to the device page', () => {
+    h.sp = 'tab=inventory&kind=nas&state=up&network=lab&unnamed=1&all=1'
+    h.swr.data = { total: 26, networks: [], sources: [], assets: Array.from({ length: 26 }, (_, i) => device({ id: `a${i}` })) }
+    const html = inv()
+    const qs = 'kind=nas&state=up&network=lab&unnamed=1&all=1'
+    expect(h.key).toContain(`?${qs}`)
+    expect(html).toContain(`/infrastructure/hosts/a0?back=${encodeURIComponent(qs)}`)
+    expect(html).toContain('>Show fewer</button>')
+    h.sp = 'unknown=1&state=down'
+    inv()
+    expect(h.key).toContain('?unknown=1&state=down')
+  })
+  it('formats "last seen"', () => {
+    const now = new Date(2027, 2, 20, 12, 0)
+    const cases: [Date | null, string][] = [[null, 'never'], [new Date(2027, 2, 20, 11, 56), 'now'], [new Date(2027, 2, 20, 9, 5), '09:05'],
+      [new Date(2027, 2, 17, 12, 0), 'Wednesday'], [new Date(2027, 1, 2), '2 February'], [new Date(2026, 9, 4), '4 October 2026']]
+    for (const [at, text] of cases) expect(lastSeen(at?.toISOString() ?? null, now)).toBe(text)
+  })
 })
 
 describe('HostPage', () => {
+  it('heads an unnamed device like the list does, and leads back to the list with its filters only', () => {
+    h.sp = `back=${encodeURIComponent('kind=nas&all=1&next=x')}`
+    h.swr.data = { asset: asset({ name: 'aa:bb:cc:00:00:01' }), windows: [], events: [], sources: [] }
+    const html = host()
+    expect(html).toContain('>Unknown device</h1>')
+    expect(html).toContain('· new ·')
+    expect(html).toContain('href="/infrastructure?tab=inventory&amp;kind=nas&amp;all=1"')
+  })
   it('shows a skeleton while loading', () => {
     h.swr.isLoading = true
     expect(host()).toContain('Loading device')
@@ -116,7 +158,7 @@ describe('HostPage', () => {
     h.swr.data = { asset: asset(), windows: [], events: [], sources: [] }
     const html = host()
     expect(html).toContain('No power window configured')
-    expect(html).toContain('No dco alerts for this device')
+    expect(html).toContain('No alerts for this device')
     expect(html).toContain('No workloads on this device')
     expect(html).toContain('No state changes recorded')
     expect(html).toContain('Mark as known')
@@ -160,7 +202,7 @@ describe('HostPage', () => {
     expect(html).toContain('media/plex-0')
     expect(html).toContain('down → up')
     expect(html).toContain('/security/alerts/e1')
-    expect(html).toContain('Mark as unknown')
+    expect(html).toContain('Mark as new')
     expect(html).not.toContain('Mark as known')
   })
 })

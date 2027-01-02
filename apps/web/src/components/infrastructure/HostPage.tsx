@@ -3,11 +3,11 @@
 import { useEffect, useState } from 'react'
 import useSWR from 'swr'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { errorMessage, apiFetch, ApiError } from '@/lib/api'
 import { useToast } from '@/components/ui/Toast'
 import { SeverityBadge } from '@/components/ui/Badge'
-import { ago, SOURCE_NAMES, STATE_TONE } from './hostFormat'
+import { ago, FILTER_KEYS, isUnnamed, SOURCE_NAMES, STATE_TONE } from './hostFormat'
 
 interface Win { runId: string; name: string; ownerRef: string; openedAt: string; expectedOffAt: string | null; status: string; lastHeartbeatAt: string; overdue: boolean; orphaned: boolean }
 interface HostData {
@@ -28,15 +28,17 @@ interface HostData {
 
 const panel = 'bg-bg-surface border border-border-subtle rounded-xl p-4 space-y-2'
 const h2 = 'text-xs font-medium text-text-muted uppercase tracking-wide'
-const BACK = '/infrastructure?tab=inventory'
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—')
 
 export function HostPage({ id }: { id: string }) {
   const router = useRouter()
+  // The list's filters, to lead back to it as it was; only known keys are taken over.
+  const back = useSearchParams().get('back')
+  const BACK = `/infrastructure?${new URLSearchParams([['tab', 'inventory'], ...[...new URLSearchParams(back ?? '')].filter(([k]) => FILTER_KEYS.includes(k))])}`
   const toast = useToast()
   const [saving, setSaving] = useState(false)
   const { data, error, isLoading, isValidating, mutate } = useSWR<HostData>(`/api/monitoring/security/assets/${id}`, { shouldRetryOnError: false, keepPreviousData: true })
-  useEffect(() => { if (data?.mergedIntoId) router.replace(`/infrastructure/hosts/${encodeURIComponent(data.mergedIntoId)}`) }, [data?.mergedIntoId, router])
+  useEffect(() => { if (data?.mergedIntoId) router.replace(`/infrastructure/hosts/${encodeURIComponent(data.mergedIntoId)}${back ? `?back=${encodeURIComponent(back)}` : ''}`) }, [data?.mergedIntoId, back, router])
   const retry = (
     <button type="button" onClick={() => { void mutate() }} disabled={isValidating} aria-busy={isValidating} className="underline disabled:opacity-60">{isValidating ? 'Retrying…' : 'Retry'}</button>
   )
@@ -73,16 +75,16 @@ export function HostPage({ id }: { id: string }) {
       {error && <div role="alert" className="text-xs text-status-error">Could not refresh: {errorMessage(error)} (showing last data) {retry}</div>}
       <div className={panel}>
         <div className="flex items-center justify-between gap-3">
-          <h1 className="text-lg font-semibold text-text-primary">{a.name}</h1>
-          <button type="button" disabled={saving} onClick={() => { void setKnown(!a.known) }} className="px-3 py-1.5 text-xs rounded-lg border border-border-subtle text-text-muted hover:text-text-primary disabled:opacity-60">{a.known ? 'Mark as unknown' : 'Mark as known'}</button>
+          <h1 className="text-lg font-semibold text-text-primary">{isUnnamed(a) ? 'Unknown device' : a.name}</h1>
+          <button type="button" disabled={saving} onClick={() => { void setKnown(!a.known) }} className="px-3 py-1.5 text-xs rounded-lg border border-border-subtle text-text-muted hover:text-text-primary disabled:opacity-60">{a.known ? 'Mark as new' : 'Mark as known'}</button>
         </div>
         <p className="text-sm">
           <span className={`font-medium ${STATE_TONE[a.state] ?? ''}`}>{a.state}</span>
           {a.stateSince && <span className="text-text-muted"> since {when(a.stateSince)}</span>}
           {a.powerState && <span className="text-text-muted"> · BMC: {a.powerState} ({age('bmc')})</span>}
-          <span className="text-text-muted"> · {a.kind} · {a.known ? 'known' : 'unknown'} · expected power: {a.expectedPower}</span>
+          <span className="text-text-muted"> · {a.kind} · {a.known ? 'known' : 'new'} · expected power: {a.expectedPower}</span>
         </p>
-        <p className="text-xs text-text-muted font-mono">{[a.primaryIp, a.primaryMac, a.vlan].filter(Boolean).join(' · ') || 'no address'} · seen {ago(a.lastSeen)} · inventory data {age(a.environmentId ? 'k8s_inventory' : 'unifi')}</p>
+        <p className="text-xs text-text-muted font-mono">{[a.primaryIp, a.primaryMac, a.vlan].filter(Boolean).join(' · ') || 'no address'} · seen {ago(a.lastSeen)} · list data {age(a.environmentId ? 'k8s_inventory' : 'unifi')}</p>
       </div>
 
       <div className={panel}>
@@ -104,7 +106,7 @@ export function HostPage({ id }: { id: string }) {
 
       <div className={panel}>
         <h2 className={h2}>Recent alerts</h2>
-        {!data?.events?.length && <p className="text-sm text-text-muted">No dco alerts for this device</p>}
+        {!data?.events?.length && <p className="text-sm text-text-muted">No alerts for this device</p>}
         {data?.events?.map(e => (
           <Link key={e.id} href={`/security/alerts/${e.id}`} className={`flex items-center gap-2 text-xs text-text-primary hover:text-accent ${e.acknowledged ? 'opacity-60' : ''}`}>
             {e.title} <SeverityBadge severity={e.severity} /> <span className="text-text-muted">· {e.type} · {when(e.createdAt)}</span>

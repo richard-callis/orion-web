@@ -1,10 +1,11 @@
 /**
  * GET /api/monitoring/security/assets: Devices list (docs/design/dco-visibility.md §8).
  * Filters: kind, state (`new` = known=false), network (VLAN), unnamed=1 (the name is still the MAC), unknown=1 (known=false only), q (IP / MAC in colon, dash, dotted or bare form / hostname, live or past).
- * Returns the first page unless all=1, and `total`, the real number of matches.
+ * Returns the first page (named devices first) unless all=1, and `total`, the real number of matches.
  * Also returns the health of the inventory sources so the UI can show per-source staleness.
  */
 import { NextResponse } from 'next/server'
+import type { Prisma } from '@prisma/client'
 import { requireAdmin } from '@/lib/auth'
 import { prisma } from '@/lib/db'
 import { PAGE } from '@/components/infrastructure/hostFormat'
@@ -49,11 +50,19 @@ export async function GET(request: Request) {
       { addresses: { some: { value: { contains: mac } } } },
     ] } : {}),
   }
-  const [assets, total, health, envHealth, vlans] = await Promise.all([
-    prisma.asset.findMany({
-      where, orderBy: { name: 'asc' }, take: sp.get('all') === '1' ? undefined : PAGE,
+  // Named devices fill the page first: the others are listed as "Unknown device", so their MAC must not place them.
+  const unnamed = { name: { equals: prisma.asset.fields.primaryMac } }
+  const take = sp.get('all') === '1' ? undefined : PAGE
+  const page = async () => {
+    const find = (extra: Prisma.AssetWhereInput, take?: number) => prisma.asset.findMany({
+      where: { AND: [where, extra] }, orderBy: [{ name: 'asc' }, { id: 'asc' }], take,
       select: { id: true, name: true, kind: true, state: true, primaryIp: true, primaryMac: true, vlan: true, lastSeen: true, known: true, environment: { select: { name: true } } },
-    }),
+    })
+    const named = await find({ OR: [{ primaryMac: null }, { NOT: unnamed }] }, take)
+    return [...named, ...await find(unnamed, take && take - named.length)]
+  }
+  const [assets, total, health, envHealth, vlans] = await Promise.all([
+    page(),
     prisma.asset.count({ where }),
     prisma.sourceHealth.findMany({ where: { source: { in: INVENTORY_SOURCES } }, select: { source: true, lastSeenAt: true, staleAfterMs: true } }),
     prisma.environmentSourceHealth.findMany({ where: { source: { in: INVENTORY_SOURCES } }, select: { source: true, lastSeenAt: true, staleAfterMs: true, environmentId: true, environment: { select: { name: true } } } }),
