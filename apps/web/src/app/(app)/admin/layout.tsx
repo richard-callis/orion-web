@@ -3,6 +3,7 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { LayoutDashboard, Settings, Cpu, Users, ShieldCheck, ScrollText, Layers, ShieldAlert, UsersRound, MessageSquare, KeyRound, Shield, Activity, Search, BellRing } from 'lucide-react'
 import { usePendingTools } from '@/hooks/usePendingTools'
+import { MOVED_TO_SETTINGS } from '@/components/layout/menu'
 
 const adminNav = [
   { href: '/admin',               icon: LayoutDashboard, label: 'Overview'      },
@@ -20,6 +21,7 @@ const adminNav = [
   { href: '/admin/health',        icon: Activity,        label: 'Health'        },
   { href: '/admin/knowledge-search', icon: Search,       label: 'Knowledge Search' },
   { href: '/admin/audit',         icon: ScrollText,      label: 'Audit Log'     },
+  ...MOVED_TO_SETTINGS,
 ]
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {

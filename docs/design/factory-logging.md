@@ -166,7 +166,7 @@ E1a is PR #72. "Owner" marks paths only the owner merges, each in its own PR.
 | L3a | orion-web | Migration: `FactoryTask`, `FactoryTaskUsage`, `FactoryUsageDay`, `FactoryAttempt` (owner) | – |
 | L3b | orion-web | Migration: `FactoryGateRound`, `FactoryFinding`, `FactoryTranscript`, `FactoryBuildLog` (build id, object key, sizes, hashes, wrapped data key, status) (owner) | L3a |
 | L3c | orion-web | Migration: `FactoryChange`, `FactoryRunner`, `FactoryAlert` (owner) | L3b |
-| L4 | orion-web | Settings group; the event ingester checks `logs.enabled` | SK-W5, E1a |
+| L4 | orion-web | Settings group; the event ingester checks `logs.enabled`. Only the keys `logs.enabled`, `logs.transcripts.enabled`, `logs.syncSeconds`, `logs.pollMinutes`, `logs.backfill.perMinute` and `monitor.tailSeconds`; every other §9 key arrives with the slice that uses it | SK-W5, E1a |
 | L5a | orion-web | Task sync from today's API: records and log tails | L2–L4 |
 | L5b | orion-web | Runner snapshot and daily usage | L5a |
 | D1 | talos-cluster | N1 | – |

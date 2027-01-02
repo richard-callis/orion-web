@@ -24,7 +24,8 @@ export function useFeatures(enabled = true) {
 
 /** For the menus: whether to show Factory, and how many features need the owner. */
 export function useFactoryNav() {
-  const isAdmin = useSession().data?.user?.role === 'admin'
+  const { data: session, status } = useSession()
+  const isAdmin = session?.user?.role === 'admin'
   const { data } = useFeatures(isAdmin)
-  return { isAdmin, waiting: data?.specs.filter(f => f.waitingForOwner).length ?? 0 }
+  return { isAdmin, loading: status === 'loading', waiting: data?.specs.filter(f => f.waitingForOwner).length ?? 0 }
 }

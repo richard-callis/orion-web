@@ -1,10 +1,14 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { Prisma } from '@prisma/client'
 
-const h = vi.hoisted(() => ({ cursor: null as string | null, events: new Map<string, any>(), gaps: [] as any[], stopping: false, failInsert: false, scrubAt: null as string | null, failScrub: false, reads: 0, stopOnUpdate: false, builds: new Map<string, any>(), failUpsert: false as boolean | Error, failFind: false }))
+const h = vi.hoisted(() => ({ cursor: null as string | null, events: new Map<string, any>(), gaps: [] as any[], stopping: false, failInsert: false, scrubAt: null as string | null, failScrub: false, reads: 0, stopOnUpdate: false, builds: new Map<string, any>(), failUpsert: false as boolean | Error, failFind: false, logs: true, failSetting: false }))
 vi.mock('@/worker/state', () => ({ isStopping: () => h.stopping }))
 // Writes are lazy, like Prisma's: nothing happens until $transaction runs them, and a throw rolls all of them back.
 vi.mock('@/lib/db', () => ({ prisma: {
+  systemSetting: { findUnique: async () => {
+    if (h.failSetting) throw new Error('settings read failed')
+    return { value: h.logs }
+  } },
   dispatcherCursor: {
     findUnique: async ({ where }: any) => {
       const cursor = where.id === 'events' ? h.cursor : h.scrubAt
@@ -80,7 +84,7 @@ const asked = () => fetchMock.mock.calls.map(c => new URL(c[0]).searchParams.get
 const errors = () => vi.mocked(console.error).mock.calls.join('\n')
 
 beforeEach(async () => {
-  h.cursor = null; h.events.clear(); h.gaps = []; h.stopping = false; h.failInsert = false; h.scrubAt = 'done'; h.failScrub = false; h.reads = 0; h.stopOnUpdate = false; h.builds.clear(); h.failUpsert = false; h.failFind = false
+  h.cursor = null; h.events.clear(); h.gaps = []; h.stopping = false; h.failInsert = false; h.scrubAt = 'done'; h.failScrub = false; h.reads = 0; h.stopOnUpdate = false; h.builds.clear(); h.failUpsert = false; h.failFind = false; h.logs = true; h.failSetting = false
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.stubGlobal('fetch', fetchMock.mockReset())
   vi.stubEnv('DISPATCHER_EVENTS_URL', 'https://dispatcher.example.com/')
@@ -275,6 +279,57 @@ describe('dispatcher event ingester', () => {
     expect(h.events.get('s1:1').text).toBe(`${'y'.repeat(64_000)}…[truncated]`)
     expect(h.events.get('s1:1').at).toEqual(new Date(1_780_000_000_000))
     expect(h.gaps).toEqual([{ reason: 'malformed_event', after: 's1:0', before: 's1:2' }])
+  })
+})
+
+describe('the factory.logs.enabled switch', () => {
+  const off = '[dispatcher-events] off: the setting factory.logs.enabled is switched off'
+
+  it('reads nothing while off, says so once, and carries on from the cursor when on again', async () => {
+    h.cursor = 's1:4'
+    h.logs = false
+    await run()
+    await run()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(h.cursor).toBe('s1:4')
+    expect(console.warn).toHaveBeenCalledExactlyOnceWith(off)
+    h.logs = true
+    replies(reply({ cursor: 's1:5', events: [ev(5)] }), reply({ cursor: 's1:5', events: [] }))
+    await run()
+    expect(asked()).toEqual(['s1:4', 's1:5'])
+    expect(h.events.has('s1:5')).toBe(true)
+    h.logs = false
+    await run()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(console.warn).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops before the next request when switched off during a run', async () => {
+    h.cursor = 's1:0'
+    fetchMock.mockImplementationOnce(async () => { h.logs = false; return reply({ cursor: 's1:1', events: [ev(1)] }) })
+    await run()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(h.cursor).toBe('s1:1')
+  })
+
+  it('keeps capturing when the setting cannot be read', async () => {
+    h.cursor = 's1:0'
+    h.logs = false
+    h.failSetting = true
+    replies(reply({ cursor: 's1:1', events: [ev(1)] }), reply({ cursor: 's1:1', events: [] }))
+    await run()
+    expect(h.events.has('s1:1')).toBe(true)
+    expect(console.warn).not.toHaveBeenCalled()
+  })
+
+  it('still rewrites stored events while off', async () => {
+    h.logs = false
+    h.scrubAt = null
+    h.events.set('c0000', { id: 'c0000', text: `push ghp_${'a1B2'.repeat(9)}` })
+    await run()
+    expect(h.events.get('c0000').text).toBe('push [REDACTED]')
+    expect(h.scrubAt).toBe('done')
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 })
 
@@ -527,6 +582,20 @@ describe('factory build records', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(h.cursor).toBe('s1:1')
     expect(console.warn).toHaveBeenCalledWith('[dispatcher-events] 1 builds left unrecorded')
+  })
+
+  it('asks for no builds while capture is off', async () => {
+    stored(1, 'b1', 0, 'images_failed')
+    h.logs = false
+    await run()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('asks for no events when capture is switched off during the catch-up', async () => {
+    stored(1, 'b1', 0, 'images_failed')
+    serve(id => { h.logs = false; return reply(build(id)) })
+    await run()
+    expect(fetchMock.mock.calls.map(c => new URL(c[0]).pathname)).toEqual(['/api/v1/builds/b1'])
   })
 
   it('catches up on stored image events that have no build record', async () => {
