@@ -351,7 +351,7 @@ class Installer(unittest.TestCase):
         after = env_file.read_text()
         run()
         self.assertEqual(env_file.read_text(), after)
-        # Empty to Compose is generated, quoted is set; neither file ends in a newline.
+        # Empty, blank and comment-only values are generated, quoted is set; neither file ends in a newline.
         env_file.write_text('FACTORY_LOGS_S3_ACCESS_KEY_ID=""\nFACTORY_LOGS_S3_SECRET_ACCESS_KEY= \n'
                             "FACTORY_LOGS_S3_READ_ACCESS_KEY_ID=# comment\nFACTORY_LOGS_S3_READ_SECRET_ACCESS_KEY=''")
         self.assertEqual(run().count("Generated"), 4)
