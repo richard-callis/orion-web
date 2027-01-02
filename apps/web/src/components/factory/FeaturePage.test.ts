@@ -131,6 +131,8 @@ describe('FeaturePage', () => {
     ['nested links', '['.repeat(5000) + 'a' + '](b)'.repeat(5000)],
     ['thousands of small tables', '| h |\n| - |\n| x |\n\n'.repeat(5000)],
     ['a very long run of dashes', '-'.repeat(200000) + 'x'],
+    ['deeply nested emphasis', '*'.repeat(12000) + 'a' + '*'.repeat(12000)],
+    ['a quote that runs on for thousands of lines', '>'.repeat(99) + 'a\n' + 'b\n'.repeat(12000)],
   ])('shows a file with %s as it is', (_, content) => {
     load({ documents: docs({ files: [file('spec.md', content)] }) })
     expect(render()).toContain('<pre')

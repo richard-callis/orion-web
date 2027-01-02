@@ -35,6 +35,7 @@ const LINES: Record<string, string> = {
 const TOO_DEEP = /^\uFEFF?(?=[ \t]*(?:>|[-*+][ \t]|\d{1,9}[.)][ \t]))(?:[ \t>]|[-*+][ \t]|\d{1,9}[.)][ \t]){100}/m
 /** Security limits against input the markdown library takes seconds to minutes to parse. */
 const tooCostly = (text: string) => TOO_DEEP.test(text) || text.split(']').length > 1_000 || (text.match(/^[ \t>|:-]+$/gm)?.length ?? 0) > 500 || text.split(/[^-.\w+]+/).some(run => run.length > 10_000)
+  || text.split(/\r\n?|\n/).length > 3_000 || (text.match(/[*_~>`]|[-+][ \t]|\d[.)][ \t]/g)?.length ?? 0) > 5_000
 
 /** File text can make the renderer throw (say, a thousand nested lists): that file alone is then shown as it is. */
 export class PlainOnError extends Component<{ plain: ReactNode; children: ReactNode }, { failed: boolean }> {
