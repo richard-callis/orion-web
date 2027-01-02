@@ -54,6 +54,7 @@ describe('software factory settings', () => {
     const defs = r.SETTINGS.filter(d => d.group === 'Factory logs')
     expect(defs.map(d => [d.key, d.default, d.min, d.max])).toEqual([
       ['factory.logs.enabled', true, undefined, undefined], ['factory.logs.transcripts.enabled', true, undefined, undefined],
+      ['factory.logs.transcripts.maxMiB', 100, 1, 1024],
       ['factory.logs.syncSeconds', 60, 15, 3600], ['factory.logs.pollMinutes', 5, 1, 60],
       ['factory.logs.backfill.perMinute', 30, 1, 600], ['factory.monitor.tailSeconds', 30, 10, 300]])
     for (const d of defs) {
