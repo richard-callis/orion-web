@@ -7,7 +7,7 @@ import rehypeHighlight from 'rehype-highlight'
 import { CodeBlock } from '@/components/notes/CodeBlock'
 import { Tabs } from '@/components/notes/Tabs'
 import { remarkTabs } from '@/lib/tabs-remark'
-import { WIKI_HREF, wikiMarkdown } from '@/lib/wiki-links'
+import { WIKI_HREF, remarkWikilinks } from '@/lib/wiki-links'
 import { key, type Note } from './wiki'
 
 // Remark plugin: transforms > [!NOTE] / [!WARNING] etc. blockquotes into
@@ -52,7 +52,7 @@ const Pages = createContext<{ notes: Note[]; onOpen: (id: string) => void }>({ n
 function Anchor({ href, children }: { href?: string; children?: ReactNode }) {
   const { notes, onOpen } = useContext(Pages)
   if (href?.startsWith(WIKI_HREF)) {
-    const title = key(decodeURIComponent(href.slice(WIKI_HREF.length).replace(/^\d+:/, '')))
+    const title = key(decodeURIComponent(href.slice(WIKI_HREF.length)))
     const match = notes.find(n => key(n.title) === title)
     if (!match) return <span title="No such page">{children}</span>
     return (
@@ -146,18 +146,17 @@ const COMPONENTS: Components = {
 
 /** The text of a page as it is read. */
 export function WikiText({ content, notes, onOpen }: { content: string; notes: Note[]; onOpen: (id: string) => void }) {
-  const { markdown, remarkKeepCode } = wikiMarkdown(content || '*Nothing written yet.*')
   return (
     <Pages.Provider value={{ notes, onOpen }}>
       {/* The key gives a new page or new text a fresh element. */}
       <div key={content} className="max-w-3xl notes-prose">
         <Tabs>
           <ReactMarkdown
-            remarkPlugins={[remarkKeepCode, remarkGfm, remarkTabs, remarkCallouts, [remarkEmoji, { accessible: true }]]}
+            remarkPlugins={[remarkWikilinks, remarkGfm, remarkTabs, remarkCallouts, [remarkEmoji, { accessible: true }]]}
             rehypePlugins={[rehypeHighlight]}
             components={COMPONENTS}
           >
-            {markdown}
+            {content || '*Nothing written yet.*'}
           </ReactMarkdown>
         </Tabs>
       </div>

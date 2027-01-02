@@ -67,31 +67,38 @@ export function computeOutgoingEdges(
 }
 
 export const WIKI_HREF = '#wiki:'
-/** A closed fence, or else a code span within one block, or else a wikilink (which may wrap, but not across a blank line). */
-const CODE_OR_LINK = /^[ \t]*(`{3,}|~{3,})[^`\n]*\n[\s\S]*?^[ \t]*\1[`~]*[ \t\r]*$|(?<![`\\])(`+)(?!`)(?:(?!\n(?:(?:[ \t]*>)*[ \t\r]*(?:\n|\||[-*+][ \t]|#{1,6} |\d+[.)] |~{3}|`{3})|(?<!^[ \t]*>[^\n]*\n)[ \t]*>)|(?<=^ {0,3}#{1,6} [^\n]*)\n)[^`]|(?!\2(?!`))`+(?!`))*?\2(?!`)|\[\[((?:(?!\n[ \t\r]*\n)[^\]|])+?)(?:\|((?:(?!\n[ \t\r]*\n)[^\]])+?))?\]\]/gm
-/** An indented code block loses this much of each line, so a link that wraps in one does too. */
-const dedent = (text: string) => text.replace(/\n(?: {4}|\t)/g, '\n')
-type MdNode = { type: string; value?: string; children?: MdNode[] }
+/** A wikilink, which may wrap, but not across a blank line. */
+const WIKILINK = /\[\[((?:(?!\n[ \t\r]*\n)[^\]|])+?)(?:\|((?:(?!\n[ \t\r]*\n)[^\]])+?))?\]\]/g
+type MdNode = { type: string; children?: MdNode[]; position?: { start: { offset?: number }; end: { offset?: number } } }
+type Parse = (text: string, file: unknown) => MdNode
 
 /**
- * Markdown for reading: [[Title]] and [[Title|Alias]] become links. They are replaced before
- * parsing (so an alias works in a table), and `remarkKeepCode` puts code back as written.
+ * Remark plugin: [[Title]] and [[Title|Alias]] outside code become links. The text is parsed
+ * once to find the code and again with the links in place, so an alias works in a table.
  */
-export function wikiMarkdown(content: string) {
-  const written = new Map<string, string>()
-  const markdown = content.replace(CODE_OR_LINK, (original, _fence, _span, title?: string, alias?: string) => {
-    if (title === undefined) return original
-    const target = encodeURIComponent(title.trim()).replace(/\(/g, '%28').replace(/\)/g, '%29')
-    // The number makes each link unique, so restoring code puts back what was written there.
-    const link = `[${alias || title}](${WIKI_HREF}${written.size}:${target})`
-    written.set(link, original).set(dedent(link), dedent(original))
-    return link
-  })
-  const restore = (node: MdNode) => {
-    if (node.type === 'code' || node.type === 'inlineCode') {
-      for (const [link, original] of written) node.value = node.value?.split(link).join(original)
+export function remarkWikilinks(this: unknown) {
+  const processor = this as { parser: Parse }
+  const parse = processor.parser
+  processor.parser = (text, file) => {
+    let masked = text // the same length, without brackets in code
+    const mask = ({ type, children, position }: MdNode) => {
+      const [from, to] = [position?.start.offset, position?.end.offset]
+      if ((type === 'code' || type === 'inlineCode') && from !== undefined && to !== undefined) {
+        masked = masked.slice(0, from) + masked.slice(from, to).replace(/[[\]|]/g, ' ') + masked.slice(to)
+      }
+      children?.forEach(mask)
     }
-    node.children?.forEach(restore)
+    // An alias's | must not split a table cell here, or code around it would be missed.
+    mask(parse(text.replace(WIKILINK, link => link.replace('|', '/')), file))
+    let linked = ''
+    let end = 0
+    for (const { 0: link, 1: title, 2: alias, index } of masked.matchAll(WIKILINK)) {
+      const at = index + 2
+      const target = encodeURIComponent(text.slice(at, at + title.length).trim()).replace(/\(/g, '%28').replace(/\)/g, '%29')
+      const label = alias ? text.slice(at + title.length + 1, index + link.length - 2) : text.slice(at, at + title.length)
+      linked += `${text.slice(end, index)}[${label}](${WIKI_HREF}${target})`
+      end = index + link.length
+    }
+    return parse(linked + text.slice(end), file)
   }
-  return { markdown, remarkKeepCode: () => restore }
 }

@@ -95,13 +95,20 @@ describe('Wiki', () => {
       expect(plain(code).match(/\[\[Beta\|Beta\]\]/g)).toHaveLength(1)
     }
     expect(plain('    [[ -f a &&\n    -f b ]]')).toContain('\n-f b ]]')
+    for (const code of ['- ```bash\n  if [[ -f a &&\n  -f b ]]; then\n  ```', '1. ```bash\n   if [[ -f a &&\n   -f b ]]; then\n   ```', '> ```bash\n> if [[ -f a &&\n> -f b ]]; then\n> ```']) {
+      expect(plain(code)).toContain('if [[ -f a &amp;&amp;\n-f b ]]; then')
+    }
+    expect(plain('| a |\n|---|\n| `[[Beta|b]]` |')).not.toContain('#wiki:')
   })
 
   it('links between code: after a fence with a blank line, beside backticks, in a table', () => {
     const notes = [page('1', { title: 'Beta' })]
     for (const content of ['```\na\n\nb\n```\nSee [[Beta]]:\n```\nc\n```', 'Type \\` then [[Beta]] then \\`', 'A ` alone, then [[Beta]]', '| `a` |\n|---|\n| [[Beta]] `b` |',
       '- Press ` to open\n- See [[Beta]]\n- Press ` again', '| ` |\n|---|\n| [[Beta]] |\n| ` |', '# The ` key\nSee [[Beta]] and `code`', '~~~\n`\n~~~\nSee [[Beta]] and `code`.',
-      '|a|\n|-|\n|`|\n|[[Beta]]|\n|`|', '> Run `a\n> b` then [[Beta]] and `c`']) {
+      '|a|\n|-|\n|`|\n|[[Beta]]|\n|`|', '> Run `a\n> b` then [[Beta]] and `c`',
+      'Press ` key\n---\nSee [[Beta]] and `code`', 'Press ` key\n===\nSee [[Beta]] and `code`', '- Press ` key\n***\nSee [[Beta]] and `code`',
+      '- # The ` key\n  See [[Beta]] and `code`', '> # The ` key\n> See [[Beta]] and `code`', 'a ` b\n#\n[[Beta]] `c`',
+      '| a | b | c |\n|---|---|---|\n| ` | [[Beta]] | ` |', '| [[x|y]] |\n|---|\n| ` |\n| [[Beta]] |\n| ` |']) {
       expect(text(content, notes)).toMatch(/<button[^>]*>Beta<\/button>/)
     }
   })
