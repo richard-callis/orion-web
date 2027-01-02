@@ -66,17 +66,39 @@ export function computeOutgoingEdges(
   return edges
 }
 
+export const WIKI_HREF = '#wiki:'
+/** A wikilink, which may wrap, but not across a blank line or another [[. */
+const WIKILINK = /\[\[((?:(?!\n[ \t\r]*\n|\[\[)[^\]|])+?)(?:\|((?:(?!\n[ \t\r]*\n|\[\[)[^\]])+?))?\]\]/g
+type MdNode = { type: string; children?: MdNode[]; position?: { start: { offset?: number }; end: { offset?: number } } }
+type Parse = (text: string, file: unknown) => MdNode
+
 /**
- * Find all notes that reference the given note title (backlinks).
+ * Remark plugin: [[Title]] and [[Title|Alias]] outside code and HTML become links. The text is parsed
+ * once to find the code and again with the links in place, so an alias works in a table.
  */
-export function findBacklinks(
-  notes: Array<{ id: string; title: string; content: string }>,
-  targetTitle: string,
-): Array<{ id: string; title: string }> {
-  const target = targetTitle
-  return notes.filter(note => {
-    if (note.title === target) return false
-    const links = parseWikilinks(note.content)
-    return links.some(l => l.target === target)
-  }).map(n => ({ id: n.id, title: n.title }))
+export function remarkWikilinks(this: unknown) {
+  const processor = this as { parser: Parse }
+  const parse = processor.parser
+  processor.parser = (text, file) => {
+    let masked = text // the same length, without brackets in code and HTML
+    const mask = ({ type, children, position }: MdNode) => {
+      const [from, to] = [position?.start.offset, position?.end.offset]
+      if ((type === 'code' || type === 'inlineCode' || type === 'html') && from !== undefined && to !== undefined) {
+        masked = masked.slice(0, from) + masked.slice(from, to).replace(/[[\]|]/g, ' ') + masked.slice(to)
+      }
+      children?.forEach(mask)
+    }
+    // An alias's | must not split a table cell here, or code around it would be missed.
+    mask(parse(text.replace(WIKILINK, link => link.replace('|', '/')), file))
+    let linked = ''
+    let end = 0
+    for (const { 0: link, 1: title, 2: alias, index } of masked.matchAll(WIKILINK)) {
+      const at = index + 2
+      const target = encodeURIComponent(text.slice(at, at + title.length).trim()).replace(/\(/g, '%28').replace(/\)/g, '%29')
+      const label = alias ? text.slice(at + title.length + 1, index + link.length - 2) : text.slice(at, at + title.length)
+      linked += `${text.slice(end, index)}[${label}](${WIKI_HREF}${target})`
+      end = index + link.length
+    }
+    return parse(linked + text.slice(end), file)
+  }
 }

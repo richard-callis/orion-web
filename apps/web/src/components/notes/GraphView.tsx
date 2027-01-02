@@ -346,7 +346,7 @@ export function GraphView() {
         <button
           onClick={() => router.push('/notes')}
           className="absolute top-3 right-3 p-2 rounded-sm bg-slate-800/90 backdrop-blur-sm border border-slate-700 text-text-muted hover:text-text-primary transition-colors"
-          title="Back to Notes"
+          title="Back to the Wiki"
         >
           <ArrowLeft size={16} />
         </button>
