@@ -138,6 +138,8 @@ describe('FeaturePage', () => {
     ['an address that ends in thousands of marks', 'http://a.example.com/' + '!'.repeat(24000) + 'x'],
     ['one table row of thousands of cells', '| a |\n| - |\n' + '|a'.repeat(24000)],
     ['thousands of unclosed comments', 'x <!--'.repeat(8000)],
+    ['thousands of unclosed links', '[a '.repeat(8000)],
+    ['thousands of character codes', '&amp;a! '.repeat(8000)],
   ])('shows a file with %s as it is', (_, content) => {
     load({ documents: docs({ files: [file('spec.md', content)] }) })
     expect(render()).toContain('<pre class="whitespace-pre-wrap')

@@ -28,6 +28,11 @@ describe('SafeMarkdown', () => {
     expect(html).toContain('<p>https://x.example.com/a me@example.com www.example.com https://x.example.com/ä</p>')
   })
 
+  it('does not search the whole paragraph again at every word after an unclosed bracket', () => {
+    const html = render(`[${'\\a '.repeat(40_000)}https://git.example.com/x`)
+    expect(html).toContain('<a href="https://git.example.com/x"')
+  })
+
   it('hides nothing that markdown would drop', () => {
     const html = render('text[^1]\n\n[//]: # (hidden words)\n\n[^2]: unused note\n\n<!-- a comment -->')
     for (const shown of ['[^1]', 'hidden words', 'unused note', 'a comment']) expect(html).toContain(shown)

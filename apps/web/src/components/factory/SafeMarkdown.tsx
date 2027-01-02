@@ -49,6 +49,12 @@ function join(nodes: Node[]) {
   return nodes
 }
 
+/** A security limit: after an unclosed `[`, GFM's first search for bare addresses walks back over the whole paragraph at every word. Its later pass over the text still links them. */
+function noAddressSearch(this: { data(): object }) {
+  const data: { micromarkExtensions?: object[] } = this.data()
+  data.micromarkExtensions = [...data.micromarkExtensions ?? [], { disable: { null: ['emailAutolink', 'protocolAutolink', 'wwwAutolink'] } }]
+}
+
 /** Shows what markdown would drop (link definitions, unused footnotes, titles) and marks undecided points. */
 function showAll() {
   return (tree: object, file: { value: unknown }) => {
@@ -106,7 +112,7 @@ export function SafeMarkdown({ text, gitOrigin }: { text: string; gitOrigin: str
   // urlTransform keeps the address as written so it can be shown; only `a` above uses one.
   return (
     <div className={STYLE}>
-      <ReactMarkdown remarkPlugins={[remarkGfm, showAll]} components={components} urlTransform={url => url}>{text.replace(/^\uFEFF/, '')}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm, noAddressSearch, showAll]} components={components} urlTransform={url => url}>{text.replace(/^\uFEFF/, '')}</ReactMarkdown>
     </div>
   )
 }
