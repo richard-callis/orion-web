@@ -5,7 +5,7 @@ import { join } from 'node:path'
 
 const file = join(__dirname, '../../../../deploy/docker-compose.yml')
 const hasCompose = (() => { try { execFileSync('docker', ['compose', 'version'], { stdio: 'ignore' }); return true } catch { return false } })()
-const KEYS = ['DISPATCHER_REQUESTS_URL', 'DISPATCHER_REQUESTS_TOKEN', 'DISPATCHER_REQUESTS_REPO']
+const KEYS = ['DISPATCHER_REQUESTS_URL', 'DISPATCHER_REQUESTS_TOKEN', 'DISPATCHER_REQUESTS_REPO', 'DISPATCHER_ARCHIVE_TOKEN']
 
 type Services = Record<string, { environment?: Record<string, string> }>
 
@@ -17,20 +17,21 @@ function render(extra: Record<string, string> = {}): Services {
   return JSON.parse(out.toString()).services
 }
 
-describe.skipIf(!hasCompose && !process.env.CI)('compose wiring of the dispatcher request variables', () => {
+describe.skipIf(!hasCompose && !process.env.CI)('compose wiring of the dispatcher request and archive variables', () => {
   it('starts with a .env that lacks them, and leaves them empty on orion-worker (off)', () => {
     const services = render()
     for (const k of KEYS) expect(services['orion-worker'].environment?.[k]).toBe('')
   }, 30_000)
 
   it('passes set values to orion-worker only; web never gets the token', () => {
-    const values = { DISPATCHER_REQUESTS_URL: 'https://dispatcher.example.com', DISPATCHER_REQUESTS_TOKEN: 'test-request-token', DISPATCHER_REQUESTS_REPO: 'example-org/example-repo' }
+    const values = { DISPATCHER_REQUESTS_URL: 'https://dispatcher.example.com', DISPATCHER_REQUESTS_TOKEN: 'test-request-token', DISPATCHER_REQUESTS_REPO: 'example-org/example-repo', DISPATCHER_ARCHIVE_TOKEN: 'test-archive-token' }
     const { 'orion-worker': worker, ...others } = render(values)
     expect(worker.environment).toMatchObject(values)
     expect(others.orion).toBeDefined()
     for (const k of KEYS) expect(others.orion.environment).not.toHaveProperty(k)
     // Nor under another name, in any other service.
     expect(JSON.stringify(others)).not.toContain(values.DISPATCHER_REQUESTS_TOKEN)
+    expect(JSON.stringify(others)).not.toContain(values.DISPATCHER_ARCHIVE_TOKEN)
   }, 30_000)
 })
 

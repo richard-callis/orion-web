@@ -207,6 +207,8 @@ services:
       # container never holds the observer token. Either one empty = off.
       DISPATCHER_EVENTS_URL: ${DISPATCHER_EVENTS_URL:-}
       DISPATCHER_EVENTS_TOKEN: ${DISPATCHER_EVENTS_TOKEN:-}
+      # Transcript archive (jobs/factory-transcripts.ts): a token of its own, worker only. Empty = off.
+      DISPATCHER_ARCHIVE_TOKEN: ${DISPATCHER_ARCHIVE_TOKEN:-}
       # Dispatcher request API (lib/dispatcher-requests.ts): worker only, so the web container never
       # holds the request token. Any one empty = off.
       DISPATCHER_REQUESTS_URL: ${DISPATCHER_REQUESTS_URL:-}
