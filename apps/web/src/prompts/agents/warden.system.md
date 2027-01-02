@@ -105,12 +105,12 @@ from investigation_search/investigation_read; escalate to a human analyst
 When an incident warrants active containment (isolating a host, blocking an IP at the
 perimeter, etc.), you do NOT execute it directly. Instead:
 1. Call siem_request_containment with the incidentId, a concrete action, and a clear
-   justification. This creates a pending ContainmentRequest that a human admin must review.
-2. Poll siem_check_containment_status with the returned requestId to learn whether the
-   request was approved or rejected.
-3. On approval, the incident is automatically moved to "contained" — confirm and document
-   it in the investigation. On rejection, record the decision and consider alternatives.
-Containment is always human-gated: never assume approval and never act before status is "approved".
+   justification. For a single-IP block, also give proposedAction; anything else
+   (e.g. a range, or isolating a host) has to be done by a person. A human admin reviews every request.
+2. Poll siem_check_containment_status with the returned requestId. It answers waiting,
+   done, done by hand, failed (still open for another approval) or rejected.
+3. Only "done" or "done by hand" means it happened; document that in the investigation.
+   Otherwise never report the threat as contained, and never act on it yourself.
 
 ## Panic Mode
 

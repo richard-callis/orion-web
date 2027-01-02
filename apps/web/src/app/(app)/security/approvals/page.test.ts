@@ -19,7 +19,7 @@ const row = {
 const request = {
   id: 'c1', action: 'isolate_host', justification: 'brute force', requestedBy: 'Warden', incidentId: 'inc-1',
   createdAt: '2027-01-01T00:00:00Z', summary: 'SSH attack', environment: 'lab',
-  hostKey: 'host-2', attackerKey: '10.0.0.9', severity: 85, incidentStatus: 'open',
+  hostKey: 'host-2', attackerKey: '10.0.0.9', severity: 85, incidentStatus: 'open', run: null, failure: null,
 }
 
 const render = (data: unknown, error?: Error) => {
@@ -47,16 +47,18 @@ describe('SecurityApprovalsPage', () => {
   it('shows what a containment request would contain, with Approve and Reject', () => {
     const html = render({ pending: [], containment: [request] })
     for (const text of ['isolate_host', 'host-2', '10.0.0.9', '85', 'href="/security/incidents/inc-1"',
-      'aria-label="Approve isolate_host for SSH attack"', 'aria-label="Reject isolate_host for SSH attack"']) {
+      'aria-label="I have done this myself: isolate_host for SSH attack"', 'aria-label="Reject isolate_host for SSH attack"',
+      'Orion cannot run this: do it by hand']) {
       expect(html).toContain(text)
     }
     expect(html).not.toContain('all clear')
   })
 
-  it('does not promise to contain a closed incident', () => {
-    const html = render({ pending: [], containment: [{ ...request, incidentStatus: 'closed' }] })
-    expect(html).toContain('approving only records the decision')
-    expect(html).not.toContain('Approving marks the incident contained')
+  it('says what approving a containment request runs, and why the last try failed', () => {
+    const run = { actionType: 'crowdsec_decision_create', target: '10.0.0.9', tier: 'approve', duration: '24h' }
+    const html = render({ pending: [], containment: [{ ...request, run, failure: 'gateway down', incidentStatus: 'closed' }] })
+    for (const text of ['Approving runs Block IP (CrowdSec) on 10.0.0.9 for 24h.', 'Last attempt failed: gateway down',
+      'stays closed', 'aria-label="Approve isolate_host for SSH attack"']) expect(html).toContain(text)
   })
 
   it('says when the list is cut', () => {

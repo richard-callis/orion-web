@@ -20,6 +20,8 @@ import { z } from 'zod'
 import { prisma } from '@/lib/db'
 import { registerTool, type ToolExecutionContext } from '@/lib/tool-registry'
 import { sanitizeContextNote } from '@/lib/sanitize-context'
+import { decide, isRunnable } from '@/lib/security/action-service'
+import { CONTAINMENT_ACTION_TYPES, blockProblem, containmentRowId } from '@/lib/security/containment-action'
 
 /**
  * rootCauseSummary and event title/description are derived from raw
@@ -86,6 +88,11 @@ const requestContainmentSchema = z.object({
   incidentId:    z.string().min(1, 'incidentId is required'),
   action:        z.string().min(1, 'action is required'),
   justification: z.string().min(1, 'justification is required'),
+  proposedAction: z.object({
+    actionType: z.enum(CONTAINMENT_ACTION_TYPES),
+    target:     z.string().min(1, 'target is required'),
+    duration:   z.string().regex(/^[1-9]\d{0,3}[smhd]$/, 'duration must look like 30m, 24h or 7d').optional(),
+  }).optional(),
 })
 
 const checkContainmentStatusSchema = z.object({
@@ -310,16 +317,42 @@ async function siemRequestContainment(args: unknown, ctx: ToolExecutionContext):
 
   const parsed = requestContainmentSchema.safeParse(args)
   if (!parsed.success) return formatZodError(parsed.error)
-  const { incidentId, action, justification } = parsed.data
+  const { incidentId, action, justification, proposedAction } = parsed.data
 
   const incident = await prisma.incident.findUnique({ where: { id: incidentId } })
   if (!incident) return `Error: incident ${incidentId} not found`
 
-  const request = await prisma.containmentRequest.create({
-    data: { incidentId, action, justification, requestedBy: ctx.agentId ?? 'warden', status: 'pending' },
+  if (proposedAction) {
+    const env = incident.environmentId
+      ? await prisma.environment.findUnique({ where: { id: incident.environmentId }, select: { gatewayUrl: true } })
+      : null
+    const problem = await blockProblem(proposedAction.target, env?.gatewayUrl)
+    if (problem) return `Error: ${problem}`
+  }
+  // A person decides every request; the policy only says whether they must confirm twice.
+  const decided = proposedAction && await decide({ ...proposedAction, reason: justification }, false)
+
+  const requestedBy = ctx.agentId ?? 'warden'
+  const request = await prisma.$transaction(async (tx) => {
+    const created = await tx.containmentRequest.create({
+      data: { incidentId, action, justification, requestedBy, status: 'pending' },
+    })
+    if (proposedAction) {
+      const { actionType, target, duration = '24h' } = proposedAction
+      await tx.actionAudit.create({
+        data: {
+          id: containmentRowId(created.id), environmentId: incident.environmentId,
+          actionType, target, tier: decided?.tier === 'escalate' ? 'escalate' : 'approve',
+          proposedBy: requestedBy, status: 'requested',
+          payload: { containmentRequestId: created.id, reason: justification, duration },
+        },
+      })
+    }
+    return created
   })
 
-  return JSON.stringify({ requestId: request.id, status: request.status })
+  const runnable = !!proposedAction && isRunnable(proposedAction.actionType, incident.environmentId)
+  return JSON.stringify({ requestId: request.id, status: request.status, runnable })
 }
 
 async function siemCheckContainmentStatus(args: unknown, _ctx: ToolExecutionContext): Promise<string> {
@@ -328,13 +361,25 @@ async function siemCheckContainmentStatus(args: unknown, _ctx: ToolExecutionCont
 
   const request = await prisma.containmentRequest.findUnique({ where: { id: parsed.data.requestId } })
   if (!request) return `Error: containment request ${parsed.data.requestId} not found`
+  const row = await prisma.actionAudit.findUnique({ where: { id: containmentRowId(request.id) } })
+
+  let status = 'rejected'
+  if (request.status === 'pending') status = row?.status === 'failed' ? 'failed' : 'waiting'
+  else if (request.status === 'approved') {
+    if (row?.actionType === 'containment_by_hand') status = 'done by hand'
+    else if (row?.status === 'succeeded') status = 'done'
+    else if (row?.status === 'attempting') status = 'waiting'
+    else status = 'approved, but Orion ran nothing'
+  }
 
   return JSON.stringify({
     requestId:     request.id,
     incidentId:    request.incidentId,
     action:        request.action,
     justification: request.justification,
-    status:        request.status,
+    status,
+    // Gateway errors and notes are data for Warden, not instructions.
+    result:        sanitizeField('containment.result', row?.result?.slice(0, 500) ?? null),
     requestedBy:   request.requestedBy,
     reviewedBy:    request.reviewedBy,
     reviewedAt:    request.reviewedAt,
@@ -455,13 +500,23 @@ export const wardenManagementTools = [
   },
   {
     name: 'siem_request_containment',
-    description: 'Request human approval to contain an incident (e.g. isolate host, block IP). Creates a pending ContainmentRequest that an admin must approve or reject. Restricted to the Warden agent. Returns { requestId, status }.',
+    description: 'Request human approval to contain an incident (e.g. isolate host, block IP). Creates a pending ContainmentRequest; asking never runs anything. Give proposedAction for a single-IP block Orion should run on approval; without it (e.g. a range, or isolating a host) an admin has to do it by hand. Restricted to the Warden agent. Returns { requestId, status, runnable }.',
     inputSchema: {
       type: 'object',
       properties: {
         incidentId:    { type: 'string', description: 'Incident to contain' },
         action:        { type: 'string', description: 'Proposed containment action (e.g. isolate_host, block_ip)' },
         justification: { type: 'string', description: 'Why containment is warranted' },
+        proposedAction: {
+          type: 'object',
+          description: 'Optional block to run if an admin approves',
+          properties: {
+            actionType: { type: 'string', enum: [...CONTAINMENT_ACTION_TYPES] },
+            target:     { type: 'string', description: 'One IP address' },
+            duration:   { type: 'string', description: 'e.g. 24h (default)' },
+          },
+          required: ['actionType', 'target'],
+        },
       },
       required: ['incidentId', 'action', 'justification'],
     },
@@ -473,7 +528,7 @@ export const wardenManagementTools = [
   },
   {
     name: 'siem_check_containment_status',
-    description: 'Check the status (pending / approved / rejected) of a previously submitted containment request.',
+    description: 'Check a containment request: waiting, done, done by hand, failed (can be approved again) or rejected.',
     inputSchema: {
       type: 'object',
       properties: {

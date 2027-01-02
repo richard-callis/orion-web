@@ -10,6 +10,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/auth'
 import { prisma } from '@/lib/db'
 import { isRunnable } from '@/lib/security/action-service'
+import { containmentRowId } from '@/lib/security/containment-action'
 
 export const dynamic = 'force-dynamic'
 
@@ -76,10 +77,27 @@ export async function GET(req: NextRequest) {
   const agents = await prisma.agent.findMany({ where: { id: { in: requesters } }, select: { id: true, name: true } })
   const agentNames = new Map(agents.map(a => [a.id, a.name]))
 
+  const rows = await prisma.actionAudit.findMany({
+    where: { id: { in: shownContainment.map(c => containmentRowId(c.id)) } },
+    select: { id: true, actionType: true, target: true, tier: true, status: true, result: true, payload: true, environmentId: true },
+  })
+  const byId = new Map(rows.map(r => [r.id, r]))
+  // What approving would run (null: it has to be done by hand), and why the last try failed.
+  const execution = (requestId: string) => {
+    const row = byId.get(containmentRowId(requestId))
+    return {
+      run: row && isRunnable(row.actionType, row.environmentId)
+        ? { actionType: row.actionType, target: row.target, tier: row.tier, duration: (row.payload as { duration?: string } | null)?.duration ?? null }
+        : null,
+      failure: row?.status === 'failed' ? row.result : null,
+    }
+  }
+
   return NextResponse.json({
     truncated: pending.length > shown.length || containment.length > shownContainment.length,
     containment: shownContainment.map(({ incident, ...c }) => ({
       ...c,
+      ...execution(c.id),
       requestedBy: agentNames.get(c.requestedBy) ?? c.requestedBy,
       summary: incident.rootCauseSummary,
       hostKey: incident.hostKey,
