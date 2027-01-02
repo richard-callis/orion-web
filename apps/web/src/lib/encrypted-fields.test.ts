@@ -1,12 +1,13 @@
 /**
  * Keeps ENCRYPTED_FIELDS complete, by reading source text:
- *  1. a schema String/Json field whose name or comment looks secret is listed here or in NOT_ENCRYPTED;
+ *  1. a schema String/Json/Bytes field whose name or comment (same line or directly above) looks secret is
+ *     listed here or in NOT_ENCRYPTED;
  *  2. every file calling encrypt*() or putLogObject() is in WRITERS with its number of calls;
  *  3. the Prisma extension's fields are listed.
  * It cannot see: which column a value really lands in (WRITERS is kept by hand), an encrypt call under
- * another name (an aliased import other than encryptFn, a wrapper), a secret-holding column with an
- * innocent name written through an already counted call, values nested inside a JSON object, code outside
- * apps/<workspace>/src, or anything stored outside the database.
+ * another name (an aliased import other than encryptFn, a wrapper), encrypt passed as a function
+ * (map(encrypt)), a secret-holding column with an innocent name written through an already counted call,
+ * values nested inside a JSON object, code outside apps/<workspace>/src, or anything stored outside the database.
  */
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -17,9 +18,10 @@ import { __test } from './encryption-middleware'
 const APPS = path.resolve(__dirname, '../../..')
 const SECRET_NAME = /secret|token|password|api_?key|private_?key|kubeconfig|credential|encrypted|wrapped|recoverycodes/i
 const NOT_ENCRYPTED = [
-  'EnvironmentJoinToken.token', 'Session.sessionToken', 'VerificationToken.token', // stored as issued
+  'EnvironmentJoinToken.token', // SHA-256 (the localhost setup token: as issued)
+  'Session.sessionToken', 'VerificationToken.token', // stored as issued
   'User.passwordHash', // bcrypt
-  'User.totpSecret', 'User.totpRecoveryCodes', // legacy plain text; the *Encrypted columns replace them
+  'User.totpSecret', 'User.totpRecoveryCodes', // plain text, still written at enrolment; the *Encrypted columns hold the encrypted copy
   'ManagedSecret.secretStore', 'ManagedSecret.secretStoreKind', 'ManagedSecret.targetSecretName', // names only
 ]
 // file → [calls, the listed columns they write]
@@ -36,8 +38,8 @@ const WRITERS: Record<string, [number, ...string[]]> = {
   'web/src/app/api/webhook-triggers/[id]/regenerate-secret/route.ts': [1, 'WebhookTrigger.secret'],
   'web/src/lib/auth.ts': [1, 'User.totpRecoveryCodesEncrypted'],
   'web/src/lib/encrypted-settings.ts': [2, 'SystemSetting.value'],
-  'web/src/lib/encryption-backfill.ts': [1, 'Environment.gatewayToken', 'ExternalModel.apiKey'],
-  'web/src/lib/encryption-middleware.ts': [2, 'Environment.gatewayToken', 'ExternalModel.apiKey'],
+  'web/src/lib/encryption-backfill.ts': [1, 'Environment.gatewayToken', 'Environment.kubeconfig', 'Environment.federationToken', 'ExternalModel.apiKey'],
+  'web/src/lib/encryption-middleware.ts': [2, 'Environment.gatewayToken', 'Environment.kubeconfig', 'Environment.federationToken', 'ExternalModel.apiKey'],
   'web/src/lib/environment-git-credentials.ts': [1, 'EnvironmentGitCredential.secret'],
   'web/src/lib/factory-log-store.ts': [2, 'FactoryTranscript.wrappedKey', 'FactoryBuildLog.wrappedKey'],
   'web/src/lib/github.ts': [1, 'User.githubTokenEncrypted'],
@@ -70,9 +72,9 @@ describe('ENCRYPTED_FIELDS', () => {
   })
 
   it('has every schema field that looks like a secret', () => {
-    const found = [...models].flatMap(([model, body]) => [...body.matchAll(/^\s+(\w+)\s+(?:String|Json)\b(.*)$/gm)]
-      .filter(([, name, rest]) => SECRET_NAME.test(name) || /encrypt|enc:v1/i.test(rest))
-      .map(([, name]) => `${model}.${name}`))
+    const found = [...models].flatMap(([model, body]) => [...body.matchAll(/((?:^[ \t]*\/\/.*\n)*)^[ \t]+(\w+)[ \t]+(?:String|Json|Bytes)\b(.*)$/gm)]
+      .filter(([, above, name, rest]) => SECRET_NAME.test(name) || /encrypt|enc:v1/i.test(above + rest))
+      .map(([, , name]) => `${model}.${name}`))
     expect(found.filter(f => !listed.includes(f)).sort()).toEqual([...NOT_ENCRYPTED].sort())
   })
 
@@ -91,7 +93,8 @@ describe('ENCRYPTED_FIELDS', () => {
 
   it('is what docs/SECURITY.md lists', () => {
     const doc = readFileSync(path.join(APPS, '../docs/SECURITY.md'), 'utf8')
-    const rows = [...doc.matchAll(/^\| `(\w+)` \| `(\w+)` \|/gm)].map(([, model, field]) => `${model}.${field}`)
-    expect(rows.sort()).toEqual([...listed].sort())
+    const rows = [...doc.matchAll(/^\| `(\w+)` \| `(\w+)` \|[^|\n]*\| ([^|\n]*) \|$/gm)].map(([, model, field, rule]) => `${model}.${field}: ${rule}`)
+    const rules = { encrypt: 'encrypts it', skip: 'leaves it', report: 'stops, as unreadable' }
+    expect(rows.sort()).toEqual(ENCRYPTED_FIELDS.map(f => `${f.model}.${f.field}: ${rules[f.plaintext]}`).sort())
   })
 })

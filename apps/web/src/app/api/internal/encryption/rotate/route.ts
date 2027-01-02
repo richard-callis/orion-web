@@ -162,7 +162,7 @@ export async function POST(req: NextRequest) {
     errors,
     restartNeeded,
     message: failed > 0
-      ? `Nothing was changed: ${failed} value(s) cannot be read (at most 20 are listed). If an earlier key wrote them, pass it as previousKey; otherwise set those values again or clear them, then retry. Keep the old key.`
+      ? `Nothing was changed: ${failed} value(s) cannot be read (at most 20 are listed). If an earlier key wrote them, pass it as previousKey; otherwise set those values again or clear them, then retry. Keep the old key. See Key Rotation in docs/SECURITY.md.`
       : `Re-encryption complete: ${migrated} fields migrated${restartNeeded ? '. This process still uses the old key: set ORION_ENCRYPTION_KEY to the new key, recreate web and worker, then call again with previousKey set to the old key. Keep the old key.' : ''}`,
   }, { status: failed > 0 ? 409 : 200 })
 }

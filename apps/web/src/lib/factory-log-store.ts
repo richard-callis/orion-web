@@ -5,7 +5,7 @@
  * for the caller's database row. The caller scrubs the content first. Nothing here is logged,
  * and no bucket or object is ever created or deleted other than by putting a new object.
  * The key rotation route re-wraps the wrappedKey columns listed in encrypted-fields.ts; add another table's
- * there before storing objects for it (L15b). Nothing may be stored before the installer has L8 (§11).
+ * there before storing objects for it (L15a). Nothing may be stored before the installer has L8 (§11).
  */
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'

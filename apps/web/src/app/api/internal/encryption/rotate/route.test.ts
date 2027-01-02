@@ -185,6 +185,13 @@ describe('key rotation', () => {
     expect(JSON.stringify([res.body, h.audit])).not.toContain('enc:v1:')
   })
 
+  it('changes nothing when a build log data key was never wrapped', async () => {
+    h.tables.FactoryBuildLog = [{ buildId: 'b1', wrappedKey: newKey() }]
+    const before = structuredClone(h.tables)
+    expect(await rotate()).toMatchObject({ status: 409, body: { migrated: 0, failed: 1, errors: [{ model: 'FactoryBuildLog', id: 'b1', field: 'wrappedKey' }] } })
+    expect(h.tables).toEqual(before)
+  })
+
   it('keeps its access check and refuses a malformed key', async () => {
     expect((await rotate({ key: NEW }, 'wrong')).status).toBe(401)
     expect((await rotate({ key: 'c2hvcnQ=' })).status).toBe(400)

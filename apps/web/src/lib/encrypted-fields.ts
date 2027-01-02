@@ -1,6 +1,7 @@
 /**
  * Every column that holds a value encrypted with ORION_ENCRYPTION_KEY. The key rotation route
- * re-encrypts exactly these; encrypted-fields.test.ts fails on a new one that is not listed.
+ * re-encrypts exactly these; encrypted-fields.test.ts fails on a new one that is not listed
+ * (its header says what it cannot see).
  */
 export type EncryptedField = {
   model: string // also the table name (none of these is @@map-ped)
