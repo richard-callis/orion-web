@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 const h = vi.hoisted(() => {
   type Row = Record<string, any>
   const match = (r: Row, where: Row): boolean => Object.entries(where).every(([k, v]) =>
-    k === 'OR' ? v.some((w: Row) => match(r, w)) : v?.notIn ? !v.notIn.includes(r[k]) : v?.path ? r[k]?.[v.path[0]] === v.equals : v?.gt !== undefined ? r[k] > v.gt : v?.in ? v.in.includes(r[k]) : (r[k] ?? null) === v)
+    k === 'OR' ? v.some((w: Row) => match(r, w)) : v?.notIn ? !v.notIn.includes(r[k]) : v?.path ? r[k]?.[v.path[0]] === v.equals : v?.gt !== undefined ? r[k] > v.gt : v?.in ? v.in.includes(r[k]) : v?.not !== undefined ? r[k] != null && r[k] !== v.not : (r[k] ?? null) === v)
   const table = (...key: string[]) => {
     const rows = new Map<string, Row>()
     return {
@@ -395,6 +395,23 @@ describe('factory task sync', () => {
     await later(); await later()
     expect(fetchMock).not.toHaveBeenCalled()
     expect(console.warn).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('factory transcript rows', () => {
+  it('fetches a settled transcript again only when its announced sha256 changes, and never a purged one', async () => {
+    const announce = async (cursorFrom: string, sha256: string) => {
+      answers.set('t1', [200, { attempts: [{ ...attempt, transcripts: [{ id: 'x1', sha256 }, { id: 'x2', sha256 }] }] }])
+      pages.set(cursorFrom, list(`${cursorFrom}n`, 't1'))
+      await later()
+    }
+    await announce('', 'aa')
+    Object.assign(transcripts.rows.get('x1')!, { status: 'captured' })
+    Object.assign(transcripts.rows.get('x2')!, { status: 'purged' })
+    await announce('n', 'aa')
+    expect(transcripts.rows.get('x1')!.status).toBe('captured')
+    await announce('nn', 'bb')
+    expect([...transcripts.rows.values()].map(r => [r.status, r.sourceSha256])).toEqual([['pending', 'bb'], ['purged', 'aa']])
   })
 })
 

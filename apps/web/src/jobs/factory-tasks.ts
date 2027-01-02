@@ -186,9 +186,12 @@ async function storeAttempts(url: string, token: string, id: string, gateState: 
     for (const t of (Array.isArray(a.transcripts) ? a.transcripts : []) as Json[]) {
       if (typeof t?.id !== 'string' || !ID.test(t.id)) throw new Error(`transcript without a usable id in task ${id}`)
       await prisma.factoryTranscript.createMany({ data: [{ id: t.id, taskId: id, attemptN: n, status }], skipDuplicates: true })
-      // Never one already fetched, purged or marked by the archive job.
-      await prisma.factoryTranscript.updateMany({ where: { id: t.id, status: { in: ['pending', 'off'] } }, data: {
-        status, complete: t.complete === true, gzBytes: count(t.gz_bytes), sourceSha256: text(t.sha256),
+      // Never one purged; one the archive job has settled only when the announced file changed: it is fetched again.
+      const sha = text(t.sha256)
+      const waiting = { status: { in: ['pending', 'off'] } }
+      const where = sha ? { OR: [waiting, { status: { not: 'purged' }, sourceSha256: { not: sha } }] } : waiting
+      await prisma.factoryTranscript.updateMany({ where: { id: t.id, ...where }, data: {
+        status, complete: t.complete === true, gzBytes: count(t.gz_bytes), sourceSha256: sha,
         truncated: typeof t.truncated === 'boolean' ? t.truncated : null,
       } })
     }
