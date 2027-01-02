@@ -1,4 +1,4 @@
-// Until part 2, bugs are written only through /api/bugs and stay out of the normal task lists.
+// Until part 2, the task routes and agent tools refuse to change a bug, and bugs stay out of the normal task lists.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
 

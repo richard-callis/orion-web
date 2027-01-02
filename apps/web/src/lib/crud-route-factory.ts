@@ -8,6 +8,7 @@ import { requireServiceAuth } from '@/lib/auth'
 type Caller = any
 
 export function makeCrudRoutes(config: {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   model: string | { findMany: (args: any) => Promise<unknown>; create: (args: any) => Promise<unknown> }
   createSchema: ZodType
   requireAuth?: boolean                  // default true
@@ -41,7 +42,6 @@ export function makeCrudRoutes(config: {
       if (config.scopeByCreatedBy && !isService && caller && caller.role !== 'admin') {
         where.createdBy = caller.id
       }
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const records = await delegate().findMany({
         ...(Object.keys(where).length ? { where } : {}),
         ...(config.orderBy !== undefined ? { orderBy: config.orderBy } : {}),
@@ -71,7 +71,6 @@ export function makeCrudRoutes(config: {
       const raw = result.data as Record<string, unknown>
       const data = config.transformData ? config.transformData(raw, caller) : raw
 
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const record = await delegate().create({
         data,
         ...(config.include ? { include: config.include } : {}),
