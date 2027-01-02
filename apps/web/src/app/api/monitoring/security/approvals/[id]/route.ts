@@ -4,13 +4,16 @@
  * Approve or deny a pending action approval request.
  *
  * Body:
- *   { action: 'approve' | 'deny', note?: string }
+ *   { action: 'approve' | 'deny', note?: string, confirm?: { actionType, target } }
+ *
+ * Approving an 'escalate' action also needs `confirm`, naming the action and
+ * target of the row: the admin's second, explicit confirmation.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
-import { gatewayExecutor } from '@/lib/security/action-service'
+import { gatewayExecutor, isRunnable } from '@/lib/security/action-service'
 import { z } from 'zod'
 
 export const dynamic = 'force-dynamic'
@@ -18,6 +21,7 @@ export const dynamic = 'force-dynamic'
 const bodySchema = z.object({
   action: z.enum(['approve', 'deny']),
   note: z.string().optional(),
+  confirm: z.object({ actionType: z.string(), target: z.string() }).optional(),
 })
 
 export async function POST(
@@ -39,7 +43,7 @@ export async function POST(
     return NextResponse.json({ error: 'Invalid body: action must be "approve" or "deny"' }, { status: 400 })
   }
 
-  const { action, note } = parsed.data
+  const { action, note, confirm } = parsed.data
   const auditId = (await params).id
 
   // Fetch audit row to get action details for execution
@@ -58,7 +62,18 @@ export async function POST(
   })
 
   if (!audit) return NextResponse.json({ error: 'Approval not found' }, { status: 404 })
-  if (audit.tier !== 'approve') return NextResponse.json({ error: 'Action tier is not approvable' }, { status: 400 })
+  if (audit.tier !== 'approve' && audit.tier !== 'escalate') {
+    return NextResponse.json({ error: 'Action tier is not approvable' }, { status: 400 })
+  }
+  if (audit.tier === 'escalate' && action === 'approve'
+    && (confirm?.actionType !== audit.actionType || confirm.target !== audit.target)) {
+    return NextResponse.json({ error: 'Escalated actions need a second confirmation naming the action and target' }, { status: 400 })
+  }
+
+  // Refuse before the CAS: an attempt that cannot run would consume the row.
+  if (action === 'approve' && !isRunnable(audit.actionType, audit.environmentId)) {
+    return NextResponse.json({ error: 'Orion cannot run this action (no environment or no executor). Handle it by hand, then deny with a note.' }, { status: 409 })
+  }
 
   // Atomic CAS: only transition if still pending. Prevents double-execution
   // when two operators approve concurrently (M2 — TOCTOU race).
