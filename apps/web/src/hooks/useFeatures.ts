@@ -34,7 +34,7 @@ export interface FeatureDetail {
   documents: {
     stage: Doc
     changed: boolean
-    files: { path: string; content: string | null; problem: 'missing' | 'not_shown' | null }[]
+    files: { path: string; sha: string | null; content: string | null; problem: 'missing' | 'not_shown' | null }[]
     questions: { line: number; question: string }[] | null
     errors: string[]
   } | null

@@ -24,6 +24,7 @@ const ACTION_LABELS: Record<string, string> = {
   'dco.setting.change':     'DCO setting changed',
   'notes.setting.change':   'Notes setting changed',
   'factory.setting.change': 'Software factory setting changed',
+  'factory.stage.approve': 'Spec stage approved', 'factory.stage.request_changes': 'Spec stage changes requested',
 }
 
 const ACTION_COLORS: Record<string, string> = {
