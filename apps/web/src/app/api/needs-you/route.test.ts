@@ -33,7 +33,7 @@ beforeEach(() => {
   vi.stubEnv('ENVIRONMENT_ID', '')
   h.actionAudit.mockReset().mockResolvedValue([{ id: 'a1', actionType: 'firewall_block', proposedBy: 'warden', createdAt: at(50), incident: { severity: 80 } }])
   h.task.mockReset().mockImplementation(async ({ where }) => pausedFor(where) === 'plan_approval'
-    ? [task('p1', { planRisk: 'high', planContent: 'PLAN TEXT' }, 20)]
+    ? [{ ...task('p1', { planRisk: 'high', planContent: 'PLAN TEXT' }, 20), events: [{ eventType: 'plan_pending_approval', createdAt: at(20) }] }]
     : [task('l1', { budgetReason: 'Daily token budget exceeded (used 12 / limit 10)' }, 40)])
   h.spec.mockReset().mockResolvedValue([
     { id: 's1', title: 'Spec one', status: 'blocked', source: 'owner', docsPrUrl: null, updatedAt: at(10), stages: [], slices: [] },
@@ -92,9 +92,9 @@ describe('GET /api/needs-you', () => {
   it('leaves out a task that ran again after its budget pause', async () => {
     h.user = { id: 'u1', role: 'user' }
     h.task.mockImplementation(async ({ where }) => pausedFor(where) === 'plan_approval' ? []
-      : [task('paused', {}, 1), ...['started', 'federated'].map(eventType => ({ ...task(eventType, {}, 2), events: [{ eventType, createdAt: at(2) }] }))])
+      : [task('paused', {}, 1), { ...task('no-event', {}, 0), events: [] }, ...['started', 'federated'].map(eventType => ({ ...task(eventType, {}, 2), events: [{ eventType, createdAt: at(2) }] }))])
     const { body } = await get()
-    expect([body.items.map((i: any) => i.id), body.total]).toEqual([['paused'], 1])
+    expect([body.items.map((i: any) => i.id), body.total]).toEqual([['paused', 'no-event'], 2])
   })
 
   it('names each stage and the merge in plain words, dated by the waiting row', async () => {
@@ -108,7 +108,7 @@ describe('GET /api/needs-you', () => {
       spec('e', 'in progress', [], [slice('blocked', 5), slice('running', 800)]),
       // Several wait: the oldest counts, whatever the row order.
       spec('f', 'in progress', [], [slice('blocked', 800), slice('blocked', 6)]),
-      spec('g', 'in progress', [], [slice('in_review', 800, pr), slice('in_review', 7, `${pr}1`)]),
+      spec('g', 'in progress', [], [slice('in_review', 800, pr), slice('in_review', 7, `${pr}1`), { ...slice('in_review', 1, `${pr}2`), gateState: null }]),
       spec('h', 'planned', [{ ...stage('tasks', 'approved', 8), prUrl: pr }, stage('spec', 'approved', 800)]),
     ])
     const { body } = await get()
