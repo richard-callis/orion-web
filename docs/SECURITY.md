@@ -198,11 +198,11 @@ enc:v1:<base64(12-byte IV || 16-byte GCM auth tag || ciphertext)>
 
 The functions `encryptWithKey()` and `decryptWithKey()` accept an explicit key parameter, enabling rotation workflows:
 
-1. `POST /api/internal/encryption/rotate` with `Authorization: Bearer <ORION_ROTATION_TOKEN>` and `{ "key": NEW }`.
+1. `POST /api/internal/encryption/rotate` with `Authorization: Bearer <ORION_ROTATION_TOKEN>` and `{ "key": NEW }`. Until the compose file passes `ORION_ROTATION_TOKEN` to the web container (slice L8 in `docs/design/factory-logging.md`), this answers 503.
 2. At once, set `ORION_ENCRYPTION_KEY=NEW` and recreate web and worker (`docker compose up -d orion orion-worker`; `restart` does not reload `.env`).
 3. Call it again with `{ "key": NEW, "previousKey": OLD }`. A value that no given key can read gives 409 and nothing changes. Keep OLD as long as any database dump made before step 3 succeeded exists; after restoring such a dump, run step 3 again.
 
-Not re-encrypted: `EnvironmentGitCredential.secret` and `FactoryRepoKey.secret`. On the next use ORION replaces one it can no longer decrypt with a new one, which needs the git provider token to have admin on the repo.
+Not re-encrypted: `EnvironmentGitCredential.secret` and `FactoryRepoKey.secret`. On the next use ORION replaces one it can no longer decrypt with a new one. For `FactoryRepoKey` the git provider token needs admin on the repo; for `EnvironmentGitCredential` it needs the rights listed per provider in `docs/GATEWAY_GIT_CREDENTIALS.md`.
 
 ### Encrypted Fields
 
