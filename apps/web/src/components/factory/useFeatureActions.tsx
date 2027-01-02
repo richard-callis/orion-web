@@ -60,7 +60,7 @@ export function useFeatureActions(id: string, f: FeatureDetail | undefined, muta
     : f.slices.some(s => !['waiting', 'ready'].includes(s.state)) ? 'Building has started, so this can no longer change.'
       : own?.pending ? 'What you sent is recorded. Orion passes it on.'
         : !own || ['requested', 'running'].includes(own.state) ? 'Not possible while a request for this text is open.' : ''
-  const note = last?.ok && key && !locked && last.key !== key ? null : last // 'Recorded' goes once another text is up
+  const note = last && key && !locked && (last.ok ? last.key !== key : !last.key.startsWith(`${stage} `)) ? null : last // 'Recorded' goes once another text is up, an error once another step's is
   const blind = !doc?.questions && 'The questions cannot be shown right now. Your answers are kept.'
   const open = [...new Set((doc?.stage === 'spec' && doc.questions || []).map(q => q.question))]
   const written = open.filter(q => answers.get(q)?.trim())
@@ -73,14 +73,14 @@ export function useFeatureActions(id: string, f: FeatureDetail | undefined, muta
     try {
       await apiFetch(`/api/specs/${encodeURIComponent(id)}/stages/${path}`, { method: 'POST', body })
     } catch (e) {
-      setNote({ at, ok: false, text: problem(e), key }); if (e instanceof ApiError && e.status === 409) heads[at].current?.focus() // the refresh may disable the button
+      setNote({ at, ok: false, text: problem(e), key }); heads[at].current?.focus() // the refresh may disable the button
       return void (free(), mutate()) // the reason is shown: nothing stays locked while the page refreshes
     }
     clear(); setNote({ at, ok: true, text: done, key })
     heads[at].current?.focus() // the button pressed is about to be disabled or removed
     try { await mutate() } finally { free() }
   }
-  const off = (shut: boolean) => sending ? { 'aria-disabled': true } : { disabled: shut } // the button pressed keeps the focus
+  const off = (shut: boolean) => shut || !sending ? { disabled: shut } : { 'aria-disabled': true } // a button that was open keeps the focus while sending
   const said = (at: At) => (<>
       <div role="status" className="text-sm text-run-text empty:absolute">{sending === at && !last ? 'Sending...' : note?.at === at && note.ok && note.text}</div>
       {note?.at === at && !note.ok && <p role="alert" className="text-sm text-red-400 wrap-anywhere">{note.text}</p>}
@@ -89,7 +89,7 @@ export function useFeatureActions(id: string, f: FeatureDetail | undefined, muta
   const questions = (listed.length > 0 || note?.at === 'answer') && (
     <section aria-labelledby="questions" className={cn('overflow-hidden rounded-lg border bg-bg-card min-w-0 wrap-anywhere', edge)}>
       <div className={cn('flex gap-3 px-4 md:px-5 py-3.5', !locked && 'bg-needs-bg')}><CircleHelp size={20} aria-hidden="true" className={cn('shrink-0', locked ? 'text-text-muted' : 'text-status-warning')} /><div>
-        <h2 id="questions" ref={heads.answer} tabIndex={-1} className="text-base font-semibold text-text-primary">{locked ? (f?.stages.spec?.pending && note?.at !== 'decide' ? 'Your answers are recorded' : 'Open questions') : open.length ? `${open.length} ${open.length === 1 ? 'question' : 'questions'} before you can approve` : 'Your answers'}</h2>
+        <h2 id="questions" ref={heads.answer} tabIndex={-1} className="text-base font-semibold text-text-primary">{locked ? (note?.at === 'answer' && note.ok ? 'Your answers are recorded' : 'Open questions') : open.length ? `${open.length} ${open.length === 1 ? 'question' : 'questions'} before you can approve` : 'Your answers'}</h2>
         {!locked && !!open.length && <p className="text-[13px] text-[#e6cfa8]">Your answers go into the description below. Then you approve it.{open.length > MAX.answers && ` You can send ${MAX.answers} answers at a time.`}</p>}</div>
       </div>
       {listed.map((q, i) => (
@@ -154,7 +154,7 @@ export function useFeatureActions(id: string, f: FeatureDetail | undefined, muta
           <div className="flex flex-wrap gap-2">
             <button type="button" className={SECONDARY} {...off(!!locked || !!held || !comment.trim())}
               onClick={() => send('decide', `${target}/request-changes`, { comment }, 'Recorded: the changes you asked for. Orion passes this on.', () => { setComment(''); setAsking(false); setApproved('') })}>Send to Orion</button>
-            <button type="button" className={SECONDARY} onClick={() => { back.current = askable; setAsking(false); if (!askable) heads.decide.current?.focus() }}>Cancel</button>
+            {(askable || approvable) && <button type="button" className={SECONDARY} onClick={() => { back.current = askable; setAsking(false); if (!askable) heads.decide.current?.focus() }}>Cancel</button>}
           </div>
         </div>
       )}

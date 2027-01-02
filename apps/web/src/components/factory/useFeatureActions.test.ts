@@ -58,9 +58,9 @@ it('asks about screens without an answer chosen, then sends the shas shown', asy
 })
 
 it('says when the files changed and asks again', async () => {
-  tree(); answerScreens(); load({ files: [file('b2')] }); expect(shut('Approve')).toBe(true)
-  expect(text()).toContain('The files changed since you started reading.')
-  click('I have read the new text'); expect(shut('Approve')).toBe(true) // screens are asked again
+  answerScreens(); h.apiFetch.mockRejectedValueOnce(new ApiError('the files differ: a; reload (409)', 409, null)); await click('Approve'); load({ files: [file('b2')] }); expect(shut('Approve')).toBe(true)
+  expect(text()).toContain('The files changed since you started reading.'); expect(text()).toContain('Nothing was recorded')
+  click('I have read the new text'); expect(text()).not.toContain('Nothing was recorded'); expect(shut('Approve')).toBe(true) // screens are asked again
   answerScreens(); await click('Approve'); expect(sent().shas).toEqual({ 'specs/001-x/spec.md': 'b2' })
 })
 
@@ -71,7 +71,7 @@ it('sends only what was answered, and keeps typed text over an error and a refre
   expect(of('textarea').map(el => el.props.value)).toEqual(['', 'three'])
   expect(text()).toContain('not asked in the text shown now')
   f.documents = null; expect(text()).toContain('The questions cannot be shown right now. Your answers are kept.')
-  ask('how long?', 'how many?'); await click('Send answers')
+  ask('how long?', 'how many?'); const going = click('Send answers'); expect(shut('Approve')).toBe(true); await going
   expect([posted(), sent()]).toEqual(['spec/request-changes', { answers: [{ question: 'how many?', answer: 'three' }] }])
   expect(text()).toContain('Recorded: 1 answer. Orion passes this on. The description then comes back to you with the questions still open.')
   pend(); expect(of('textarea')).toEqual([]) // no empty fields that look like lost answers
@@ -83,7 +83,7 @@ it.each<[string, () => void, number?]>([
   ['Building has started', () => { f.slices = [{ state: 'running', running: true }] }], ['Send at most 10 answers at a time.', () => {}, 11],
 ])('holds the answers and says: %s', (reason, arrange, count = 1) => {
   ask(...Array.from({ length: count }, (_, i) => `q${i}`)); for (let i = 0; i < count; i++) type(i, 'x')
-  arrange(); expect(shut('Send answers')).toBe(true); expect(text()).toContain(reason)
+  arrange(); expect(shut('Send answers')).toBe(true); expect(text()).toContain(reason); expect(text()).not.toContain('Your answers are recorded')
 })
 
 it.each([
@@ -95,16 +95,16 @@ it.each([
   [409, 'work has started on a slice', 'work has started on a step. Check the page.'], [409, 'the files differ: a; reload', 'The files changed since'],
   [409, 'no feature directory is recorded for this spec yet', 'nothing has been written yet.'],
 ])('says %i (%s) in plain words and keeps the text', async (status, message, expected) => {
-  askToShorten(); h.apiFetch.mockRejectedValueOnce(new ApiError(`${message} (${status})`, status, null))
+  askToShorten(); const focus = vi.fn(); of('h2')[0].props.ref.current = { focus }; h.apiFetch.mockRejectedValueOnce(new ApiError(`${message} (${status})`, status, null))
   await click('Send to Orion'); expect(text()).toContain(expected); expect(text()).not.toMatch(/reload/i)
-  expect(of('textarea')[0].props.value).toBe('shorter')
+  expect(of('textarea')[0].props.value).toBe('shorter'); expect(focus).toHaveBeenCalled(); load({ stage: 'plan' }); expect(text()).not.toContain(expected)
 })
 
 it('posts a change only to the step it was written about', async () => {
-  askToShorten(); click('Cancel'); load({ stage: 'plan' }); click('Ask for changes')
+  askToShorten(); click('Cancel'); f.status = 'paused'; expect(words(tree()[1])).toBe(''); load({ stage: 'plan' }); click('Ask for changes')
   expect(text()).toContain('What should change in the description?')
   expect(text()).toContain('You wrote this about the description, which is no longer the text shown.'); expect(shut('Send to Orion')).toBe(true)
-  f.documents = null; expect(shut('Send to Orion')).toBe(true)
+  f.documents = null; expect(shut('Send to Orion')).toBe(true); expect(button('Cancel')).toBeUndefined()
   expect(text()).toContain('The text cannot be shown right now. Your text is kept.')
   load(); await click('Send to Orion')
   expect(posted()).toBe('spec/request-changes')
