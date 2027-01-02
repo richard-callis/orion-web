@@ -1,6 +1,6 @@
 'use client'
 
-/** One feature (SK-W11), read only: its steps, what happens now, and the text of the current step. */
+/** One feature (SK-W11): its steps, what happens now, the text of the current step, and the owner's decisions on it. */
 import { Component, type ReactNode } from 'react'
 import Link from 'next/link'
 import { Check } from 'lucide-react'
@@ -10,6 +10,7 @@ import { useFeature, type FeatureDetail } from '@/hooks/useFeatures'
 import { ApiError } from '@/lib/api'
 import { STATUS } from './FactoryOverview'
 import { safeLink, SafeMarkdown } from './SafeMarkdown'
+import { useFeatureActions } from './useFeatureActions'
 
 const DOCS = ['spec', 'plan', 'tasks'] as const
 const WORDS = { spec: 'description', plan: 'plan', tasks: 'task list' } as const
@@ -87,6 +88,7 @@ function current(f: FeatureDetail) {
 
 export function FeaturePage({ id, gitOrigin }: { id: string; gitOrigin: string | null }) {
   const { data: f, error, mutate } = useFeature(id)
+  const actions = useFeatureActions(id, f, () => mutate())
   const back = <Link href="/factory" className="inline-flex items-center min-h-11 md:min-h-0 text-text-muted hover:text-text-primary">Factory</Link>
   const shell = (children: React.ReactNode) => <div className="px-4 py-4 md:px-8 md:py-7"><div className="max-w-[1104px] mx-auto grid grid-cols-[minmax(0,1fr)] gap-4 md:gap-6">{children}</div></div>
   if (error instanceof ApiError && error.status === 404) return shell(
@@ -135,6 +137,7 @@ export function FeaturePage({ id, gitOrigin }: { id: string; gitOrigin: string |
       </ol>
       {f.documentsError && <p role="alert" className={cn(CARD, 'text-sm text-red-400')}>The text cannot be shown: {f.documentsError}.</p>}
       {!f.documentsError && !doc && <p className={cn(CARD, 'text-sm text-text-muted')}>Nothing has been written yet.</p>}
+      {actions.questions}
       {doc?.files.map((file, i) => {
         const asIs = <pre className="whitespace-pre-wrap wrap-anywhere font-mono text-[13px] text-text-primary">{file.content}</pre>
         const unwritten = !i && ['requested', 'running'].includes(f.stages[doc.stage]?.state ?? 'requested')
@@ -154,6 +157,7 @@ export function FeaturePage({ id, gitOrigin }: { id: string; gitOrigin: string |
           </section>
         )
       })}
+      {actions.decide}
     </>,
   )
 }

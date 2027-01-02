@@ -50,7 +50,6 @@ describe('FeaturePage', () => {
     expect(render()).toContain('(opens in a new tab)')
     expect(text()).toContain('Paste a link.')
     expect(text()).not.toMatch(/\b(specs?|repos?|stages?|slices?)\b/i)
-    expect(render()).not.toMatch(/<(input|button|textarea)/)
   })
 
   it('never links a foreign pull request address', () => {
