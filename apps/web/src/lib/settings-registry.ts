@@ -18,6 +18,7 @@ export interface SettingDef {
   type: 'int' | 'bool' | 'enum' | 'string' | 'stringList' | 'quietHours' | 'severityBands' | 'routeTemplate' | 'factoryBasePath'
   default: unknown; min?: number; max?: number; values?: string[]
   store?: 'security'
+  offWarning?: string // shown by the form while a bool is, or is about to be, false
   changedBy: 'admin'
 }
 // Static imports so the bundle carries them; a test fails when a prisma/seed/*-settings.json is missing here.

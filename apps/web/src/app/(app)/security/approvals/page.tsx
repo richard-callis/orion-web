@@ -4,6 +4,7 @@ import { useState } from 'react'
 import useSWR from 'swr'
 import { apiFetch, errorMessage } from '@/lib/api'
 import { useToast } from '@/components/ui/Toast'
+import { severityText } from '@/components/security/incident/shared'
 import { ShieldAlert, CheckCircle, XCircle, Clock, RefreshCw, AlertTriangle, Loader2 } from 'lucide-react'
 
 interface Approval {
@@ -132,7 +133,7 @@ export default function SecurityApprovalsPage() {
                         <div className="text-text-muted">
                           {a.incident.attackerKey || 'unknown attacker'}
                           {a.incident.severity >= 80 && ' | '}
-                          <span className="text-status-error ml-1">Severity: {a.incident.severity}</span>
+                          <span className={`${severityText(a.incident.severity)} ml-1`}>Severity: {a.incident.severity}</span>
                         </div>
                       </div>
                     )}
