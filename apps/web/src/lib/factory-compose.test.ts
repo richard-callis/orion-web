@@ -54,10 +54,15 @@ describe.skipIf(!hasCompose && !process.env.CI)('compose wiring of the factory l
     for (const k of Object.keys(PUT)) expect(orion.environment).not.toHaveProperty(k)
     for (const k of Object.keys(GET)) expect(worker.environment).not.toHaveProperty(k)
     for (const secret of ['test-put-secret', 'test-get-secret']) expect(JSON.stringify(others)).not.toContain(secret)
+    expect(JSON.stringify(orion)).not.toContain('test-put-secret')
+    expect(JSON.stringify(worker)).not.toContain('test-get-secret')
   }, 30_000)
 
-  it('keeps the MinIO root password out of the init command line', () => {
-    const init = render({ MINIO_ROOT_PASSWORD: 'test-root-password' })['minio-init'] as Record<string, unknown>
+  it('mounts the init script, and keeps the MinIO root password out of the init command line', () => {
+    const init = render({ MINIO_ROOT_PASSWORD: 'test-root-password', AUDIT_EXPORT_S3_BUCKET: 'test-audit-bucket' })['minio-init'] as Record<string, unknown>
+    expect(init.entrypoint).toEqual(['/bin/sh', '/minio-init.sh'])
+    expect(init.volumes).toContainEqual(expect.objectContaining({ target: '/minio-init.sh', read_only: true }))
+    expect(init.environment).toMatchObject({ AUDIT_EXPORT_S3_BUCKET: 'test-audit-bucket' })
     expect(JSON.stringify([init.entrypoint, init.command])).not.toContain('test-root-password')
   }, 30_000)
 })

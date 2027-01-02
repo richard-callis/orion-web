@@ -296,7 +296,13 @@ class Installer(unittest.TestCase):
             argv = " ".join(" ".join(args) for args, _, _ in calls)
             for secret in ("root-secret", "put-secret", "get-secret"):
                 self.assertNotIn(secret, argv + r.stdout + r.stderr)
-            self.assertIn("version enable myminio/orion-factory-logs", argv)
+            for bucket in ("orion-audit-logs", "orion-factory-logs"):
+                self.assertIn(f"mb myminio/{bucket} ", argv)
+                self.assertIn(f"version enable myminio/{bucket}", argv)
+            for verb, names in (("attach", ("put", "get")), ("detach", ("get", "put"))):
+                self.assertEqual([args for args, _, _ in calls if args[:3] == ["admin", "policy", verb]],
+                                 [["admin", "policy", verb, "myminio", f"orion-factory-logs-{name}", "--user", user]
+                                  for name, user in zip(names, ("put-id", "get-id"))])
             self.assertFalse({"rm", "rb", "remove", "suspend"} & set(argv.split()))
             self.assertEqual([i for args, i, _ in calls if args[:3] == ["admin", "user", "add"]],
                              ["put-id\nput-secret\n", "get-id\nget-secret\n"])
@@ -307,13 +313,15 @@ class Installer(unittest.TestCase):
                 self.assertNotIn("Delete", policy)
                 self.assertNotIn("*\"", policy.replace('/*"', ""))
                 self.assertIn("arn:aws:s3:::orion-factory-logs/*", policy)
+                self.assertIn('"s3:ListBucket"', policy)
         self.assertNotEqual(self.init(**KEYS, ATTACH="mc: <ERROR> Access Denied.")[0].returncode, 0)
 
     def test_init_without_keys_or_with_unsafe_ones_adds_no_account(self):
         for env, code, said in (({}, 0, "not configured"),
                                 ({**KEYS, "FACTORY_LOGS_S3_ENDPOINT": "https://s3.example.com"}, 0, "another store"),
                                 ({**KEYS, "FACTORY_LOGS_S3_READ_ACCESS_KEY_ID": "put-id"}, 1, "must differ"),
-                                ({**KEYS, "FACTORY_LOGS_S3_BUCKET": "orion-audit-logs"}, 1, "must not be")):
+                                ({**KEYS, "FACTORY_LOGS_S3_BUCKET": "orion-audit-logs"}, 1, "must not be"),
+                                ({**KEYS, "FACTORY_LOGS_S3_BUCKET": "a-b", "AUDIT_EXPORT_S3_BUCKET": "a-b"}, 1, "must not be")):
             r, calls = self.init(**env)
             self.assertEqual(r.returncode, code, r.stderr)
             self.assertIn(said, r.stdout + r.stderr)
@@ -343,6 +351,14 @@ class Installer(unittest.TestCase):
         after = env_file.read_text()
         run()
         self.assertEqual(env_file.read_text(), after)
+        # Empty to Compose is generated, quoted is set; neither file ends in a newline.
+        env_file.write_text('FACTORY_LOGS_S3_ACCESS_KEY_ID=""\nFACTORY_LOGS_S3_SECRET_ACCESS_KEY= \n'
+                            "FACTORY_LOGS_S3_READ_ACCESS_KEY_ID=# comment\nFACTORY_LOGS_S3_READ_SECRET_ACCESS_KEY=''")
+        self.assertEqual(run().count("Generated"), 4)
+        env_file.write_text('FACTORY_LOGS_S3_ACCESS_KEY_ID="abc"\nLAST=abc')
+        run()
+        self.assertEqual(env_file.read_text().splitlines()[:2], ['FACTORY_LOGS_S3_ACCESS_KEY_ID="abc"', "LAST=abc"])
+        self.assertEqual(len(env_file.read_text().splitlines()), 5)
 
 if __name__ == "__main__":
     unittest.main()

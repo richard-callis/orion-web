@@ -48,7 +48,7 @@ function connect(access: 'put' | 'get'): NotConfigured | { client: S3Client; buc
     // The SHA-256 and GCM checks below are stronger, and the SDK's own would throw before they can say 'altered'.
     responseChecksumValidation: 'WHEN_REQUIRED',
   })
-  return { client, bucket: env.FACTORY_LOGS_S3_BUCKET || 'orion-factory-logs' } // the only name backup.sh handles
+  return { client, bucket: env.FACTORY_LOGS_S3_BUCKET || 'orion-factory-logs' } // backup.sh reads the same variable
 }
 
 /** Encrypts and stores `plain`. `id` is the kind and the row's id: transcript:<id>, build:<buildId>, session-part:<id>.

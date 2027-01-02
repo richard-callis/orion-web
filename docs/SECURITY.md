@@ -448,6 +448,7 @@ All API route inputs are validated using **Zod** schemas before being passed to 
 
 During initial deployment, the bootstrap script auto-generates cryptographically random credentials for:
 - MinIO root user and password
+- Factory log store accounts (put and get for the worker, get only for web)
 - Redis password
 - Vault unseal keys
 
@@ -492,7 +493,7 @@ The backup script covers all three persistent data stores:
 
 2. **Vault**: Raft snapshot (`vault operator raft snapshot save`) — captures the full Vault state including all KV secrets, policies, and auth methods
 
-3. **MinIO**: `mc mirror` — mirrors all MinIO buckets except `orion-factory-logs` (including audit log archives) to a timestamped local backup directory. `orion-factory-logs` is synced into `backups/factory-logs`, from which only keys listed in the bucket's `deletions.jsonl` are removed
+3. **MinIO**: `mc mirror` — mirrors all MinIO buckets except the factory log bucket (`FACTORY_LOGS_S3_BUCKET`, default `orion-factory-logs`) (including audit log archives) to a timestamped local backup directory. That bucket is synced into `backups/factory-logs`, from which only keys listed in the bucket's `deletions.jsonl` are removed. If `FACTORY_LOGS_S3_ENDPOINT` is another store, its objects are not backed up
 
 ### Retention Policy
 

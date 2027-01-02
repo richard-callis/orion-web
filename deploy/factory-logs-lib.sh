@@ -16,7 +16,7 @@ FACTORY_LOGS_KEPT="$FACTORY_LOGS_DIR/$FACTORY_LOGS_LIST"
 # Only the local MinIO is backed up. The URL is not printed: it can hold credentials.
 FACTORY_LOGS_ENDPOINT="${FACTORY_LOGS_S3_ENDPOINT:-http://minio:9000}"
 [[ "${FACTORY_LOGS_ENDPOINT%/}" == http://minio:9000 ]] ||
-  echo "  WARNING: FACTORY_LOGS_S3_ENDPOINT is another store — its factory logs are not backed up or restored here"
+  echo "  WARNING: FACTORY_LOGS_S3_ENDPOINT is another store: objects there are not backed up or restored; only the local bucket $FACTORY_LOGS_BUCKET is"
 
 # Removes the directory's copies of the keys named in the given lists. Every line
 # of every list is checked first: on any bad one it exits 2 and removes nothing.
