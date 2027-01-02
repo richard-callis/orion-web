@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useEffect, FormEvent } from 'react'
-import { signIn } from 'next-auth/react'
+import { getProviders, signIn } from 'next-auth/react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { AlertTriangle, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
@@ -15,14 +15,66 @@ const label = 'text-[13px] font-medium text-text-secondary'
 
 /** Password sign-in. Returns the message to show, or '' when the browser may go on. */
 export async function attemptSignIn(username: string, password: string): Promise<string> {
-  // Offline, signIn() would leave this page for the browser's own error page.
-  if (navigator.onLine === false) return UNREACHABLE
+  // signIn() leaves this page when it cannot fetch the provider list, so check that first.
+  if (!(await getProviders())) return UNREACHABLE
   try {
     const result = await signIn('credentials', { username, password, redirect: false })
-    return loginErrorMessage(result?.error)
+    if (!result) return UNREACHABLE
+    return loginErrorMessage(result.error)
   } catch (err) {
     return signInThrownMessage(err)
   }
+}
+
+export async function startSingleSignOn(callbackUrl: string, setError: (message: string) => void) {
+  if (!(await getProviders())) {
+    setError(UNREACHABLE)
+    return
+  }
+  void signIn('authentik', { callbackUrl: `/login?oidc=done&next=${encodeURIComponent(callbackUrl)}` })
+}
+
+export async function submitSignIn(
+  { username, password, callbackUrl, loading }: { username: string; password: string; callbackUrl: string; loading: boolean },
+  { setError, setLoading, push }: { setError: (message: string) => void; setLoading: (loading: boolean) => void; push: (url: string) => void },
+) {
+  if (loading) return
+  setError('')
+  setLoading(true)
+
+  const message = await attemptSignIn(username, password)
+
+  setLoading(false)
+
+  if (message) {
+    setError(message)
+  } else {
+    push(callbackUrl)
+  }
+}
+
+export function LoginError({ message }: { message: string }) {
+  return (
+    <p id="login-error" role="alert" className="flex items-center gap-1.5 text-[13px] text-red-300">
+      <AlertTriangle size={14} strokeWidth={1.8} aria-hidden="true" className="shrink-0" />
+      {message}
+    </p>
+  )
+}
+
+export function SubmitButton({ loading, secondary }: { loading: boolean; secondary: boolean }) {
+  return (
+    // aria-disabled, not disabled: keyboard focus stays on the button while signing in.
+    <Button
+      type="submit"
+      size="md"
+      aria-disabled={loading}
+      className={cn(secondary ? secondaryAction : primaryAction, 'w-full aria-disabled:cursor-not-allowed aria-disabled:opacity-60')}
+    >
+      {loading && <Loader2 size={14} aria-hidden="true" className="animate-spin motion-reduce:animate-none" />}
+      {loading ? 'Signing in…' : 'Sign in'}
+    </Button>
+  )
 }
 
 export default function LoginForm({ authentikEnabled = false }: { authentikEnabled?: boolean }) {
@@ -43,25 +95,9 @@ export default function LoginForm({ authentikEnabled = false }: { authentikEnabl
     if (oidcDone) window.location.replace(callbackUrl)
   }, [oidcDone, callbackUrl])
 
-  function handleAuthentik() {
-    void signIn('authentik', { callbackUrl: `/login?oidc=done&next=${encodeURIComponent(callbackUrl)}` })
-  }
-
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
-    if (loading) return
-    setError('')
-    setLoading(true)
-
-    const message = await attemptSignIn(username, password)
-
-    setLoading(false)
-
-    if (message) {
-      setError(message)
-    } else {
-      router.push(callbackUrl)
-    }
+    await submitSignIn({ username, password, callbackUrl, loading }, { setError, setLoading, push: url => router.push(url) })
   }
 
   const wrongPassword = error === loginErrorMessage('CredentialsSignin')
@@ -84,7 +120,7 @@ export default function LoginForm({ authentikEnabled = false }: { authentikEnabl
         <div className="grid gap-3">
           {authentikEnabled && (
             <>
-              <Button size="md" onClick={handleAuthentik} className={cn(primaryAction, 'w-full')}>
+              <Button size="md" onClick={() => void startSingleSignOn(callbackUrl, setError)} className={cn(primaryAction, 'w-full')}>
                 Sign in with your sign-in service
               </Button>
               <div className="flex items-center gap-3 text-xs text-text-muted before:h-px before:flex-1 before:bg-border-subtle after:h-px after:flex-1 after:bg-border-subtle">
@@ -121,24 +157,10 @@ export default function LoginForm({ authentikEnabled = false }: { authentikEnabl
                 className={field}
                 {...described}
               />
-              {error && (
-                <p id="login-error" role="alert" className="flex items-center gap-1.5 text-[13px] text-red-300">
-                  <AlertTriangle size={14} strokeWidth={1.8} aria-hidden="true" className="shrink-0" />
-                  {error}
-                </p>
-              )}
+              {error && <LoginError message={error} />}
             </div>
 
-            {/* aria-disabled, not disabled: keyboard focus stays on the button while signing in. */}
-            <Button
-              type="submit"
-              size="md"
-              aria-disabled={loading}
-              className={cn(authentikEnabled ? secondaryAction : primaryAction, 'w-full aria-disabled:cursor-not-allowed aria-disabled:opacity-60')}
-            >
-              {loading && <Loader2 size={14} aria-hidden="true" className="animate-spin motion-reduce:animate-none" />}
-              {loading ? 'Signing in…' : 'Sign in'}
-            </Button>
+            <SubmitButton loading={loading} secondary={authentikEnabled} />
           </form>
         </div>
       </div>

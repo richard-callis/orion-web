@@ -17,7 +17,7 @@ function BugReport({ reference }: { reference?: string }) {
         <ChevronDown size={14} strokeWidth={1.8} aria-hidden="true" className="group-open:rotate-180" />
         Details for a bug report
       </summary>
-      <pre className="mt-1 whitespace-pre-wrap rounded-md border border-border-subtle bg-bg-page px-3 py-2.5 font-mono text-xs text-text-secondary">
+      <pre className="mt-1 whitespace-pre-wrap wrap-anywhere rounded-md border border-border-subtle bg-bg-page px-3 py-2.5 font-mono text-xs text-text-secondary">
         {`page: ${page} time: ${time}${reference ? ` reference: ${reference}` : ''}`}
       </pre>
     </details>

@@ -4,14 +4,14 @@ import { FaultPage } from '@/components/ui/FaultPage'
 
 export default function AdminError({
   error,
-  reset,
+  retry,
 }: {
   error: Error & { digest?: string }
-  reset: () => void
+  retry: () => void
 }) {
   useEffect(() => {
     console.error('[admin-error-boundary]', error)
   }, [error])
 
-  return <FaultPage onRetry={reset} reference={error.digest} />
+  return <FaultPage onRetry={retry} reference={error.digest} />
 }

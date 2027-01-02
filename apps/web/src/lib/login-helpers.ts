@@ -47,5 +47,7 @@ export function signInThrownMessage(err: unknown): string {
       return `Too many tries. Wait up to ${AUTH_CREDENTIAL_LIMIT.windowMs / 60_000} minutes, then try again.`
     }
   }
+  // An answer that is not JSON: something replied, so the connection is fine.
+  if (err instanceof SyntaxError) return loginErrorMessage('SignInFailed')
   return UNREACHABLE
 }
