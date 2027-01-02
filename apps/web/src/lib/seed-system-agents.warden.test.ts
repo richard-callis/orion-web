@@ -9,6 +9,9 @@
 
 import { describe, it, expect } from 'vitest'
 import { SYSTEM_AGENT_DEFS } from './seed-system-agents'
+import '@/lib/management-tools'
+import '@/lib/tools/room'
+import { getAllTools } from '@/lib/tool-registry'
 
 const warden = SYSTEM_AGENT_DEFS.find(d => d.nova.name === 'warden')!
 
@@ -78,6 +81,14 @@ describe('Warden seed', () => {
       expect(allowed).toContain('orion_send_message')
       expect(allowed).not.toContain('chat_post')
     })
+  })
+
+  it('whitelist covers every ORION tool the prompt names, and finding the operations room', () => {
+    const allowed = warden.agent.contextConfig.allowedTools as string[]
+    const named = getAllTools().map(t => t.name).filter(n => new RegExp(`\\b${n}\\b`).test(warden.agent.systemPrompt))
+    expect(named).toContain('investigation_merge')
+    expect(named.filter(n => !allowed.includes(n))).toEqual([])
+    expect(allowed).toContain('orion_list_rooms')
   })
 
   describe('B3 — prompt copy-paste bug', () => {

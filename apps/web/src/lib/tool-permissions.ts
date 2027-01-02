@@ -3,6 +3,8 @@
  * Human chat has its own policy in chat-tool-policy.ts.
  *
  * - archived agents may not run any tool
+ * - an agent with its own list (contextConfig.allowedTools) may run only those
+ *   tools, registry and gateway alike; an empty list means none
  * - ToolAgentRestriction: if any restriction rows exist for this tool, only
  *   those agents may run it
  * - registry (ORION management) tools: read / write allowed; destructive needs
@@ -13,8 +15,7 @@
  *     · the tool is enabled in the environment's tool policy (McpTool row,
  *       enabled and status 'active'),
  *     · an admin has granted it: the tool is in a tool group the agent's agent
- *       group has access to (Admin → Agent Groups ↔ Environments → Tool Groups),
- *     · it is inside the agent's own allowlist (contextConfig.allowedTools), if set.
+ *       group has access to (Admin → Agent Groups ↔ Environments → Tool Groups).
  *   The grant is the approval — no extra per-call grant for destructive tools.
  * - untrusted tasks (metadata.untrusted, e.g. webhook-created): every tool except
  *   registry read-tier tools additionally requires a one-time ToolExecutionGrant (SOC2 [M3])
@@ -25,6 +26,7 @@
 
 import { prisma } from '@/lib/db'
 import { getToolDefinition } from '@/lib/tool-registry'
+import { allowedToolsOf, listAllows, outsideListReason } from '@/lib/agent-allowed-tools'
 
 // ── Helper: resolve environmentId from agentId ───────────────────────────────
 
@@ -50,11 +52,10 @@ async function loadAgentState(agentId: string): Promise<AgentState> {
   const agent = await prisma.agent.findUnique({ where: { id: agentId }, select: { name: true, metadata: true } })
   if (!agent) return { exists: false, archived: false, allowedTools: null, name: agentId }
   const meta = (agent.metadata && typeof agent.metadata === 'object' ? agent.metadata : {}) as Record<string, unknown>
-  const cc = (meta.contextConfig && typeof meta.contextConfig === 'object' ? meta.contextConfig : {}) as Record<string, unknown>
   return {
     exists: true,
     archived: meta.archived === true,
-    allowedTools: Array.isArray(cc.allowedTools) ? cc.allowedTools.filter((t): t is string => typeof t === 'string') : null,
+    allowedTools: allowedToolsOf(meta),
     name: agent.name,
   }
 }
@@ -102,7 +103,8 @@ function isUntrustedMetadata(metadata: unknown): boolean {
  * reaches its tools through that agent's MCP token.
  */
 async function isUntrustedTaskContext(agentId: string | null, taskId?: string | null): Promise<boolean> {
-  if (taskId) {
+  // A sub-agent's `subagent-…` id names no task: judge it by what its agent is working on.
+  if (taskId && !taskId.startsWith('subagent-')) {
     const task = await prisma.task.findUnique({ where: { id: taskId }, select: { metadata: true } })
     return isUntrustedMetadata(task?.metadata)
   }
@@ -211,6 +213,11 @@ export async function checkToolPermission(
     return { allowed: false, reason: `Agent "${agentState.name}" is archived and may not run tools.` }
   }
 
+  // The agent's own list comes before every grant and tier rule.
+  if (agentState && !listAllows(agentState.allowedTools, toolName)) {
+    return { allowed: false, reason: outsideListReason(toolName, agentState.name) }
+  }
+
   // ── ToolAgentRestriction check ────────────────────────────────────────────
   // Gateway tools (McpTool rows) may be restricted to specific agents.
   // If restriction rows exist and this agent is NOT in them, deny.
@@ -307,9 +314,6 @@ export async function checkToolPermission(
   if (!def) {
     if (!agentId || !agentState?.exists) {
       return { allowed: false, reason: `\`${toolName}\` is a gateway tool and can only be run by a registered, active agent.` }
-    }
-    if (agentState.allowedTools && !agentState.allowedTools.includes(toolName)) {
-      return { allowed: false, reason: `\`${toolName}\` is outside agent "${agentState.name}"'s allowed tool list.` }
     }
     if (!resolvedEnvId) {
       return { allowed: false, reason: `\`${toolName}\` is a gateway tool, but agent "${agentState.name}" is not linked to an environment.` }

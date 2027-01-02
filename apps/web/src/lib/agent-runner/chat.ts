@@ -12,6 +12,7 @@ import { executeRegisteredTool } from '../tool-registry'
 import { validateToolCallArgs } from '../tool-args-validation'
 import { MANAGEMENT_TOOL_DEFS } from '../management-tools'
 import { checkChatToolPermission } from '../chat-tool-policy'
+import { listAllows, outsideListReason } from '../agent-allowed-tools'
 import type { GatewayClient } from './gateway-client'
 import { runToolLoop, type LoopEvent, type RunCapAccounting } from './engine/loop'
 import type { ChatProvider, EngineMessage, ToolCallRequest, ToolSpec } from './engine/types'
@@ -155,6 +156,8 @@ export interface ChatToolContext {
   environmentId?: string
   conversationId: string
   gateway: GatewayClient | null
+  /** Set in a chat with an agent: its own tool list. */
+  agent?: { allowedTools: string[] | null }
   /** Validate arguments first (OpenAI-compatible path): registry schema, or the gateway tool's own schema. */
   validate: boolean
   /** inputSchema of each gateway tool offered in this chat, by name. */
@@ -176,6 +179,8 @@ function parseArgs(argsRaw: string): Record<string, unknown> {
 
 export async function runChatTool(call: ToolCallRequest, ctx: ChatToolContext): Promise<string> {
   let args = parseArgs(call.argsRaw)
+  const list = ctx.agent?.allowedTools
+  if (!listAllows(list, call.name)) return `Permission denied: ${outsideListReason(call.name)}`
 
   if (ctx.validate) {
     const validation = validateToolCallArgs(call.name, args, ctx.gatewaySchemas ?? new Map())
@@ -197,6 +202,8 @@ export async function runChatTool(call: ToolCallRequest, ctx: ChatToolContext): 
       environmentId: ctx.environmentId,
       conversationId: ctx.conversationId,
       prisma,
+      // No Agent.id to carry the list, so pass it on: spawn_agent holds its sub-agent to it.
+      allowedTools: list,
     })
   }
   if (ctx.gateway && ctx.environmentId) {

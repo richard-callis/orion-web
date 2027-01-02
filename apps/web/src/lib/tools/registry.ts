@@ -46,6 +46,8 @@ export interface ToolExecutionContext {
   roomId?: string
   environmentId?: string
   userId?: string
+  /** A chat agent's own tool list, when no agentId carries it; a sub-agent is held to it. */
+  allowedTools?: string[] | null
   prisma: typeof prisma
   gateway?: {
     executeTool: (name: string, args: Record<string, unknown>) => Promise<string>

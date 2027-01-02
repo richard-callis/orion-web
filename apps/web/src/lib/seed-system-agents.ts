@@ -17,6 +17,8 @@ import { CHAT_MODELS, chatModelChoice } from './embedding-models'
 import { ACCESS_ADMIN_GROUP_NAME } from './tool-registry'
 import { encrypt } from './encryption'
 import { promptText } from '@/prompts'
+import { writeAudit } from './audit'
+import { allowedToolsOf } from './agent-allowed-tools'
 
 // ── Nova + Agent definitions ──────────────────────────────────────────────────
 
@@ -224,9 +226,8 @@ export const SYSTEM_AGENT_DEFS: SystemAgentDef[] = [
         // Direct write tools (crowdsec_decision_create, etc.) are intentionally
         // excluded — Warden must go through security_propose_action.
         //
-        // When `allowedTools` is present, room-agents.ts filters both gateway and
-        // registry tools down to this list. Agents without `allowedTools` see the
-        // full registry as before (backward compatible).
+        // When `allowedTools` is present the agent may run only these tools, on every
+        // path (see lib/agent-allowed-tools.ts). Agents without it are not narrowed.
         allowedTools: [
           // Policy-gated write entry point (routes through action-service tier matrix)
           'security_propose_action',
@@ -252,11 +253,44 @@ export const SYSTEM_AGENT_DEFS: SystemAgentDef[] = [
           'siem_check_containment_status',
           // Chat — orion_send_message is the real tool name (chat_post does not exist)
           'orion_send_message',
+          // Room ids, needed to post escalations to the operations room
+          'orion_list_rooms',
+          // Named in the prompt; only suggests a merge for an analyst to confirm
+          'investigation_merge',
         ],
       },
     },
   },
 ]
+
+/** Metadata flag: Warden's tool list has been settled once, so the seed never sets it again. */
+const TOOL_LIST_SEEDED = 'allowedToolsSeeded'
+
+/**
+ * Saving the agent form used to wipe allowedTools, and the seed never updates an
+ * existing agent. Put Warden's list back once; if an admin removes it after
+ * that, it stays removed.
+ */
+async function restoreWardenToolList(agent: { id: string; metadata: unknown }, allowedTools: unknown): Promise<void> {
+  const meta = (agent.metadata ?? {}) as Record<string, unknown>
+  if (meta[TOOL_LIST_SEEDED]) return
+  const lost = allowedToolsOf(meta) === null
+  const contextConfig = { ...(meta.contextConfig as object | undefined), allowedTools }
+  await prisma.$transaction(async tx => {
+    await tx.agent.update({
+      where: { id: agent.id },
+      data:  { metadata: { ...meta, ...(lost && { contextConfig }), [TOOL_LIST_SEEDED]: true } as object },
+    })
+    if (!lost) return
+    await writeAudit({
+      userId: 'system',
+      action: 'agent_update',
+      target: `agent:${agent.id}`,
+      detail: { reason: 'restored the missing allowed tools list from the system agent definition', allowedTools },
+    }, tx)
+  })
+  if (lost) console.log('[seed] Restored Warden\'s allowed tools list')
+}
 
 // ── Main export ────────────────────────────────────────────────────────────────
 
@@ -337,6 +371,7 @@ export async function ensureSystemAgents(): Promise<void> {
       // 2. Create Agent (skip if exists — preserve admin customisations)
       const existing = await prisma.agent.findUnique({ where: { name: def.nova.displayName } })
       if (existing) {
+        if (def.nova.name === 'warden') await restoreWardenToolList(existing, def.agent.contextConfig.allowedTools)
         // Ensure Nova link is set if agent pre-dates Nebula
         if (!existing.novaId) {
           await prisma.agent.update({
@@ -368,6 +403,7 @@ export async function ensureSystemAgents(): Promise<void> {
           metadata: {
             systemPrompt:  def.agent.systemPrompt,
             contextConfig: { ...def.agent.contextConfig, llm: defaultLlm },
+            ...(def.nova.name === 'warden' && { [TOOL_LIST_SEEDED]: true }),
           } as object,
         },
       })

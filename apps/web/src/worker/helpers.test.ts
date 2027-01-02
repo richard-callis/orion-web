@@ -80,3 +80,11 @@ describe('isTransientError', () => {
     expect(isTransientError('Invalid tool arguments')).toBe(false)
   })
 })
+
+describe('managementToolLines with an agent tool list', () => {
+  it('lists only the listed tools', () => {
+    const first = managementToolLines()[0]
+    expect(managementToolLines([first.slice(2, first.indexOf(':'))])).toEqual([first])
+    expect(managementToolLines([])).toEqual([])
+  })
+})

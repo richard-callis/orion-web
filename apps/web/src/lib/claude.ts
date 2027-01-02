@@ -22,8 +22,9 @@ import { GatewayClient } from './agent-runner/gateway-client'
 import type { GatewayTool } from './agent-runner/types'
 import {
   ChatRun, buildFullContextSnapshot, chatMessages, streamChatLoop, streamPlainChat, registryChatToolSpecs, dedupeTools,
-  type StreamChunk, type ChatHistory, type ToolCallLogEntry,
+  type StreamChunk, type ChatHistory, type ToolCallLogEntry, type ChatToolContext,
 } from './agent-runner/chat'
+import { allowedToolsOf, listAllows } from './agent-allowed-tools'
 import { createOpenAIProvider } from './agent-runner/engine/providers/openai'
 import { createOllamaProvider, buildOllamaOptions } from './agent-runner/engine/providers/ollama'
 import { createGeminiProvider } from './agent-runner/engine/providers/gemini'
@@ -236,7 +237,8 @@ async function getPlanningSystemPrompt(targetType: string): Promise<string> {
 export interface AgentContextConfig {
   maxTurns?: number        // default 6 for agent chats
   historyMessages?: number // default 12 for agent chats (was 6)
-  allowedTools?: string[]  // default [] (no tools) for agent chats
+  // the agent's own tool list: absent = not narrowed, [] = no tools (see agent-allowed-tools.ts); on Claude chat, absent also means no built-in tools
+  allowedTools?: string[]
   summarizeAfter?: number  // summarize conversation after this many messages (default 15, was 20)
   llm?: string             // "claude:<model-id>" | "ollama:<model-id>" | "gemini:<model-id>" | "ext:<cuid>" — defaults to Claude Sonnet
 
@@ -396,6 +398,7 @@ async function* streamOllamaPlain(
 async function* streamOllamaTools(
   run: ChatRun, systemPrompt: string, history: ChatHistory, model: string,
   baseUrl: string | undefined, gw: ChatGateway, abortSignal: AbortSignal | undefined, userId: string | undefined, sampling: OllamaSampling,
+  agent?: ChatToolContext['agent'],
 ): AsyncGenerator<StreamChunk> {
   await run.trace({ type: 'text_generation', content: run.prompt, fullContext: buildFullContextSnapshot(systemPrompt, history, gw.tools) })
   const cfg = await resolveOllama(model, baseUrl, undefined, sampling)
@@ -403,6 +406,7 @@ async function* streamOllamaTools(
 
   const role = await getChatUserRole(userId)
   const tools = filterToolsForRole([...gw.tools.map(toSpec), ...OLLAMA_LOCAL_TOOLS], role, t => t.name)
+    .filter(t => listAllows(agent?.allowedTools, t.name))
   const cap = new RunTokenCap(await getRunTokenCap())
 
   yield* streamChatLoop({
@@ -413,7 +417,7 @@ async function* streamOllamaTools(
     maxTurns: 15,
     signal: abortSignal,
     toolCtx: {
-      userId, environmentId: gw.environmentId, conversationId: run.conversationId, gateway: gw.client,
+      userId, environmentId: gw.environmentId, conversationId: run.conversationId, gateway: gw.client, agent,
       validate: false, registryNames: OLLAMA_LOCAL_NAMES, adaptArgs: adaptOllamaToolArgs,
     },
     runCap: {
@@ -469,6 +473,7 @@ async function* streamOpenAIChatCore(
   abortSignal: AbortSignal | undefined,
   userId: string | undefined,
   sampling: OpenAISampling = {},
+  agent?: ChatToolContext['agent'],
 ): AsyncGenerator<StreamChunk> {
   await run.trace({ type: 'text_generation', content: run.prompt, fullContext: buildFullContextSnapshot(systemPrompt, history, gw.tools) })
 
@@ -476,6 +481,7 @@ async function* streamOpenAIChatCore(
   // is never offered tools this user can't run (readonly → no tools at all).
   const role = await getChatUserRole(userId)
   const tools = filterToolsForRole(dedupeTools([...registryChatToolSpecs(), ...gw.tools.map(toSpec)]), role, t => t.name)
+    .filter(t => listAllows(agent?.allowedTools, t.name))
 
   const extraBody: Record<string, unknown> = {}
   if (sampling.temperature != null) extraBody.temperature = sampling.temperature
@@ -502,7 +508,7 @@ async function* streamOpenAIChatCore(
     maxTurns: 10,
     signal: abortSignal,
     toolCtx: {
-      userId, environmentId: gw.environmentId, conversationId: run.conversationId, gateway: gw.client,
+      userId, environmentId: gw.environmentId, conversationId: run.conversationId, gateway: gw.client, agent,
       validate: true, gatewaySchemas: new Map(gw.tools.map(t => [t.name, t.inputSchema])),
     },
     runCap: {
@@ -645,6 +651,7 @@ async function* streamAgentChatInner(
   // fallback to any connected environment, which exposed that gateway to
   // agents with no assignment. readonly users never get tools.
   const toolsAllowed = canUseTools(await getChatUserRole(userId))
+  const agent = { allowedTools: allowedToolsOf({ contextConfig }) }
 
   const loadAgentGateway = async (): Promise<ChatGateway | null> => {
     if (!toolsAllowed) return null
@@ -659,7 +666,7 @@ async function* streamAgentChatInner(
     try {
       const client = new GatewayClient(env.gatewayUrl, env.gatewayToken, humanActor(userId))
       const tools = await client.listTools()
-      return tools.length ? { tools, client, environmentId: env.id } : null
+      return tools.length ? { tools: tools.filter(t => listAllows(agent.allowedTools, t.name)), client, environmentId: env.id } : null
     } catch {
       return null
     }
@@ -700,8 +707,13 @@ async function* streamAgentChatInner(
 
     if (provider === 'ollama') {
       if (gw) {
-        const systemPrompt = await getSystemPrompt(gw.tools.map(t => t.name), agentSystemPrompt + activeTasks, conversationId, knowledgeContext)
-        yield* streamOllamaTools(run, systemPrompt, trimmedHistory, model, baseUrl, gw, undefined, userId, sampling)
+        // A listed agent's prompt names what it is offered, local tools included.
+        const names = [...gw.tools.map(t => t.name), ...(agent.allowedTools?.filter(t => OLLAMA_LOCAL_NAMES.has(t)) ?? [])]
+        const systemPrompt = names.length
+          ? await getSystemPrompt(names, agentSystemPrompt + activeTasks, conversationId, knowledgeContext)
+          : agentSystemPrompt + activeTasks + '\n\nNo tools are allowed for this agent.'
+            + (await getSystemPromptParts([], undefined, conversationId, knowledgeContext)).volatile
+        yield* streamOllamaTools(run, systemPrompt, trimmedHistory, model, baseUrl, gw, undefined, userId, sampling, agent)
       } else {
         yield* streamOllamaPlain(run, agentSystemPrompt + activeTasks + noGwSuffix + kcSection, trimmedHistory, model, baseUrl, timeoutSecs, sampling)
       }
@@ -712,23 +724,28 @@ async function* streamAgentChatInner(
     // ORION template would conflict with the agent's persona, so the prompt is
     // built here: stable parts first (persona, tools, rules, cluster context),
     // volatile parts last (active tasks, RAG) so the prefix is cacheable.
-    const openAISystemPrompt = gw
-      ? `${agentSystemPrompt}
-
-You have the following MCP tools available:
+    // Empty when the agent's list allows none of the gateway's tools.
+    const toolSection = gw?.tools.length
+      ? `You have the following MCP tools available:
 ${gw.tools.map(t => `  - ${t.name}: ${t.description || 'No description'}`).join('\n')}
 
 Tool usage rules:
 - Call tools immediately when you need real data. Do not ask permission first.
 - NEVER make up or hallucinate tool output. Always use a tool and return its real result.
 
-${readClusterContext()}${activeTasks}${kcSection}`
+`
+      : ''
+    const openAISystemPrompt = gw
+      ? `${agentSystemPrompt}
+
+${toolSection}${readClusterContext()}${activeTasks}${kcSection}`
       : agentSystemPrompt + activeTasks + noGwSuffix + kcSection
     yield* streamOpenAIChatCore(
       run, openAISystemPrompt, trimmedHistory, model, baseUrl!, apiKey,
       { client: gw?.client ?? null, tools: gw?.tools ?? [], environmentId: gw?.environmentId },
       undefined, userId,
       { temperature: sampling.temperature, topP: sampling.topP, seed: sampling.seed },
+      agent,
     )
     return
   }
@@ -741,7 +758,9 @@ ${readClusterContext()}${activeTasks}${kcSection}`
   // Claude path — claude:<model-id> or bare 'claude' (default)
   const claudeModel  = llm.startsWith('claude:') ? llm.slice('claude:'.length) : undefined
   const maxTurns     = contextConfig.maxTurns ?? 6
-  const allowedTools = toolsAllowed ? (contextConfig.allowedTools ?? []) : []
+  // The CLI only knows its own tool names (Read, Bash(...)); ORION names in the
+  // list must not turn "no built-ins" into the CLI's default set.
+  const allowedTools = toolsAllowed ? (agent.allowedTools ?? []).filter(t => /^[A-Z]/.test(t)) : []
 
   const overridePrompt = `You are NOT Claude Code and NOT the Claude CLI. Do not mention or reference Claude Code, Anthropic's CLI, or any developer tooling.
 
