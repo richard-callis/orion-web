@@ -66,17 +66,26 @@ export function computeOutgoingEdges(
   return edges
 }
 
+export const WIKI_HREF = '#wiki:'
+type MdNode = { type: string; value?: string; children?: MdNode[] }
+
 /**
- * Find all notes that reference the given note title (backlinks).
+ * Markdown for reading: [[Title]] and [[Title|Alias]] become links. They are replaced before
+ * parsing (so an alias works in a table), and `remarkKeepCode` puts code back as written.
  */
-export function findBacklinks(
-  notes: Array<{ id: string; title: string; content: string }>,
-  targetTitle: string,
-): Array<{ id: string; title: string }> {
-  const target = targetTitle
-  return notes.filter(note => {
-    if (note.title === target) return false
-    const links = parseWikilinks(note.content)
-    return links.some(l => l.target === target)
-  }).map(n => ({ id: n.id, title: n.title }))
+export function wikiMarkdown(content: string) {
+  const written = new Map<string, string>()
+  const markdown = content.replace(/\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]/g, (original, title: string, alias?: string) => {
+    const target = encodeURIComponent(title.trim()).replace(/\(/g, '%28').replace(/\)/g, '%29')
+    const link = `[${alias || title}](${WIKI_HREF}${target})`
+    written.set(link, original)
+    return link
+  })
+  const restore = (node: MdNode) => {
+    if (node.type === 'code' || node.type === 'inlineCode') {
+      for (const [link, original] of written) node.value = node.value?.split(link).join(original)
+    }
+    node.children?.forEach(restore)
+  }
+  return { markdown, remarkKeepCode: () => restore }
 }

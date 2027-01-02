@@ -177,10 +177,6 @@ export function SettingsForm({
           />
         </SettingRow>
 
-        <SettingRow label="Enable Notes" description="Show the Notes section in the sidebar">
-          <Toggle value={general['features.notes']} onChange={v => setGenField('features.notes', v)} />
-        </SettingRow>
-
         <SettingRow label="Enable Backups" description="Show the Backups section in the sidebar">
           <Toggle value={general['features.backups']} onChange={v => setGenField('features.backups', v)} />
         </SettingRow>
