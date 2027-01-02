@@ -198,11 +198,11 @@ enc:v1:<base64(12-byte IV || 16-byte GCM auth tag || ciphertext)>
 
 The functions `encryptWithKey()` and `decryptWithKey()` accept an explicit key parameter, enabling rotation workflows:
 
-1. Admin calls the key rotation API endpoint (PR #615).
-2. The endpoint re-encrypts all sensitive fields using the new key.
-3. `ORION_ENCRYPTION_KEY` is updated in the environment.
+1. `POST /api/internal/encryption/rotate` with `Authorization: Bearer <ORION_ROTATION_TOKEN>` and `{ "key": NEW }`.
+2. At once, set `ORION_ENCRYPTION_KEY=NEW` and recreate web and worker (`docker compose up -d orion orion-worker`; `restart` does not reload `.env`).
+3. Call it again with `{ "key": NEW, "previousKey": OLD }`. A value that no given key can read gives 409 and nothing changes. Keep OLD as long as any database dump made before step 3 succeeded exists; after restoring such a dump, run step 3 again.
 
-`FactoryRepoKey.secret` isn't re-encrypted. On the next fetch ORION replaces the key it can no longer decrypt with a new one, which needs the git provider token to have admin on the repo.
+Not re-encrypted: `EnvironmentGitCredential.secret` and `FactoryRepoKey.secret`. On the next use ORION replaces one it can no longer decrypt with a new one, which needs the git provider token to have admin on the repo.
 
 ### Encrypted Fields
 
@@ -219,6 +219,10 @@ The following database fields are encrypted at rest:
 | `User` | `totpSecret` (Base32 TOTP secret) | PR #620 |
 | `User` | `totpRecoveryCodes` (JSON array of bcrypt hashes) | PR #620 |
 | `FactoryRepoKey` | `secret` | SK-W6b |
+| `FactoryTranscript` | `wrappedKey` (an object's data key) | L9a |
+| `Agent` | `mcpToken` | — |
+| `User` | `githubTokenEncrypted` | — |
+| `EnvironmentGitCredential` | `secret` | — |
 
 ### Backward Compatibility
 

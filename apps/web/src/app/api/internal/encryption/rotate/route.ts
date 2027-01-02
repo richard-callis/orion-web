@@ -6,10 +6,14 @@
  *
  * One transaction, all or nothing: a value no known key can read is reported (409) and nothing
  * changes. A value already under `key` is left as it is, so the call is safe to repeat.
+ * Not rotated, as they are minted again when unreadable: EnvironmentGitCredential.secret, FactoryRepoKey.secret.
  * Web and worker keep writing with the old key until they restart, so:
  *   1. POST { key: NEW }
- *   2. set ORION_ENCRYPTION_KEY=NEW and restart web and worker
- *   3. POST { key: NEW, previousKey: OLD } — keep OLD until this answers 200
+ *      Do step 2 at once: until then neither process reads rotated values. To go back: POST { key: OLD, previousKey: NEW }
+ *   2. set ORION_ENCRYPTION_KEY=NEW, recreate web and worker (docker compose up -d orion orion-worker;
+ *      `restart` does not reload .env)
+ *   3. POST { key: NEW, previousKey: OLD }
+ * Keep OLD while any database dump made before step 3 succeeded exists; after restoring one, repeat step 3.
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { timingSafeEqual } from 'crypto'
@@ -28,6 +32,8 @@ const COLUMNS: Array<[table: string, idColumn: string, column: string, plain: Pl
   ['Environment', 'id', 'federationToken', 'encrypt'],
   ['ExternalModel', 'id', 'apiKey', 'encrypt'],
   ['WebhookTrigger', 'id', 'secret', 'skip'],
+  ['User', 'id', 'totpSecretEncrypted', 'skip'], ['User', 'id', 'totpRecoveryCodesEncrypted', 'skip'],
+  ['User', 'id', 'githubTokenEncrypted', 'skip'], ['Agent', 'id', 'mcpToken', 'skip'],
   ['SystemSetting', 'key', 'value', 'skip'],
 ]
 const PAGE = 1000
@@ -98,8 +104,10 @@ export async function POST(req: NextRequest) {
   let migrated = 0
   let failed = 0
   const errors: Array<{ model: string; id: string; field: string; error: string }> = []
+  let at = 'start' // the table and column in work, for the log
 
   async function rotate(tx: Prisma.TransactionClient, [table, idColumn, column, plain]: (typeof COLUMNS)[number]) {
+    at = `${table}.${column}`
     const json = table === 'SystemSetting'
     const read = json ? `"${column}" #>> '{}'` : `"${column}"`
     let after = ''
@@ -143,9 +151,10 @@ export async function POST(req: NextRequest) {
     migrated = 0
     if (e !== unreadable) {
       broken = true
-      // The code or name only: a database message can quote a row.
+      // The codes or name only: a database message can quote a row.
       const { code, name } = e as { code?: string; name?: string }
-      console.error(`Key rotation rolled back: ${code ?? name}`)
+      const sqlState = (e as any)?.meta?.driverAdapterError?.cause?.originalCode
+      console.error(`Key rotation rolled back at ${at}: ${code ?? name}${sqlState ? ` (${sqlState})` : ''}`)
     }
   }
 
@@ -158,14 +167,16 @@ export async function POST(req: NextRequest) {
   }).catch(() => {})
 
   if (broken) {
-    return NextResponse.json({ error: 'Key rotation failed and was rolled back. Keep the old key and run it again.' }, { status: 500 })
+    return NextResponse.json({ error: 'Key rotation failed and was rolled back. Keep the old key, see the web container\'s log and run it again.' }, { status: 500 })
   }
+  const restartNeeded = failed === 0 && !Buffer.from(process.env.ORION_ENCRYPTION_KEY ?? '', 'base64').equals(Buffer.from(newKeyBase64, 'base64'))
   return NextResponse.json({
     migrated,
     failed,
     errors,
+    restartNeeded,
     message: failed > 0
-      ? `Nothing was changed: ${failed} values cannot be read. Keep the old key.`
-      : `Re-encryption complete: ${migrated} fields migrated`,
+      ? `Nothing was changed: ${failed} value(s) cannot be read (at most 20 are listed). If an earlier key wrote them, pass it as previousKey; otherwise set those values again or clear them, then retry. Keep the old key.`
+      : `Re-encryption complete: ${migrated} fields migrated${restartNeeded ? '. This process still uses the old key: set ORION_ENCRYPTION_KEY to the new key, recreate web and worker, then call again with previousKey set to the old key. Keep the old key.' : ''}`,
   }, { status: failed > 0 ? 409 : 200 })
 }
