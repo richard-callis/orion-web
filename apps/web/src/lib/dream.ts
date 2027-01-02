@@ -759,6 +759,7 @@ export async function runSkillCrafting(): Promise<void> {
 
   const tasks = await prisma.task.findMany({
     where: {
+      kind:      'task',
       status:    'done',
       updatedAt: { gt: lastRun },
     },

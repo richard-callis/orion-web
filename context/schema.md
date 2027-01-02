@@ -333,6 +333,8 @@
 | Field | Type | Attributes | Notes |
 |---|---|---|---|
 | id | String | `@id @default(cuid())` |  |
+| kind | String | `@default("task")` | task \| bug (a bug also has a Bug row) |
+| bug | → Bug? |  |  |
 | title | String |  |  |
 | description | String? | `@db.Text` |  |
 | plan | String? | `@db.Text` |  |
@@ -588,16 +590,18 @@
 | Field | Type | Attributes | Notes |
 |---|---|---|---|
 | id | String | `@id @default(cuid())` |  |
-| title | String |  |  |
-| description | String? | `@db.Text` |  |
+| taskId | String? | `@unique` |  |
+| task | → Task? | `@relation(fields: [taskId], references: [id], onDelete: Cascade)` |  |
+| title | String | `@default("")` | old, unread: see Task |
+| description | String? | `@db.Text` | old, unread: see Task |
 | severity | String | `@default("medium")` | low \| medium \| high \| critical |
-| status | String | `@default("open")` | open \| triaged \| in_progress \| resolved \| closed |
+| status | String | `@default("open")` | old, unread: see Task. open \| triaged \| in_progress \| resolved \| closed |
 | area | String? |  | component/area e.g. "Traefik", "Auth", "Game Servers" |
 | reportedBy | String | `@default("admin")` |  |
-| assignedUserId | String? |  |  |
+| assignedUserId | String? |  | old, unread: see Task |
 | assignedUser | → User? | `@relation("AssignedBugUser", fields: [assignedUserId], references: [id], onDelete: SetNull)` |  |
 | createdAt | DateTime | `@default(now())` |  |
-| updatedAt | DateTime | `@updatedAt` |  |
+| updatedAt | DateTime | `@updatedAt` | old, unread: see Task |
 | source | String? |  | "self-diagnosis"; null for bugs filed by people |
 | fingerprint | String? | `@unique` | sha256 of signal kind + normalized message |
 | evidence | Json? |  | most recent occurrences: [{ ref, at, excerpt, note? }] |
@@ -2266,7 +2270,7 @@
 | Field | Type | Attributes | Notes |
 |---|---|---|---|
 | id | String | `@id` |  |
-| cursor | String |  | "<stream>:<seq>" for "events"; an event id or "done" for "scrub-v1"; the dispatcher's opaque cursor for "tasks" |
+| cursor | String |  | "<stream>:<seq>" for "events"; an event id or "done" for "scrub-v1"; the dispatcher's opaque cursor for "tasks"; "set" or "unset" for "tasks-connection" |
 | updatedAt | DateTime | `@updatedAt` |  |
 
 ### DispatcherGap
@@ -2306,7 +2310,7 @@
 | cacheCreationTokens | BigInt? |  |  |
 | cacheReadTokens | BigInt? |  |  |
 | attemptCount | Int? |  |  |
-| completeness | Json | `@default("{}")` | { item: captured \| pending \| too large \| purged \| off \| lost \| not available }, plus reread while the task sync has to read it again |
+| completeness | Json | `@default("{}")` | { item: captured \| truncated \| pending \| too large \| not kept \| failed \| purged \| off \| lost \| not available }, plus reread while the task sync has to read it again |
 | purgedAt | DateTime? |  | content purged by an admin; no ingest path writes it again |
 | createdAt | DateTime? |  | the dispatcher's times |
 | updatedAt | DateTime? |  |  |
@@ -2423,7 +2427,7 @@
 | attempt | → FactoryAttempt | `@relation(fields: [taskId, attemptN], references: [taskId, n], onDelete: Restrict)` |  |
 | complete | Boolean | `@default(false)` | the dispatcher's flag |
 | truncated | Boolean? |  | the dispatcher's flag: the file is cut short |
-| status | String | `@default("pending")` | captured \| pending \| too large \| purged \| off \| lost \| not available |
+| status | String | `@default("pending")` | captured \| truncated \| pending \| too large \| not kept \| failed \| purged \| off \| lost \| not available |
 | objectKey | String? | `@unique` |  |
 | bytes | BigInt? |  | uncompressed |
 | gzBytes | BigInt? |  | the dispatcher's gzip file |

@@ -61,13 +61,14 @@ export const MANAGEMENT_TOOL_DEFS: ManagementToolDef[] = getAllTools().filter(t 
  *   (wrong FK space, and left `ctx.userId` — and therefore any per-user note
  *   scoping like `knowledge_search`'s — unset).
  */
-export async function executeManagedTool(name: string, argsRaw: string, actorId?: string, userId?: string): Promise<string> {
+export async function executeManagedTool(name: string, argsRaw: string, actorId?: string, userId?: string, allowedTools?: string[] | null): Promise<string> {
   let args: unknown
   try { args = JSON.parse(argsRaw || '{}') } catch { args = {} }
 
   const ctx: ToolExecutionContext = {
     agentId: actorId,
     userId,
+    allowedTools,
     prisma,
   }
 

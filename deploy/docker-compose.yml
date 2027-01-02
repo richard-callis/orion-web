@@ -1,5 +1,20 @@
+# Factory log store accounts (docs/design/factory-logging.md §3), never in x-orion-env: the put and
+# get key is orion-worker's, the get-only key the web container's. Empty = not configured.
+x-factory-logs-put: &factory-logs-put
+  FACTORY_LOGS_S3_ACCESS_KEY_ID: ${FACTORY_LOGS_S3_ACCESS_KEY_ID:-}
+  FACTORY_LOGS_S3_SECRET_ACCESS_KEY: ${FACTORY_LOGS_S3_SECRET_ACCESS_KEY:-}
+x-factory-logs-get: &factory-logs-get
+  FACTORY_LOGS_S3_READ_ACCESS_KEY_ID: ${FACTORY_LOGS_S3_READ_ACCESS_KEY_ID:-}
+  FACTORY_LOGS_S3_READ_SECRET_ACCESS_KEY: ${FACTORY_LOGS_S3_READ_SECRET_ACCESS_KEY:-}
+# Where the store is: not secret, so both containers and minio-init get it.
+x-factory-logs-store: &factory-logs-store
+  FACTORY_LOGS_S3_ENDPOINT: ${FACTORY_LOGS_S3_ENDPOINT:-http://minio:9000}
+  FACTORY_LOGS_S3_BUCKET: ${FACTORY_LOGS_S3_BUCKET:-orion-factory-logs}
+  FACTORY_LOGS_S3_REGION: ${FACTORY_LOGS_S3_REGION:-us-east-1}
+
 # Shared by the orion (web) and orion-worker services — same image, same config.
 x-orion-env: &orion-env
+    <<: *factory-logs-store
     # Remote gateway manifests pin the same gateway image this host runs (lib/gateway-image.ts).
     GITHUB_ORG: ${GITHUB_ORG}
     ORION_GATEWAY_IMAGE_TAG: ${ORION_GATEWAY_VERSION:-${ORION_VERSION:-latest}}
@@ -122,7 +137,8 @@ services:
         condition: service_healthy
       redis-master:
         condition: service_healthy
-    environment: *orion-env
+    environment:
+      <<: [*orion-env, *factory-logs-get]
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes: *orion-volumes
@@ -186,11 +202,13 @@ services:
       orion:
         condition: service_healthy
     environment:
-      <<: *orion-env
+      <<: [*orion-env, *factory-logs-put]
       # Agent dispatcher event ingester (jobs/dispatcher-events.ts): worker only, so the web
       # container never holds the observer token. Either one empty = off.
       DISPATCHER_EVENTS_URL: ${DISPATCHER_EVENTS_URL:-}
       DISPATCHER_EVENTS_TOKEN: ${DISPATCHER_EVENTS_TOKEN:-}
+      # Transcript archive (jobs/factory-transcripts.ts): a token of its own, worker only. Empty = off.
+      DISPATCHER_ARCHIVE_TOKEN: ${DISPATCHER_ARCHIVE_TOKEN:-}
       # Dispatcher request API (lib/dispatcher-requests.ts): worker only, so the web container never
       # holds the request token. Any one empty = off.
       DISPATCHER_REQUESTS_URL: ${DISPATCHER_REQUESTS_URL:-}
@@ -607,7 +625,7 @@ services:
           cpus: '2'
           memory: 2G
 
-  # ── MinIO init container — creates orion-audit-logs bucket on startup ────────
+  # ── MinIO init container — buckets and accounts, on every start ─────────────
   minio-init:
     image: ghcr.io/${GITHUB_ORG}/orion-mc:${ORION_MC_VERSION:-RELEASE.2025-08-13T08-35-41Z}
     build:
@@ -617,13 +635,14 @@ services:
     depends_on:
       minio:
         condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      /usr/bin/mc alias set myminio http://minio:9000 ${MINIO_ROOT_USER} ${MINIO_ROOT_PASSWORD};
-      /usr/bin/mc mb myminio/orion-audit-logs --ignore-existing;
-      /usr/bin/mc version enable myminio/orion-audit-logs;
-      echo 'MinIO bucket orion-audit-logs initialized with versioning';
-      "
+    environment:
+      <<: [*factory-logs-store, *factory-logs-put, *factory-logs-get]
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-}
+      AUDIT_EXPORT_S3_BUCKET: ${AUDIT_EXPORT_S3_BUCKET:-orion-audit-logs}
+    volumes:
+      - ./minio-init.sh:/minio-init.sh:ro
+    entrypoint: ["/bin/sh", "/minio-init.sh"]
 
   # ── Redis Sentinel cluster (3 sentinels for HA + distributed rate limiting) ──
   # Master node (port 6379)

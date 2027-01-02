@@ -16,6 +16,7 @@ const db = vi.hoisted(() => ({
   chatMessage:    { create: vi.fn() },
   agentMessage:   { create: vi.fn() },
   environment:    { findMany: vi.fn() },
+  task:           { findUnique: vi.fn(), update: vi.fn() },
 }))
 
 vi.mock('./tool-registry', () => reg)
@@ -33,6 +34,15 @@ beforeEach(() => {
   db.chatRoomMember.create.mockResolvedValue({})
   db.chatMessage.create.mockResolvedValue({})
   db.environment.findMany.mockResolvedValue([{ name: 'prod' }])
+})
+
+describe('bug tasks', () => {
+  it.each(['update_task', 'orion_manage_task'])('%s refuses a bug and writes nothing', async name => {
+    db.task.findUnique.mockResolvedValue({ id: 't1', kind: 'bug' })
+    const out = await reg.store.get(name).handler({ taskId: 't1', status: 'done', assignedAgent: 'a1' }, ctx({ roomId: 'r1' }))
+    expect(out).toBe('Error: t1 is a bug, not a task')
+    expect(db.task.update).not.toHaveBeenCalled()
+  })
 })
 
 describe('room tool registration', () => {

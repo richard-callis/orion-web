@@ -1,347 +1,128 @@
 'use client'
-import { useState, useEffect } from 'react'
-import { BarChart2, Coins, RefreshCw, TrendingUp, Zap, Calendar, Activity, Cpu, PiggyBank, DollarSign } from 'lucide-react'
 
-type Days = 7 | 30 | 90
+/** Costs: what was spent on AI models, by whom, per day and by model. Read only. */
+import { useState } from 'react'
+import Link from 'next/link'
+import { RefreshCw } from 'lucide-react'
+import { useSession } from 'next-auth/react'
+import useSWR from 'swr'
+import { cn } from '@/components/ui/cn'
+import { ErrorBanner } from '@/components/ui/ErrorBanner'
+import { focusRing } from '@/components/ui/screen'
+import { swrFetcher } from '@/lib/api'
+import { PERIODS, money, usd, type CostSummary, type Line, type Period } from '@/lib/costs'
 
-interface AgentRow {
-  agentId: string
-  agentName: string
-  inputTokens: number
-  outputTokens: number
-  costUsd: number
-  savingsUsd: number
-  tasks: number
-  last7: number[]
-}
+const CARD = 'rounded-lg border border-border-subtle bg-bg-card px-4 md:px-5 py-4'
+const H2 = 'text-[15px] font-semibold text-text-primary'
+const COLS = '@2xl:grid @2xl:grid-cols-[minmax(0,1.5fr)_70px_90px_160px_90px] @2xl:gap-4 px-4 md:px-5'
+const LABEL = 'text-text-muted @2xl:sr-only'
+const HEADLINE: Record<Period, string> = { month: 'this month', 'last-month': 'last month', '7d': 'in the last 7 days', '30d': 'in the last 30 days', '90d': 'in the last 90 days' }
 
-interface DayRow {
-  date: string
-  inputTokens: number
-  outputTokens: number
-  costUsd: number
-  savingsUsd: number
-}
+const count = (n: number) => new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(n)
+const tokens = (l: Line) => `${count(l.input + l.output)} tokens`
+const tasks = (n: number) => `${n} ${n === 1 ? 'task' : 'tasks'}`
 
-interface ModelRow {
-  modelId: string
-  selfHosted: boolean
-  inputTokens: number
-  outputTokens: number
-  costUsd: number
-  savingsUsd: number
-}
-
-interface Summary {
-  totalInputTokens: number
-  totalOutputTokens: number
-  totalCostUsd: number
-  totalSavingsUsd: number
-  totalTasks: number
-  byAgent: AgentRow[]
-  byModel: ModelRow[]
-  byDay: DayRow[]
-}
-
-function fmt(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
-  return String(n)
-}
-
-function fmtUsd(n: number): string {
-  if (n === 0) return '—'
-  if (n < 0.01) return '<$0.01'
-  if (n >= 1000) return `$${(n / 1000).toFixed(1)}K`
-  return `$${n.toFixed(2)}`
-}
-
-function Sparkline({ data }: { data: number[] }) {
-  if (!data.length) return <div className="w-16 h-5" />
-  const max = Math.max(...data, 1)
+function Spender({ w, admin }: { w: CostSummary['who'][number]; admin: boolean }) {
+  const peak = Math.max(...w.last7, 1)
   return (
-    <div className="flex items-end gap-px h-5 w-16">
-      {data.map((v, i) => (
-        <div
-          key={i}
-          className="flex-1 bg-accent/50 rounded-xs"
-          style={{ height: `${Math.max(10, (v / max) * 100)}%` }}
-          title={String(v)}
-        />
-      ))}
-    </div>
+    <li className={cn(COLS, 'flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-border-subtle py-3 text-[13px] text-text-secondary')}>
+      <div className="w-full min-w-0 wrap-anywhere">{w.coding && admin ? <Link href="/factory" className={cn('-my-3 inline-block py-3 text-sm font-medium text-text-primary', focusRing)}>{w.name}</Link> : <span className="block text-sm font-medium text-text-primary">{w.name}</span>}
+        {w.note && <span className="block text-text-muted">{w.note}</span>}
+        <span className="block text-text-muted">{tokens(w)} ({count(w.input)} in, {count(w.output)} out){w.tasks > 0 && ` · ${tasks(w.tasks)}`}</span>
+      </div>
+      <div className="@2xl:text-right"><span className={LABEL}>Recorded uses: </span>{w.coding ? '–' : w.runs}</div>
+      <div className="font-mono text-text-primary @2xl:text-right"><span className={cn(LABEL, 'font-sans')}>Spent: </span>{money(w)}
+        {w.equivalent > 0 && <span className="block text-xs text-text-muted">{usd(w.equivalent)} cloud equivalent</span>}
+      </div>
+      <div className="w-full min-w-0 @2xl:w-auto">
+        {w.budgets && <span className={LABEL}>Budget: </span>}{w.budgets?.length === 0 && <span className="text-text-muted">No budget</span>}
+        {w.budgets?.map(b => (<div key={b.when} className="mb-1">
+            {w.coding && `Counts against ${w.bookedTo}: `}{count(b.used)} of {count(b.limit)} tokens {b.when}{b.sharesBudget && ', coding agents included'}
+            <div aria-hidden="true" className="mt-1 h-1.5 overflow-hidden rounded-full bg-border-visible"><div className={cn('h-full', b.used >= b.limit ? 'bg-status-warning' : 'bg-accent')} style={{ width: `${b.limit ? Math.min(100, b.used / b.limit * 100) : 100}%` }} /></div>
+          </div>
+        ))}</div>
+      <div className="flex items-end gap-2 @2xl:flex-col">
+        <span aria-hidden="true" className="text-text-muted @2xl:hidden">Last 7 days:</span>
+        <div role="img" aria-label={`Tokens per day, last 7 days: ${w.last7.map(count).join(', ')}`} className="flex h-5 w-16 items-end gap-px">
+          {w.last7.map((v, i) => <div key={i} className="flex-1 bg-accent/60" style={{ height: `${v ? Math.max(10, v / peak * 100) : 0}%` }} />)}</div>
+        {w.budgets?.some(b => b.used >= b.limit) && <span className="rounded-sm bg-needs-chip px-2 py-0.5 text-xs font-medium text-needs-text">{w.coding ? `${w.bookedTo}'s budget reached` : 'Budget reached'}</span>}
+      </div>
+    </li>
+  )
+}
+
+function PerDay({ days }: { days: CostSummary['days'] }) {
+  // Dollar bars would understate a day with unpriced usage, so then the bars are tokens.
+  const dollars = days.every(d => !d.unpriced && !d.equivalent) && days.some(d => d.usd > 0)
+  const value = (d: Line) => dollars ? d.usd : d.input + d.output
+  const show = (v: number) => dollars ? usd(v) : `${count(v)} tokens`
+  const max = Math.max(...days.map(value)), top = days.find(d => value(d) === max)
+  return (
+    <section className={CARD}><h2 className={cn(H2, 'flex flex-wrap justify-between gap-x-3')}>{dollars ? 'Spent per day' : 'Tokens per day'} <span className="text-right text-[13px] font-normal text-text-muted">last 14 days{max > 0 && `, highest ${show(max)} on ${top?.date.slice(5)}`}</span></h2>
+      {max === 0 ? <p className="mt-3.5 text-sm text-text-muted">No usage in the last 14 days.</p> : <div role="img" aria-label={`${dollars ? 'Spend' : 'Tokens'} per day for the last 14 days; the highest was ${show(max)}`} className="mt-3.5 flex h-[120px] items-end gap-1.5 border-b border-border-visible">
+        {days.map((d, i) => <div key={d.date} className={cn('flex-1 rounded-t-sm', i === 13 ? 'bg-run-text' : 'bg-accent/75')} style={{ height: `${value(d) ? Math.max(2, value(d) / max * 100) : 0}%` }} />)}</div>}
+      <div className="mt-1.5 flex justify-between gap-3 text-xs text-text-muted"><span>{days[0].date.slice(5)}</span><span>today {show(value(days[13]))}</span></div>
+      <details className="text-[13px]"><summary className={cn('min-h-11 cursor-pointer content-center text-accent', focusRing)}>Show as a table</summary>
+        <table className="w-full text-right text-text-secondary [&_td]:pl-2 [&_th]:pl-2 [&_th:first-child]:pl-0 [&_td]:whitespace-nowrap [&_tbody_th]:whitespace-nowrap"><caption className="sr-only">Per day, in UTC</caption>
+          <thead><tr><th scope="col" className="text-left">Day</th><th scope="col">Spent</th><th scope="col">Tokens</th><th scope="col">Cloud equivalent</th></tr></thead>
+          <tbody>{days.map(d => <tr key={d.date}><th scope="row" className="text-left font-normal">{d.date.slice(5)}</th><td>{money(d)}</td><td>{count(d.input + d.output)}</td><td>{d.equivalent ? usd(d.equivalent) : '–'}</td></tr>)}</tbody></table>
+      </details>
+    </section>
+  )
+}
+
+function Costs({ data, admin }: { data: CostSummary; admin: boolean }) {
+  const { total, who, models, period } = data
+  return (
+    <>
+      <section aria-live="polite" aria-atomic="true" className={CARD}><h2 className="text-[13px] text-text-secondary">Spent {HEADLINE[period]}</h2>
+        <p className="font-mono text-[32px] font-semibold leading-tight text-text-primary">{money(total)}</p>
+        <p className="text-[13px] text-text-secondary">{tokens(total)} ({count(total.input)} in, {count(total.output)} out) · {tasks(total.tasks)}. {total.usd > 0 && 'An estimate from model prices, not a bill. '}Chats with Orion itself are not recorded, so they are not counted.</p>
+        {total.unpriced > 0 && !data.pricesMissing && <p className="text-[13px] text-text-secondary">{count(total.unpriced)} tokens have no price{models.some(m => m.configured && m.unpriced > 0) ? <>. {admin ? <Link href="/admin/models" className={cn('inline-flex min-h-11 items-center text-accent underline', focusRing)}>Set model prices</Link> : 'Set model prices'}</> : ': coding agents, Claude sign-in, failed runs, built-in Gemini models, and models that are not listed under Models or share a name are not priced.'}</p>}
+      </section>
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:gap-6"><section aria-labelledby="who" className="min-w-0 flex-1">
+          <div className="flex min-h-11 items-center"><h2 id="who" className={H2}>Who spent it</h2></div>
+          <div className="@container overflow-hidden rounded-lg border border-border-subtle bg-bg-card">{!who.length ? <p className="px-5 py-4 text-sm text-text-muted">No usage was recorded {HEADLINE[period]}. Usage appears here once agents start working.</p> : <>
+                <div aria-hidden="true" className={cn(COLS, 'hidden py-2.5 text-xs font-semibold text-text-muted')}><span>Who</span><span className="text-right">Model use</span><span className="text-right">Spent</span><span>Budget</span><span>Last 7 days</span></div>
+                <ul>{who.map(w => <Spender key={w.key} w={w} admin={admin} />)}</ul>
+            </>}</div>
+        </section>
+        <div className="flex flex-col gap-4 lg:w-[340px] lg:shrink-0"><PerDay days={data.days} />
+          {models.length > 0 && (
+            <section className={CARD}>
+              <h2 className={H2}>By model</h2><dl className="mt-2">{models.map(m => (
+                  <div key={m.key} className="flex justify-between gap-4 border-t border-border-subtle py-2.5 text-sm first:border-t-0">
+                    <dt className="min-w-0 text-text-muted wrap-anywhere">{m.name}{m.selfHosted && ' (self-hosted)'}<span className="block text-xs">{tokens(m)} ({count(m.input)} in, {count(m.output)} out)</span></dt>
+                    <dd className="text-right font-mono text-[13px] text-text-primary">{money(m)}{m.equivalent > 0 && <span className="block text-xs text-text-muted">{usd(m.equivalent)} cloud equivalent</span>}</dd>
+                  </div>
+                ))}</dl>{total.equivalent > 0 && <p className="mt-2 text-xs text-text-muted">Self-hosted models saved about {usd(total.equivalent)}. An estimate, not counted in what was spent.</p>}
+            </section>
+          )}
+        </div>
+      </div>
+    </>
   )
 }
 
 export default function CostPage() {
-  const [days, setDays] = useState<Days>(30)
-  const [summary, setSummary] = useState<Summary | null>(null)
-  const [loading, setLoading] = useState(true)
-
-  const load = async (d: Days) => {
-    setLoading(true)
-    try {
-      const res = await fetch(`/api/cost/summary?days=${d}`)
-      if (res.ok) setSummary(await res.json())
-    } catch {}
-    setLoading(false)
-  }
-
-  useEffect(() => { load(days) }, [days])
-
-  const totalTokens = summary ? summary.totalInputTokens + summary.totalOutputTokens : 0
-  const topSpender  = summary?.byAgent[0]
-  const hasCost     = summary ? summary.totalCostUsd > 0 : false
-  const hasSavings  = summary ? summary.totalSavingsUsd > 0 : false
-
-  const busiestDay = summary?.byDay.reduce<DayRow | null>((best, d) =>
-    !best || (d.inputTokens + d.outputTokens) > (best.inputTokens + best.outputTokens) ? d : best
-  , null)
-
-  const maxDayTokens = summary
-    ? Math.max(...summary.byDay.map(d => d.inputTokens + d.outputTokens), 1)
-    : 1
-
+  const [period, setPeriod] = useState<Period>('month')
+  const { data, error, mutate, isLoading, isValidating } = useSWR<CostSummary>(`/api/cost/summary?period=${period}`, swrFetcher, { keepPreviousData: true })
+  const admin = useSession().data?.user?.role === 'admin'
   return (
-    <div className="flex flex-col h-full overflow-auto">
-      {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3 border-b border-border-subtle shrink-0">
-        <div className="flex items-center gap-2">
-          <Coins size={18} className="text-accent" />
-          <h1 className="text-sm font-semibold text-text-primary">Token Usage & Cost</h1>
-          {summary && (
-            <p className="text-xs text-text-muted ml-2">
-              {fmt(totalTokens)} tokens · {summary.totalTasks} tasks · {summary.byAgent.length} agents
-            </p>
-          )}
+    <div className="mx-auto flex max-w-[1104px] flex-col gap-4 p-4 md:gap-6 md:px-8 md:pt-7 md:pb-14">
+      <div className="flex flex-wrap items-start justify-between gap-3 lg:flex-nowrap">
+        <div className="min-w-0 flex-1"><h1 className="text-[21px] font-semibold text-text-primary md:text-2xl">Costs</h1><p className="mt-1.5 text-sm text-text-secondary">What Orion spends on AI models, and who spent it.</p>
         </div>
-        <div className="flex items-center gap-2">
-          <div className="flex items-center border border-border-subtle rounded-sm overflow-hidden">
-            {([7, 30, 90] as Days[]).map(d => (
-              <button
-                key={d}
-                onClick={() => setDays(d)}
-                className={`px-3 py-1 text-xs transition-colors ${
-                  days === d
-                    ? 'bg-accent/15 text-accent'
-                    : 'text-text-muted hover:text-text-primary hover:bg-bg-raised'
-                }`}
-              >
-                {d}d
-              </button>
-            ))}
-          </div>
-          <button
-            onClick={() => load(days)}
-            className="p-1.5 rounded-sm text-text-muted hover:text-text-primary hover:bg-bg-raised transition-colors"
-            title="Refresh"
-          >
-            <RefreshCw size={14} />
-          </button>
+        <button type="button" aria-label="Refresh" aria-disabled={isValidating} onClick={() => { if (!isValidating) mutate() }} className={cn('flex size-11 items-center justify-center rounded-md text-text-muted hover:text-text-primary', focusRing)}><RefreshCw size={16} aria-hidden="true" className={cn(isValidating && 'motion-safe:animate-spin')} /></button>
+        <div role="radiogroup" aria-label="Show" className="flex w-full flex-wrap gap-2 lg:w-auto">
+            {(Object.keys(PERIODS) as Period[]).map(key => (<label key={key} className={cn('inline-flex min-h-11 cursor-pointer items-center rounded-full px-3.5 text-[13px] has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-solid has-focus-visible:outline-accent', key === period ? 'bg-run-bg text-run-text ring-1 ring-inset ring-accent' : 'bg-bg-raised text-text-secondary')}>
+                <input type="radio" name="period" className="sr-only" checked={key === period} onChange={() => setPeriod(key)} />{PERIODS[key]}</label>))}
         </div>
       </div>
-
-      <div className="flex-1 overflow-auto p-4 space-y-4">
-        {loading ? (
-          <div className="text-center py-8 text-text-muted text-sm">Loading usage data...</div>
-        ) : summary ? (
-          <>
-            {/* Summary cards */}
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-              <div className="rounded-lg border border-border-subtle bg-bg-surface p-3">
-                <div className="text-2xl font-bold text-text-primary">{fmt(totalTokens)}</div>
-                <div className="text-[10px] text-text-muted mt-1 flex items-center gap-1">
-                  <Zap size={10} /> Total Tokens
-                </div>
-                <div className="text-[10px] text-text-muted mt-0.5">
-                  {fmt(summary.totalInputTokens)} in · {fmt(summary.totalOutputTokens)} out
-                </div>
-              </div>
-              <div className="rounded-lg border border-border-subtle bg-bg-surface p-3">
-                <div className="text-2xl font-bold text-text-primary">{summary.totalTasks}</div>
-                <div className="text-[10px] text-text-muted mt-1 flex items-center gap-1">
-                  <TrendingUp size={10} /> Total Tasks
-                </div>
-              </div>
-              {hasCost ? (
-                <div className="rounded-lg border border-border-subtle bg-bg-surface p-3">
-                  <div className="text-2xl font-bold text-text-primary">{fmtUsd(summary.totalCostUsd)}</div>
-                  <div className="text-[10px] text-text-muted mt-1 flex items-center gap-1">
-                    <DollarSign size={10} /> API Spend
-                  </div>
-                  <div className="text-[10px] text-text-muted mt-0.5">last {days} days</div>
-                </div>
-              ) : (
-                <div className="rounded-lg border border-border-subtle bg-bg-surface p-3">
-                  <div className="text-sm font-bold text-text-primary truncate" title={topSpender?.agentName}>
-                    {topSpender?.agentName ?? '—'}
-                  </div>
-                  <div className="text-[10px] text-text-muted mt-1">
-                    {topSpender ? fmt(topSpender.inputTokens + topSpender.outputTokens) + ' tokens' : ''}
-                  </div>
-                  <div className="text-[10px] text-text-muted mt-0.5 flex items-center gap-1">
-                    <BarChart2 size={10} /> Top Spender
-                  </div>
-                </div>
-              )}
-              {hasSavings ? (
-                <div className="rounded-lg border border-status-healthy/30 bg-status-healthy/5 p-3">
-                  <div className="text-2xl font-bold text-status-healthy">{fmtUsd(summary.totalSavingsUsd)}</div>
-                  <div className="text-[10px] text-text-muted mt-1 flex items-center gap-1">
-                    <PiggyBank size={10} /> Estimated Savings
-                  </div>
-                  <div className="text-[10px] text-text-muted mt-0.5">vs. cloud equivalent</div>
-                </div>
-              ) : (
-                <div className="rounded-lg border border-border-subtle bg-bg-surface p-3">
-                  <div className="text-sm font-bold text-text-primary">
-                    {busiestDay?.date ?? '—'}
-                  </div>
-                  <div className="text-[10px] text-text-muted mt-1">
-                    {busiestDay ? fmt(busiestDay.inputTokens + busiestDay.outputTokens) + ' tokens' : ''}
-                  </div>
-                  <div className="text-[10px] text-text-muted mt-0.5 flex items-center gap-1">
-                    <Calendar size={10} /> Busiest Day
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Daily bar chart */}
-            <div className="rounded-lg border border-border-subtle bg-bg-surface p-4">
-              <h3 className="text-xs font-medium text-text-primary mb-3 flex items-center gap-1.5">
-                <BarChart2 size={13} className="text-accent" />
-                Daily Token Usage — last {days} days
-              </h3>
-              <div className="flex items-end gap-px" style={{ height: '120px' }}>
-                {summary.byDay.map((d, i) => {
-                  const total = d.inputTokens + d.outputTokens
-                  const pct   = (total / maxDayTokens) * 100
-                  const showLabel = i % 5 === 0
-                  const tip = `${d.date}: ${fmt(total)} tokens${d.costUsd > 0 ? ` · ${fmtUsd(d.costUsd)}` : ''}${d.savingsUsd > 0 ? ` · ${fmtUsd(d.savingsUsd)} saved` : ''}`
-                  return (
-                    <div key={d.date} className="flex-1 flex flex-col items-center justify-end gap-0.5 min-w-0">
-                      <div
-                        className="w-full bg-accent/50 hover:bg-accent/80 rounded-t-sm transition-colors cursor-default"
-                        style={{ height: `${Math.max(pct, total > 0 ? 3 : 0)}%` }}
-                        title={tip}
-                      />
-                      {showLabel && (
-                        <span className="text-[8px] text-text-muted truncate w-full text-center leading-tight">
-                          {d.date.slice(5)}
-                        </span>
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-
-            {/* By-agent table */}
-            {summary.byAgent.length > 0 && (
-              <div className="rounded-lg border border-border-subtle bg-bg-surface p-4">
-                <h3 className="text-xs font-medium text-text-primary mb-3 flex items-center gap-1.5">
-                  <TrendingUp size={13} className="text-accent" />
-                  Per-Agent Breakdown
-                </h3>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead>
-                      <tr className="text-text-muted border-b border-border-subtle">
-                        <th className="text-left pb-2 font-medium">Agent</th>
-                        <th className="text-right pb-2 font-medium">Input</th>
-                        <th className="text-right pb-2 font-medium">Output</th>
-                        <th className="text-right pb-2 font-medium">Total</th>
-                        {hasCost    && <th className="text-right pb-2 font-medium">Spend</th>}
-                        {hasSavings && <th className="text-right pb-2 font-medium text-status-healthy">Saved</th>}
-                        <th className="text-right pb-2 font-medium">Tasks</th>
-                        <th className="text-right pb-2 font-medium">Last 7d</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {summary.byAgent.map(a => {
-                        const total    = a.inputTokens + a.outputTokens
-                        const maxTotal = (summary.byAgent[0].inputTokens + summary.byAgent[0].outputTokens) || 1
-                        const barPct   = (total / maxTotal) * 100
-                        return (
-                          <tr key={a.agentId} className="border-b border-border-subtle/50 last:border-0">
-                            <td className="py-2 pr-2">
-                              <div className="font-medium text-text-primary truncate max-w-[150px]" title={a.agentName}>
-                                {a.agentName}
-                              </div>
-                              <div className="w-full bg-bg-raised rounded-full h-1 mt-1">
-                                <div className="h-1 rounded-full bg-accent/60" style={{ width: `${barPct}%` }} />
-                              </div>
-                            </td>
-                            <td className="py-2 text-right text-text-secondary">{fmt(a.inputTokens)}</td>
-                            <td className="py-2 text-right text-text-secondary">{fmt(a.outputTokens)}</td>
-                            <td className="py-2 text-right font-medium text-text-primary">{fmt(total)}</td>
-                            {hasCost    && <td className="py-2 text-right text-text-primary">{fmtUsd(a.costUsd)}</td>}
-                            {hasSavings && <td className="py-2 text-right text-status-healthy">{fmtUsd(a.savingsUsd)}</td>}
-                            <td className="py-2 text-right text-text-secondary">{a.tasks}</td>
-                            <td className="py-2 pl-2"><Sparkline data={a.last7} /></td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-
-            {/* By-model table */}
-            {summary.byModel.length > 0 && (
-              <div className="rounded-lg border border-border-subtle bg-bg-surface overflow-hidden">
-                <div className="px-4 py-3 border-b border-border-subtle flex items-center gap-2">
-                  <Cpu size={13} className="text-accent" />
-                  <h2 className="text-sm font-semibold text-text-primary">By Model</h2>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="bg-bg-raised border-b border-border-subtle">
-                        <th className="px-4 py-2.5 text-left text-xs font-medium text-text-secondary">Model</th>
-                        <th className="px-4 py-2.5 text-right text-xs font-medium text-text-secondary">Input</th>
-                        <th className="px-4 py-2.5 text-right text-xs font-medium text-text-secondary">Output</th>
-                        <th className="px-4 py-2.5 text-right text-xs font-medium text-text-secondary">Total</th>
-                        {hasCost    && <th className="px-4 py-2.5 text-right text-xs font-medium text-text-secondary">Spend</th>}
-                        {hasSavings && <th className="px-4 py-2.5 text-right text-xs font-medium text-status-healthy">Savings</th>}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border-subtle">
-                      {summary.byModel.map(m => (
-                        <tr key={m.modelId} className="hover:bg-bg-raised/50 transition-colors">
-                          <td className="px-4 py-2.5 font-mono text-xs text-text-primary">
-                            {m.modelId}
-                            {m.selfHosted && (
-                              <span className="ml-2 px-1.5 py-0.5 rounded-sm text-[10px] bg-accent/10 text-accent">self-hosted</span>
-                            )}
-                          </td>
-                          <td className="px-4 py-2.5 text-right text-xs text-text-secondary">{fmt(m.inputTokens)}</td>
-                          <td className="px-4 py-2.5 text-right text-xs text-text-secondary">{fmt(m.outputTokens)}</td>
-                          <td className="px-4 py-2.5 text-right text-xs font-medium text-text-primary">{fmt(m.inputTokens + m.outputTokens)}</td>
-                          {hasCost    && <td className="px-4 py-2.5 text-right text-xs text-text-primary">{fmtUsd(m.costUsd)}</td>}
-                          {hasSavings && <td className="px-4 py-2.5 text-right text-xs text-status-healthy">{fmtUsd(m.savingsUsd)}</td>}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-
-            {summary.byAgent.length === 0 && (
-              <div className="flex flex-col items-center justify-center rounded-lg border border-border-subtle bg-bg-surface py-16 text-center gap-3">
-                <Activity size={32} className="text-text-muted/40" />
-                <p className="text-sm font-medium text-text-secondary">No token usage recorded yet</p>
-                <p className="text-xs text-text-muted max-w-xs">Token usage will appear here once agents start completing tasks. Set pricing on your models in Admin → Models to track spend and savings.</p>
-              </div>
-            )}
-          </>
-        ) : (
-          <div className="text-center py-8 text-text-muted text-sm">Failed to load data.</div>
-        )}
-      </div>
+      <span role="status" className="sr-only">{isValidating && data ? 'Loading costs…' : ''}</span>
+      {error && <ErrorBanner message={isValidating ? 'Trying again…' : data ? 'Costs could not be refreshed. These figures are from the last load.' : 'Costs could not be loaded.'} onRetry={() => mutate()} />}
+      {data?.pricesMissing && <ErrorBanner message="Model prices could not be loaded, so only tokens are shown." onRetry={() => mutate()} />}
+      {data ? <div aria-busy={isLoading} className={cn('flex flex-col gap-4 md:gap-6', isLoading && 'opacity-60')}><Costs data={data} admin={admin} /></div> : !error && <p role="status" className="h-32 rounded-lg bg-bg-card p-5 text-sm text-text-muted motion-safe:animate-pulse">Loading costs…</p>}
     </div>
   )
 }

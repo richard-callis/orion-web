@@ -32,15 +32,12 @@ vi.mock('@/lib/db', () => ({
     jobRun: { findMany: async (q: any) => query(db.jobRuns, q) },
     sourceHealth: { findMany: async () => db.sourceHealth },
     environmentSourceHealth: { findMany: async () => { if (db.failSources) throw new Error('db down'); return db.envSourceHealth } },
-    bug: {
-      findMany: async ({ where }: any) => db.bugs.filter(b => where.fingerprint.in.includes(b.fingerprint)),
-      create: async ({ data }: any) => { db.createHook?.(data); db.bugs.push({ id: `bug${db.bugs.length}`, createdAt: new Date(), ...data }) },
-      update: async ({ where, data }: any) => {
-        const b = db.bugs.find(x => x.id === where.id)!
-        for (const [k, v] of Object.entries(data)) b[k] = v
-      },
-    },
   },
+}))
+vi.mock('@/lib/bugs', () => ({
+  listBugs: async ({ where }: any) => db.bugs.filter(b => where.fingerprint.in.includes(b.fingerprint)),
+  createBug: async (data: any) => { db.createHook?.(data); db.bugs.push({ id: `bug${db.bugs.length}`, createdAt: new Date(), ...data }) },
+  updateBug: async (id: string, data: any) => { Object.assign(db.bugs.find(x => x.id === id)!, data) },
 }))
 
 import { runSelfDiagnosis, MAX_NEW_BUGS, MAX_EVIDENCE, severityFor } from './self-diagnosis'

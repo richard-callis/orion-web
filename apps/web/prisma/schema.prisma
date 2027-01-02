@@ -318,6 +318,8 @@ model Feature {
 
 model Task {
   id                String             @id @default(cuid())
+  kind              String             @default("task") // task | bug (a bug also has a Bug row)
+  bug               Bug?
   title             String
   description       String?            @db.Text
   plan              String?            @db.Text
@@ -597,16 +599,22 @@ model VerificationToken {
 
 model Bug {
   id             String    @id @default(cuid())
-  title          String
-  description    String?   @db.Text
+  // The bug's Task (kind "bug"), which holds title, description, state and assignee; see lib/bugs.ts.
+  taskId         String?   @unique
+  task           Task?     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  // title, description, status, assignedUserId and updatedAt are old columns: unread since the move to Task,
+  // kept until part 2 (bugs on the Tasks pages) is live, then dropped. Until then the worker's
+  // linkOrphanBugs (lib/bugs.ts) reads them for rows the old code writes without a task.
+  title          String    @default("") // old, unread: see Task
+  description    String?   @db.Text // old, unread: see Task
   severity       String    @default("medium") // low | medium | high | critical
-  status         String    @default("open") // open | triaged | in_progress | resolved | closed
+  status         String    @default("open") // old, unread: see Task. open | triaged | in_progress | resolved | closed
   area           String? // component/area e.g. "Traefik", "Auth", "Game Servers"
   reportedBy     String    @default("admin")
-  assignedUserId String?
+  assignedUserId String? // old, unread: see Task
   assignedUser   User?     @relation("AssignedBugUser", fields: [assignedUserId], references: [id], onDelete: SetNull)
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @updatedAt // old, unread: see Task
   // Self-diagnosis (jobs/self-diagnosis.ts): bugs ORION files about its own failures.
   source         String? // "self-diagnosis"; null for bugs filed by people
   fingerprint    String?   @unique // sha256 of signal kind + normalized message
@@ -2549,10 +2557,10 @@ model FactoryBuild {
   @@index([repo])
 }
 
-// id "events": where the ingester is up to; id "tasks": the task sync's place in the task list; id "scrub-v1": last rewritten event id, then "done".
+// id "events": where the ingester is up to; id "tasks": the task sync's place in the task list; id "scrub-v1": last rewritten event id, then "done"; id "tasks-connection": whether the worker has both dispatcher variables.
 model DispatcherCursor {
   id        String   @id
-  cursor    String // "<stream>:<seq>" for "events"; an event id or "done" for "scrub-v1"; the dispatcher's opaque cursor for "tasks"
+  cursor    String // "<stream>:<seq>" for "events"; an event id or "done" for "scrub-v1"; the dispatcher's opaque cursor for "tasks"; "set" or "unset" for "tasks-connection"
   updatedAt DateTime @updatedAt
 }
 
@@ -2594,7 +2602,7 @@ model FactoryTask {
   cacheCreationTokens BigInt?
   cacheReadTokens     BigInt?
   attemptCount        Int?
-  completeness        Json               @default("{}") // { item: captured | pending | too large | purged | off | lost | not available }, plus reread while the task sync has to read it again
+  completeness        Json               @default("{}") // { item: captured | truncated | pending | too large | not kept | failed | purged | off | lost | not available }, plus reread while the task sync has to read it again
   purgedAt            DateTime? // content purged by an admin; no ingest path writes it again
   createdAt           DateTime? // the dispatcher's times
   updatedAt           DateTime?
@@ -2663,7 +2671,7 @@ model FactoryAttempt {
 
 // One entry of a task's review gate. A round can have several (review, precheck, merge check,
 // ...), so the key is (taskId, entry): entry is "<round>:<kind>:<at>:<task_id>" as the
-// dispatcher sends them, plus ":<n>" for an exact repeat. The gate sync (not built yet) builds it.
+// dispatcher sends them, plus ":<n>" for an exact repeat. The task sync builds it.
 model FactoryGateRound {
   id           String           @id @default(cuid()) // Orion's own id
   taskId       String
@@ -2718,7 +2726,7 @@ model FactoryTranscript {
   attempt        FactoryAttempt @relation(fields: [taskId, attemptN], references: [taskId, n], onDelete: Restrict)
   complete       Boolean        @default(false) // the dispatcher's flag
   truncated      Boolean? // the dispatcher's flag: the file is cut short
-  status         String         @default("pending") // captured | pending | too large | purged | off | lost | not available
+  status         String         @default("pending") // captured | truncated | pending | too large | not kept | failed | purged | off | lost | not available
   objectKey      String?        @unique
   bytes          BigInt? // uncompressed
   gzBytes        BigInt? // the dispatcher's gzip file

@@ -66,7 +66,7 @@ All modes:
 
 | Method | Route | DB Ops | External | Returns |
 |--------|-------|--------|----------|---------|
-| GET | `/tasks` | `task.findMany()` with agent + feature includes | — | Task[] |
+| GET | `/tasks` | `task.findMany()` with agent + feature includes; `?kind=task` (default) or `bug` | — | Task[] |
 | POST | `/tasks` | `task.create()` | — | Task (201) |
 | GET | `/tasks/[id]` | `task.findUnique()` + agent + feature + events | — | Task with relations |
 | PUT | `/tasks/[id]` | `task.update()` | — | Task |
@@ -120,6 +120,9 @@ lib/k8s.ts internal state:
 | GET | `/environments/[id]/infrastructure` | `environment.findUnique()`, `environmentSourceHealth.findUnique()` (`gateway_inbound`, only when the gateway call fails to connect) | gateway `kubectl_get` nodes + `nodes.metrics.k8s.io`, `kubectl_get_pods` | `{ nodes, pods, metrics, metricsError? }`; 502 `{ error }` (gateway answered with an error), or 502 `{ error, detail, diagnosis: { failureClass, errorCode } }` when ORION could not connect or timed out (class, target, last success, heartbeat age) |
 | POST | `/environments/[id]/metrics-server` | `environment.findUnique()` | gateway `kubectl_apply_manifest` (falls back to stored kubeconfig) | MetricsServerResult (502 on error) |
 
+### `/api/cost`
+GET `/cost/summary?period=month|last-month|7d|30d|90d` (default `month`): one `agentTokenUsage.findMany()`, one `externalModel.findMany()`; returns `{ total, days, models, who, pricesMissing, period }`, days in UTC; a non-admin gets no role or budgets of another user's agent; 401.
+
 ### `/api/admin`
 
 | Method | Route | DB Ops | Notes |
@@ -133,6 +136,13 @@ lib/k8s.ts internal state:
 | PATCH | `/admin/registry-settings` | `changeSetting()` / `resetSetting()`: validated write (`systemSetting.upsert()` / `securityConfig` update), Redis revision `incr`, `AuditLog` `discord.setting.change` / `dco.setting.change` / `notes.setting.change` (notes.graph.*) / `factory.setting.change` (factory.*) | `{ key, value }` or `{ key, reset: true }`; 400 invalid or unknown key, 401 not an admin, 403 MFA not verified |
 | GET/PUT | `/admin/system-prompts/[key]` | `systemPrompt.upsert()` | |
 | GET | `/admin/audit-log` | `auditLog.findMany()` | |
+| GET | `/admin/factory-measures?days&repo&kind&profile` | `loadFactoryRows()`; `dispatcherCursor.findUnique()`, `factoryTask.aggregate/count()`; `AuditLog` `factory.logs.measures.read` | Signed-in admin, MFA verified. `days` 1–365 (default `factory.learning.compareDays`); `kind`: spec, plan, tasks, slice, bug fix, other; an empty `profile=` selects the groups whose `profile` is null. `{ recording: {on, offBecause: null \| 'no dispatcher connection' \| 'setting off'}, records: {since, lastSyncAt, notFullyRecorded}, period: {days, from, to}, minTasks, measures }`; on = both variables set and the setting on, not that the sync succeeds (an old or null `lastSyncAt` shows that); `lastSyncAt` = when a page of the task list was last stored, also an empty one; `since` = creation time of the oldest stored task (else when it was first seen); `notFullyRecorded` = tasks not read yet, to be read again, without their own record or with a gate not read; transcripts are not counted; `records`: over all tasks, whatever the filters; `measures` is `[]` when no task fits, also while recording is off (stored records are still measured); each `{ repo, kind, profile, tasks: {merged, waiting, done, stuck, failed, closed, superseded, unknown}, pullRequests: {merged, waiting, unknown}, firstPass, rounds, costPerMergedPr, hoursPerMergedPr, neverMerged }`; `firstPass` is `{ result, percent?, passed, of, noData, unknown }`, `rounds`, `costPerMergedPr` and `hoursPerMergedPr` are `{ result, median?, of, noData }`, `neverMerged` is `{ result, usd?, of, noData }`; `result`: `ok`, `no data` (only when `noData` > 0) or `none` (nothing to measure) for every figure; `too few` for all but `neverMerged`; `unknown` for `firstPass` and, with a merge not known, the three pull request figures; `waiting for merge` for `costPerMergedPr` and `hoursPerMergedPr`; `partial` for `neverMerged` (some costs are missing: `usd` is at least this much). `percent`, `median` only when `ok`, `usd` only when `ok` or `partial`; `of` counts tasks (`firstPass`, `rounds`) or pull requests, or tasks without one (the other three); 400, 401, 403 |
+
+### `/api/needs-you`
+
+| Method | Route | DB Ops | External | Returns |
+|--------|-------|--------|----------|---------|
+| GET | `/needs-you` (any logged-in user; `lib/needs-you`: `actionAudit`, `containmentRequest`, `task`, `spec`, `mcpTool`, `toolApprovalRequest` `.findMany`) | — | — | `{ items, total, failed }`: what waits for a person. Each item `{ id, kind, title, detail, since, href }`; title ≤120 and detail ≤200 characters. Security first, then oldest first; at most 50 items, `total` counts all. Kinds: `security` (pending actions of tier `approve` or `escalate` and containment requests that are pending or whose run was interrupted, in all environments; an interrupted one says so in `detail`, without its result), `factory`, `tool`, `tool_request` (not the caller's own): admin (MFA verified) only, and an admin whose MFA is not verified gets those four in `failed`; `plan`, `limit` (paused tasks): admins all, other users their own or ownerless ones assigned to them, read-only users none. A source that fails is named in `failed` and left out of `items` and `total`; 401 |
 
 ### `/api/specs` (admin; the POSTs only record: stage, `Spec.status` and the `factory.stage.approve` / `factory.stage.request_changes` audit in one transaction)
 | Method | Route | External | Returns |

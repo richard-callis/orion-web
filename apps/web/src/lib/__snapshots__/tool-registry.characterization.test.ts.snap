@@ -169,7 +169,7 @@ exports[`tool registry characterization > registers the same tools, in the same 
   {
     "availableIn": "both",
     "category": "tasks",
-    "description": "List tasks filtered by status, assignment, and date. Use this to find unassigned work, check what is running, or review failed tasks.",
+    "description": "List tasks filtered by status, assignment, and date. Use this to find unassigned work, check what is running, or review failed tasks. Bugs are not included.",
     "hasHandler": true,
     "inputSchema": {
       "properties": {

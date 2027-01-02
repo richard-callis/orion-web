@@ -23,8 +23,8 @@ export async function GET(req: NextRequest) {
   }
 
   const [runningTasks, pendingTasks, agentCount, firstEnv] = await Promise.all([
-    prisma.task.count({ where: { status: 'in_progress' } }),
-    prisma.task.count({ where: { status: 'pending' } }),
+    prisma.task.count({ where: { kind: 'task', status: 'in_progress' } }),
+    prisma.task.count({ where: { kind: 'task', status: 'pending' } }),
     prisma.agent.count({ where: { type: { not: 'human' } } }),
     prisma.environment.findFirst({ select: { id: true } }),
   ])

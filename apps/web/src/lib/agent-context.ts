@@ -26,7 +26,7 @@ async function fetchSnapshot(): Promise<string> {
     const [agents, tasks, events] = await Promise.all([
       prisma.agent.findMany({ orderBy: { name: 'asc' } }),
       prisma.task.findMany({
-        where: { status: { in: ['pending', 'in_progress', 'blocked'] } },
+        where: { kind: 'task', status: { in: ['pending', 'in_progress', 'blocked'] } },
         orderBy: { updatedAt: 'desc' },
         take: 20,
         include: { agent: { select: { name: true } } },

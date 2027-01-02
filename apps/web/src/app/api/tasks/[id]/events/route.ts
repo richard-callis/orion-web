@@ -56,6 +56,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     }
   }
 
+  const task = await prisma.task.findUnique({ where: { id: (await params).id }, select: { kind: true } })
+  if (task?.kind === 'bug') return NextResponse.json({ error: 'This is a bug: use /api/bugs' }, { status: 409 })
+
   const event = await prisma.taskEvent.create({
     data: {
       taskId:    (await params).id,

@@ -1,6 +1,7 @@
 import type { AgentRunner, AgentEvent, TaskRunContext } from './types'
 import { prisma } from '@/lib/db'
 import { decryptStrict } from '@/lib/encryption'
+import { loadAllowedTools } from '@/lib/agent-allowed-tools'
 import { describeRunnerError } from './abort'
 import { sidecarCollect } from './engine/providers/claude-sidecar'
 import { buildTaskPrompt } from './task-prompt'
@@ -42,6 +43,9 @@ export const claudeRunner: AgentRunner = {
     }
 
     try {
+      // The CLI's built-in tools are outside ORION's list, so an agent with a
+      // list gets none. Its ORION tools are limited by /api/mcp.
+      const list = ctx.allowedTools ?? await loadAllowedTools(ctx.agentId)
       const r = await sidecarCollect({
         system: ctx.systemPrompt,
         messages: [{ role: 'user', content: fullPrompt }],
@@ -51,6 +55,7 @@ export const claudeRunner: AgentRunner = {
         ...(ctx.planOnly ? { maxTurns: 1 } : { agentId: ctx.agentId, maxTurns: 20 }),
         ...(ctx.nebula && { nebula: ctx.nebula }),
         ...(mcpToken && { mcpToken }),
+        ...(list && { allowedTools: [] }),
       }, { timeoutMs: 300_000, signal: ctx.signal })
 
       if (!r.ok) {

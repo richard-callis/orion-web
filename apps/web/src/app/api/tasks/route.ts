@@ -5,6 +5,7 @@ import { parseBodyOrError, CreateTaskSchema } from '@/lib/validate'
 import { z } from 'zod'
 
 const TaskQuerySchema = z.object({
+  kind:          z.enum(['task', 'bug']).default('task'),
   status:        z.enum(['pending', 'in_progress', 'pending_validation', 'done', 'failed', 'blocked']).optional(),
   featureId:     z.string().max(100).optional(),
   assignedAgent: z.string().max(100).optional(),
@@ -18,6 +19,7 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url)
 
   const parsed = TaskQuerySchema.safeParse({
+    kind:          searchParams.get('kind') ?? undefined,
     status:        searchParams.get('status') ?? undefined,
     featureId:     searchParams.get('featureId') ?? undefined,
     assignedAgent: searchParams.get('assignedAgent') ?? undefined,
@@ -27,9 +29,9 @@ export async function GET(req: NextRequest) {
   if (!parsed.success) {
     return NextResponse.json({ error: 'Invalid query parameters', issues: parsed.error.issues }, { status: 400 })
   }
-  const { status, featureId, assignedAgent, priority, limit } = parsed.data
+  const { kind, status, featureId, assignedAgent, priority, limit } = parsed.data
 
-  const where: Record<string, unknown> = {}
+  const where: Record<string, unknown> = { kind }
   if (status)        where.status        = status
   if (featureId)     where.featureId     = featureId
   if (assignedAgent) where.assignedAgent = assignedAgent

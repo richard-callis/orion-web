@@ -1,4 +1,5 @@
 import { MANAGEMENT_TOOL_DEFS } from '@/lib/management-tools'
+import { listAllows } from '@/lib/agent-allowed-tools'
 
 // ── Role-aware tool grouping ────────────────────────────────────────────────────
 // Instead of injecting the full flat tool inventory on every task, detect the task
@@ -66,7 +67,7 @@ export function buildScopedToolList(
   return { lines, scoped: true }
 }
 
-/** One `- name: first line of description` entry per management tool. */
-export function managementToolLines(): string[] {
-  return MANAGEMENT_TOOL_DEFS.map(t => `- ${t.name}: ${t.description.split('\n')[0]}`)
+/** One `- name: first line of description` entry per management tool in `allowed` (no list = all). */
+export function managementToolLines(allowed?: string[] | null): string[] {
+  return MANAGEMENT_TOOL_DEFS.filter(t => listAllows(allowed, t.name)).map(t => `- ${t.name}: ${t.description.split('\n')[0]}`)
 }

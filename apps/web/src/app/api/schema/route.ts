@@ -44,7 +44,7 @@ export async function GET() {
       tasks: {
         'GET /api/tasks': {
           description: 'List tasks. Supports query filters.',
-          queryParams: { status: 'pending|in_progress|completed|blocked', featureId: 'string', assignedAgent: 'agentId', priority: 'low|medium|high' },
+          queryParams: { kind: 'task (default)|bug', status: 'pending|in_progress|completed|blocked', featureId: 'string', assignedAgent: 'agentId', priority: 'low|medium|high' },
           response: 'Task[] (includes agent and feature.epic)',
         },
         'POST /api/tasks': {
@@ -137,8 +137,8 @@ export async function GET() {
         },
         'PUT /api/notes/:id': {
           description: 'Update note',
-          body: { title: 'string?', content: 'string?', folder: 'string?', pinned: 'boolean?' },
-          response: 'Note',
+          body: { title: 'string?', content: 'string?', folder: 'string?', pinned: 'boolean?', ifUpdatedAt: 'ISO date? (the updatedAt you read; 409 if the note changed since)' },
+          response: 'Note, or 409 { error: string, note: Note (as stored now) }',
         },
         'DELETE /api/notes/:id': {
           description: 'Delete note',

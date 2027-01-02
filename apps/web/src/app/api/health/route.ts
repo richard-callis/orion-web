@@ -36,10 +36,10 @@ export async function GET() {
 
   // Worker health — inferred from task activity (worker has no direct health port)
   const [runningTasks, queuedTasks, lastActivity] = await Promise.all([
-    prisma.task.count({ where: { status: 'in_progress' } }),
-    prisma.task.count({ where: { status: 'pending' } }),
+    prisma.task.count({ where: { kind: 'task', status: 'in_progress' } }),
+    prisma.task.count({ where: { kind: 'task', status: 'pending' } }),
     prisma.task.findFirst({
-      where: { status: 'in_progress' },
+      where: { kind: 'task', status: 'in_progress' },
       orderBy: { updatedAt: 'desc' },
       select: { updatedAt: true },
     }),

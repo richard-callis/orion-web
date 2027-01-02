@@ -40,7 +40,7 @@ describe('software factory settings', () => {
       ['intake.minRole', 'admin', { values: ['admin'] }], ['intake.maxPerDay', 5, { min: 0, max: 100 }], ['sync.minutes', 2, { min: 1, max: 30 }],
       ['deploy.basePath', 'deployments/factory', { max: 200 }]]
     const expected = Object.fromEntries(rows.map(([k, def, limits]) => [`factory.${k}`, { default: def, ...limits }]))
-    const defs = r.SETTINGS.filter(d => d.key.startsWith('factory.') && d.group !== 'Factory logs')
+    const defs = r.SETTINGS.filter(d => d.key.startsWith('factory.') && !['Factory logs', 'Factory learning'].includes(d.group))
     expect(Object.fromEntries(defs.map(d => [d.key, { default: d.default, ...(d.min !== undefined && { min: d.min }), ...(d.max !== undefined && { max: d.max }), ...(d.values && { values: d.values }) }]))).toEqual(expected)
     for (const d of defs) expect([d.key, d.group, d.changedBy, r.validSetting(d, d.default), r.isRegistryKey(d.key)]).toEqual([d.key, 'Software factory', 'admin', true, true])
     for (const d of defs.filter(d => d.type === 'int'))
@@ -54,6 +54,7 @@ describe('software factory settings', () => {
     const defs = r.SETTINGS.filter(d => d.group === 'Factory logs')
     expect(defs.map(d => [d.key, d.default, d.min, d.max])).toEqual([
       ['factory.logs.enabled', true, undefined, undefined], ['factory.logs.transcripts.enabled', true, undefined, undefined],
+      ['factory.logs.transcripts.maxMiB', 100, 1, 1024],
       ['factory.logs.syncSeconds', 60, 15, 3600], ['factory.logs.pollMinutes', 5, 1, 60],
       ['factory.logs.backfill.perMinute', 30, 1, 600], ['factory.monitor.tailSeconds', 30, 10, 300]])
     for (const d of defs) {
@@ -64,6 +65,11 @@ describe('software factory settings', () => {
     const warning = (await r.listSettings()).find(s => s.key === 'factory.logs.enabled')!.offWarning
     expect(warning).toContain('nothing is recorded')
     expect(warning).toContain('only for a limited time')
+  })
+  it('registers the two learning settings of the measures (factory-logging.md §13)', () => {
+    const defs = r.SETTINGS.filter(d => d.group === 'Factory learning')
+    expect(defs.map(d => [d.key, d.default, d.min, d.max, d.changedBy])).toEqual([['factory.learning.compareDays', 30, 7, 365, 'admin'], ['factory.learning.minTasks', 10, 3, 1000, 'admin']])
+    for (const d of defs) expect([d.min!, d.max!, d.min! - 1, d.max! + 1].map(v => r.validSetting(d, v))).toEqual([true, true, false, false])
   })
   it('the app registry and the bootstrap script load the same seed files', async () => {
     const { loadSettings } = await import(/* @vite-ignore */ resolve(__dirname, '../../prisma/seed/seed-settings.mjs'))

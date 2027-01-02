@@ -8,10 +8,15 @@
 #   {"key": "<object key>", "reason": "purge|retention|re-scrub|unreferenced"}
 # "key" is left out when there was never an object. Other fields are ignored here.
 
-FACTORY_LOGS_BUCKET="orion-factory-logs"
+FACTORY_LOGS_BUCKET="${FACTORY_LOGS_S3_BUCKET:-orion-factory-logs}"
 FACTORY_LOGS_DIR="$BACKUP_DIR/factory-logs"
 FACTORY_LOGS_LIST="deletions.jsonl"
 FACTORY_LOGS_KEPT="$FACTORY_LOGS_DIR/$FACTORY_LOGS_LIST"
+
+# Only the local MinIO is backed up. The URL is not printed: it can hold credentials.
+FACTORY_LOGS_ENDPOINT="${FACTORY_LOGS_S3_ENDPOINT:-http://minio:9000}"
+[[ "${FACTORY_LOGS_ENDPOINT%/}" == http://minio:9000 ]] ||
+  echo "  WARNING: FACTORY_LOGS_S3_ENDPOINT is another store: objects there are not backed up or restored; only the local bucket $FACTORY_LOGS_BUCKET is"
 
 # Removes the directory's copies of the keys named in the given lists. Every line
 # of every list is checked first: on any bad one it exits 2 and removes nothing.

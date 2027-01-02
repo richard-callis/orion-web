@@ -1279,6 +1279,8 @@ When you determine a prompt change is warranted:
           "siem_request_containment",
           "siem_check_containment_status",
           "orion_send_message",
+          "orion_list_rooms",
+          "investigation_merge",
         ],
         "llm": "claude",
         "persistent": true,

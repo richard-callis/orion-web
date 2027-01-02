@@ -132,7 +132,7 @@ describe('gateway tools: admin grant rule', () => {
     agentRow = { name: 'Alpha', metadata: { contextConfig: { allowedTools: ['kubectl_get'] } } }
     expect((await check('kubectl_get')).allowed).toBe(true)
     const res = await check('kubectl_delete')
-    expect(res).toEqual({ allowed: false, reason: '`kubectl_delete` is outside agent "Alpha"\'s allowed tool list.' })
+    expect(res).toEqual({ allowed: false, reason: `\`kubectl_delete\` is outside agent "Alpha"'s allowed tool list. An admin can change metadata.contextConfig.allowedTools of this agent (PUT /api/agents/:id).` })
   })
 
   it('archived agent → denied for every tool', async () => {
@@ -176,6 +176,30 @@ describe('registry tools (tier rules unchanged)', () => {
   it('unknown agent ids (e.g. sub-agents) keep working for registry tools', async () => {
     agentRow = null
     expect((await check('orion_create_task', 'subagent')).allowed).toBe(true)
+  })
+})
+
+describe('the agent\'s own list covers every tool', () => {
+  const withList = (allowedTools: string[]) => { agentRow = { name: 'Alpha', metadata: { contextConfig: { allowedTools } } } }
+
+  it('denies a registered tool outside the list, before any grant or approval request', async () => {
+    withList(['orion_list_tasks'])
+    expect((await check('orion_list_tasks')).allowed).toBe(true)
+    for (const t of ['orion_create_task', 'orion_archive_agent']) {
+      expect(await check(t)).toEqual({ allowed: false, reason: `\`${t}\` is outside agent "Alpha"'s allowed tool list. An admin can change metadata.contextConfig.allowedTools of this agent (PUT /api/agents/:id).` })
+    }
+    expect(db.toolExecutionGrant.findFirst).not.toHaveBeenCalled()
+    expect(db.toolApprovalRequest.create).not.toHaveBeenCalled()
+  })
+
+  it('an empty list means no tools', async () => {
+    withList([])
+    for (const t of ['orion_list_tasks', 'orion_create_task', 'kubectl_get']) expect((await check(t)).allowed).toBe(false)
+  })
+
+  it('a sub-agent of an untrusted task is gated like its parent', async () => {
+    db.task.findFirst.mockResolvedValue({ id: 't-webhook' })
+    expect((await check('orion_create_task', 'agent-1', 'env-1', 'subagent-1')).allowed).toBe(false)
   })
 })
 

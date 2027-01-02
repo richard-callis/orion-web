@@ -60,7 +60,16 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   if (data.type    !== undefined) updateData.type    = data.type
   if (data.tags    !== undefined) updateData.tags    = data.tags || null
 
-  const note = await prisma.note.update({ where: { id: (await params).id }, data: updateData })
+  // With ifUpdatedAt the version check is part of the UPDATE itself: a read before it could be overtaken.
+  const id = (await params).id
+  const note = data.ifUpdatedAt
+    ? (await prisma.note.updateManyAndReturn({ where: { id, updatedAt: data.ifUpdatedAt }, data: updateData }))[0]
+    : await prisma.note.update({ where: { id }, data: updateData })
+  if (!note) {
+    const current = await prisma.note.findUnique({ where: { id } })
+    if (!current) return new NextResponse(null, { status: 404 })
+    return NextResponse.json({ error: 'The page was changed elsewhere', note: current }, { status: 409 })
+  }
 
   // Re-embed if content or title changed
   if (isContentChange || isTitleChange) {

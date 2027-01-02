@@ -32,6 +32,7 @@
  */
 import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
+import { createBug, listBugs, updateBug, type Bug } from '@/lib/bugs'
 import { MAX_SIGNALS, SIGNAL_SOURCES } from './self-diagnosis-sources'
 import { normalizeMessage, type Signal } from './self-diagnosis-text'
 
@@ -101,7 +102,7 @@ export async function runSelfDiagnosis(now = new Date()): Promise<SelfDiagnosisR
   const groups = new Map<string, Signal[]>()
   for (const s of signals) groups.set(s.fingerprint, [...(groups.get(s.fingerprint) ?? []), s])
   const existing = new Map(
-    (await prisma.bug.findMany({ where: { fingerprint: { in: [...groups.keys()] } } })).map(b => [b.fingerprint!, b]),
+    (await listBugs({ where: { fingerprint: { in: [...groups.keys()] } } })).map(b => [b.fingerprint!, b]),
   )
 
   const result: SelfDiagnosisResult = { signals: signals.length, created: 0, updated: 0, skipped: 0 }
@@ -117,7 +118,7 @@ export async function runSelfDiagnosis(now = new Date()): Promise<SelfDiagnosisR
       } else if (result.created >= MAX_NEW_BUGS) {
         holdBack(group)
       } else {
-        await createBug(fingerprint, group)
+        await fileBug(fingerprint, group)
         result.created++
       }
     } catch (e) {
@@ -146,30 +147,28 @@ function uniqueSignals(group: Signal[]): Signal[] {
   return [...new Map(group.map(s => [s.ref, s])).values()].sort((a, b) => a.at.getTime() - b.at.getTime())
 }
 
-async function createBug(fingerprint: string, group: Signal[]): Promise<void> {
+async function fileBug(fingerprint: string, group: Signal[]): Promise<void> {
   const signals = uniqueSignals(group)
   const first = signals[0]
   const last = signals.at(-1)!
-  await prisma.bug.create({
-    data: {
-      title: `${first.area}: ${normalizeMessage(first.message)}`.slice(0, 120),
-      description: `First seen ${first.at.toISOString()} (signal ${first.kind}): ${first.message}`,
-      severity: severityFor(first.high, signals.length),
-      status: 'open',
-      reportedBy: 'orion',
-      area: first.area,
-      source: 'self-diagnosis',
-      fingerprint,
-      occurrences: signals.length,
-      firstSeenAt: first.at,
-      lastSeenAt: last.at,
-      evidence: signals.map(toEntry).sort(newestFirst).slice(0, MAX_EVIDENCE) as unknown as Prisma.InputJsonValue,
-    },
+  await createBug({
+    title: `${first.area}: ${normalizeMessage(first.message)}`.slice(0, 120),
+    description: `First seen ${first.at.toISOString()} (signal ${first.kind}): ${first.message}`,
+    severity: severityFor(first.high, signals.length),
+    status: 'open',
+    reportedBy: 'orion',
+    area: first.area,
+    source: 'self-diagnosis',
+    fingerprint,
+    occurrences: signals.length,
+    firstSeenAt: first.at,
+    lastSeenAt: last.at,
+    evidence: signals.map(toEntry).sort(newestFirst).slice(0, MAX_EVIDENCE) as unknown as Prisma.InputJsonValue,
   })
 }
 
 /** Returns false when every signal was already recorded. */
-async function bumpBug(bug: Prisma.BugGetPayload<object>, group: Signal[]): Promise<boolean> {
+async function bumpBug(bug: Bug, group: Signal[]): Promise<boolean> {
   const old = readEvidence(bug.evidence)
   const known = new Set(old.map(e => e.ref))
   const fresh = uniqueSignals(group).filter(s => !known.has(s.ref) && !(s.windowed && bug.lastSeenAt && s.at.getTime() < bug.lastSeenAt.getTime() - OVERLAP_MS))
@@ -187,18 +186,15 @@ async function bumpBug(bug: Prisma.BugGetPayload<object>, group: Signal[]): Prom
   if (regressed) entries.push({ ref: `regression:${lastSeen.toISOString()}`, at: lastSeen.toISOString(), excerpt: '', note: REGRESSION_NOTE })
   const merged = [...entries, ...old].sort(newestFirst)
   const evidence = [...merged.filter(e => !e.note).slice(0, MAX_EVIDENCE), ...merged.filter(e => e.note).slice(0, MAX_EVIDENCE)].sort(newestFirst)
-  await prisma.bug.update({
-    where: { id: bug.id },
-    data: {
-      occurrences,
-      lastSeenAt: bug.lastSeenAt && bug.lastSeenAt > lastSeen ? bug.lastSeenAt : lastSeen,
-      evidence: evidence as unknown as Prisma.InputJsonValue,
-      ...(regressed ? {
-        status: 'open',
-        description: `${bug.description ?? ''}\nRegressed ${lastSeen.toISOString()} after being resolved (${occurrences} occurrences so far).`,
-      } : {}),
-      ...(raise ? { severity: wanted } : {}),
-    },
+  await updateBug(bug.id, {
+    occurrences,
+    lastSeenAt: bug.lastSeenAt && bug.lastSeenAt > lastSeen ? bug.lastSeenAt : lastSeen,
+    evidence: evidence as unknown as Prisma.InputJsonValue,
+    ...(regressed ? {
+      status: 'open',
+      description: `${bug.description ?? ''}\nRegressed ${lastSeen.toISOString()} after being resolved (${occurrences} occurrences so far).`,
+    } : {}),
+    ...(raise ? { severity: wanted } : {}),
   })
   return true
 }

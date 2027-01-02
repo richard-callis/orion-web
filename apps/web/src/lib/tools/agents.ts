@@ -8,6 +8,7 @@ import { EMBEDDING_MODEL_ERROR, refersToEmbeddingModel } from '@/lib/embedding-m
 import { z } from 'zod'
 import { prisma } from '@/lib/db'
 import { notArchivedAgentWhere } from '@/lib/agent-filters'
+import { listAllows, outsideListReason } from '@/lib/agent-allowed-tools'
 import { getDefaultModelId } from '@/lib/default-model'
 import { RESERVED_AGENT_NAMES, auditLog, parseArgs, parseToolArgs } from './shared'
 import type { ToolDefinition, ToolExecutionContext } from './registry'
@@ -429,10 +430,13 @@ Guidelines:
         modelId,
         gateway,
         environmentId:   ctx.environmentId,
+        // A sub-agent never gets more than its caller: the caller's list holds for it too.
+        allowedTools:    ctx.allowedTools,
         managementTools: {
-          definitions: MANAGEMENT_TOOL_DEFS,
-          execute: (name: string, argsRaw: string) =>
-            executeManagedTool(name, argsRaw, ctx.agentId),
+          definitions: MANAGEMENT_TOOL_DEFS.filter(t => listAllows(ctx.allowedTools, t.name)),
+          execute: async (name: string, argsRaw: string) => listAllows(ctx.allowedTools, name)
+            ? executeManagedTool(name, argsRaw, ctx.agentId, undefined, ctx.allowedTools)
+            : `Permission denied: ${outsideListReason(name)}`,
         },
         // Internal: track recursion depth so nested spawn_agent calls are blocked
         [SUBAGENT_DEPTH_KEY]: depth + 1,

@@ -29,6 +29,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   // Check ownership
   const existing = await prisma.task.findUnique({ where: { id: (await params).id } })
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (existing.kind === 'bug') return NextResponse.json({ error: 'This is a bug: use /api/bugs' }, { status: 409 })
   await assertCanModify(caller, isService, existing.createdBy)
 
   // SOC2 [INPUT-001]: Validate request body with Zod schema
@@ -119,6 +120,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
   // Check ownership
   const existing = await prisma.task.findUnique({ where: { id: (await params).id } })
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (existing.kind === 'bug') return NextResponse.json({ error: 'This is a bug: use /api/bugs' }, { status: 409 })
   await assertCanModify(caller, isService, existing.createdBy)
 
   await prisma.task.delete({ where: { id: (await params).id } })

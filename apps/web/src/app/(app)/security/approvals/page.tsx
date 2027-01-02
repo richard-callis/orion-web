@@ -4,6 +4,7 @@ import { useState } from 'react'
 import Link from 'next/link'
 import useSWR from 'swr'
 import { apiFetch, errorMessage } from '@/lib/api'
+import { ACTION_LABELS } from '@/lib/security/action-labels'
 import { useToast } from '@/components/ui/Toast'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
 import { escalationMessage, decisionBody, needsConfirmation, failureText } from './decision'
@@ -108,18 +109,7 @@ export default function SecurityApprovalsPage() {
     }
   }
 
-  const getActionLabel = (actionType: string) => {
-    const labels: Record<string, string> = {
-      crowdsec_decision_create: 'Block IP (CrowdSec)',
-      crowdsec_decision_delete: 'Unblock IP (CrowdSec)',
-      wazuh_active_response: 'Active Response (Wazuh)',
-      firewall_block: 'Firewall Block',
-      investigate: 'Investigate (Elasticsearch)',
-      incident_close: 'Close Incident',
-      suppression_add: 'Add Suppression',
-    }
-    return labels[actionType] || actionType
-  }
+  const getActionLabel = (actionType: string) => ACTION_LABELS[actionType] || actionType
 
   return (
     <div className="p-6 max-w-4xl space-y-6">

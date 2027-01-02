@@ -10,24 +10,19 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/auth'
 import { prisma } from '@/lib/db'
+import { pendingActionsWhere, pendingContainmentWhere } from '@/lib/needs-you/sources'
 import { isRunnable } from '@/lib/security/action-service'
-import { INTERRUPTED, containmentRowId, isInterrupted, openRequestsWhere } from '@/lib/security/containment-action'
+import { INTERRUPTED, containmentRowId, isInterrupted } from '@/lib/security/containment-action'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET(req: NextRequest) {
   try { await requireAdmin() } catch { return NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
 
-  // Rows carry their incident's environment, so the web app's own
-  // ENVIRONMENT_ID must not narrow this list.
   const envId = req.nextUrl.searchParams.get('env')
 
   const pending = await prisma.actionAudit.findMany({
-    where: {
-      ...(envId ? { environmentId: envId } : {}),
-      status: 'pending',
-      tier: { in: ['approve', 'escalate'] },
-    },
+    where: pendingActionsWhere(envId),
     orderBy: { createdAt: 'asc' },
     take: 101,
     select: {
@@ -52,10 +47,7 @@ export async function GET(req: NextRequest) {
   })
 
   const containment = await prisma.containmentRequest.findMany({
-    where: {
-      ...await openRequestsWhere(),
-      ...(envId ? { incident: { environmentId: envId } } : {}),
-    },
+    where: await pendingContainmentWhere(envId),
     orderBy: { createdAt: 'asc' },
     take: 101,
     select: {

@@ -221,7 +221,7 @@ runWatchers()
        ├─ beginBudgetedRun(agentId)   ← over budget: skip, one feed entry per UTC day/month
        │    (finish() records the reported, else estimated, usage + model on success and failure)
        ├─ buildSystemSnapshot()
-       │    ├─ prisma.task.findMany({ where: { status: { in: ['pending','running','failed'] } } })
+       │    ├─ prisma.task.findMany({ where: { kind: 'task', status: { in: ['pending','in_progress','failed'] } } })
        │    ├─ prisma.agent.findMany()
        │    └─ prisma.taskEvent.findMany({ orderBy: { createdAt: 'desc' }, take: 50 })
        │         → returns markdown summary string

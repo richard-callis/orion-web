@@ -202,6 +202,25 @@ if ! grep -q "^MINIO_ROOT_PASSWORD=" "$DEPLOY_DIR/.env" || grep -q "^MINIO_ROOT_
   echo "Generated MINIO_ROOT_PASSWORD."
 fi
 
+# ── Factory log accounts (docs/design/factory-logging.md §3) ─────────────────
+# minio-init creates them on the local MinIO. Another store's keys are set in .env by hand.
+FACTORY_LOGS_ENDPOINT="${FACTORY_LOGS_S3_ENDPOINT:-http://minio:9000}"
+if [[ "${FACTORY_LOGS_ENDPOINT%/}" == http://minio:9000 ]]; then
+  [[ -z "$(tail -c1 "$DEPLOY_DIR/.env")" ]] || echo >> "$DEPLOY_DIR/.env" # else an append joins the last line
+  for pair in ACCESS_KEY_ID:orion-logs-put SECRET_ACCESS_KEY: \
+              READ_ACCESS_KEY_ID:orion-logs-get READ_SECRET_ACCESS_KEY:; do
+    name="FACTORY_LOGS_S3_${pair%%:*}"
+    value="${pair#*:}"
+    # Empty, "", '', blank and comment-only values are missing too.
+    if ! grep -qE "^${name}=[\"']?[^[:space:]\"'#]" "$DEPLOY_DIR/.env"; then
+      [[ -n "$value" ]] || value=$(openssl rand -hex 20)
+      sed -i "/^${name}=/d" "$DEPLOY_DIR/.env"
+      echo "${name}=${value}" >> "$DEPLOY_DIR/.env"
+      echo "Generated ${name}."
+    fi
+  done
+fi
+
 # ── Auto-generate Redis password if missing ───────────────────────────────────
 if ! grep -q "^REDIS_PASSWORD=" "$DEPLOY_DIR/.env" || grep -q "^REDIS_PASSWORD=change-me" "$DEPLOY_DIR/.env" || grep -q "^REDIS_PASSWORD=$" "$DEPLOY_DIR/.env"; then
   REDIS_PASS=$(openssl rand -hex 32)
@@ -345,7 +364,15 @@ GITHUB_ORG="${GITHUB_ORG}" $COMPOSE build vault-unsealer docker-read-proxy orion
 # ── Start stack ───────────────────────────────────────────────────────────────
 echo ""
 echo "Starting stack..."
+# minio-init (uid 1000) reads its script from this checkout, whatever umask made it.
+chmod a+r "$DEPLOY_DIR/minio-init.sh" 2>/dev/null || true
 GITHUB_ORG="${GITHUB_ORG}" $COMPOSE up -d
+# Nothing depends on minio-init, so `up -d` succeeds even when it fails: say so.
+INIT_ID=$(GITHUB_ORG="${GITHUB_ORG}" $COMPOSE ps -aq minio-init) || true
+if [[ -n "$INIT_ID" && "$(timeout 60 docker wait "$INIT_ID" || true)" != 0 ]]; then
+  echo "WARNING: minio-init failed; storage buckets or accounts may be missing:"
+  GITHUB_ORG="${GITHUB_ORG}" $COMPOSE logs --tail 5 minio-init || true
+fi
 
 # ── Wait for ORION + capture setup token (before any restarts) ────────────────
 echo ""

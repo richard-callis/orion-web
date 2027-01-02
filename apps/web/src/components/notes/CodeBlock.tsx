@@ -31,7 +31,7 @@ export function CodeBlock({ children }: { children: React.ReactNode }) {
       </pre>
       <button aria-label={copied ? 'Copied' : 'Copy code'}
         onClick={copy}
-        className="absolute top-2 right-2 p-1.5 rounded-sm text-text-muted hover:text-text-primary bg-bg-sidebar/90 opacity-0 group-hover:opacity-100 transition-all"
+        className="absolute top-2 right-2 p-1.5 rounded-sm text-text-muted hover:text-text-primary bg-bg-sidebar/90 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-all"
         title="Copy"
       >
         {copied ? <Check size={11} className="text-green-400" /> : <Copy size={11} />}

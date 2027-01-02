@@ -253,9 +253,14 @@ describe('GET approvals — everything that waits for a person', () => {
   })
 
   it('filters both lists by an explicit ?env', async () => {
+    actionAudit_findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'containment-c3' }])
     await listApprovals(buildReq('http://x/api?env=env-1'))
     expect(where(actionAudit_findMany).environmentId).toBe('env-1')
-    expect(where(containmentRequest_findMany).incident).toEqual({ environmentId: 'env-1' })
+    // The filter narrows interrupted requests too.
+    expect(where(containmentRequest_findMany)).toEqual({
+      OR: [{ status: 'pending' }, { status: 'approved', id: { in: ['c3'] } }],
+      incident: { environmentId: 'env-1' },
+    })
   })
 
   it('lists pending containment requests with their environment', async () => {
@@ -277,13 +282,14 @@ describe('GET approvals — everything that waits for a person', () => {
   })
 
   it('also lists a request whose run was interrupted', async () => {
-    const row = { id: 'containment-c3', actionType: 'crowdsec_decision_create', target: '10.0.0.9', tier: 'approve', status: 'attempting', result: null, payload: {}, environmentId: 'e1', updatedAt: new Date(0) }
+    const row = { id: 'containment-c3', actionType: 'crowdsec_decision_create', target: '10.0.0.9', tier: 'approve', status: 'attempting', result: 'RAW GATEWAY OUTPUT', payload: {}, environmentId: 'e1', updatedAt: new Date(0) }
     actionAudit_findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([row]).mockResolvedValueOnce([row])
     containmentRequest_findMany.mockResolvedValue([{ id: 'c3', requestedBy: 'warden', incident: { environment: null } }])
     const body = await (await listApprovals(buildReq('http://x/api'))).json()
     expect(actionAudit_findMany.mock.calls[1]?.[0]).toMatchObject({ where: { status: 'attempting', updatedAt: { lt: expect.any(Date) } } })
     expect(where(containmentRequest_findMany).OR).toContainEqual({ status: 'approved', id: { in: ['c3'] } })
     expect(body.containment[0]).toMatchObject({ failure: 'Interrupted, result unknown', run: { target: '10.0.0.9' } })
+    expect(JSON.stringify(body)).not.toContain('RAW GATEWAY OUTPUT')
   })
 
   it.each([[100, false], [101, true]])('returns at most 100 of each and says when %i rows are cut', async (n, truncated) => {
