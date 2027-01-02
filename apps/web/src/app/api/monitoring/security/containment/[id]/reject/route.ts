@@ -1,8 +1,8 @@
 /**
  * POST /api/monitoring/security/containment/[id]/reject
  *
- * Phase 4 containment: an admin rejects a pending ContainmentRequest.
- * Idempotent — only a request still in 'pending' is transitioned.
+ * Phase 4 containment: an admin rejects a ContainmentRequest that is pending, or
+ * whose run was interrupted. Idempotent: any other request is left as it is (409).
  * The linked incident status is left unchanged.
  */
 

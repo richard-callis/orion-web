@@ -2,8 +2,9 @@
  * GET /api/monitoring/security/approvals
  *
  * List everything that waits for an admin's decision: pending actions of tier
- * 'approve' or 'escalate', and pending containment requests. All environments
- * unless ?env= names one. The oldest 100 of each; `truncated` says there are more.
+ * 'approve' or 'escalate', and containment requests that are pending or whose run
+ * was interrupted. All environments unless ?env= names one. The oldest 100 of
+ * each; `truncated` says there are more.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
