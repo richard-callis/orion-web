@@ -29,6 +29,7 @@ import { markStopping, isStopping, runningTasks, runningWatchers, workerConfig }
 import { startScheduler, stopScheduler } from './worker/scheduler'
 import { startHeartbeatWhenReady, stopHeartbeat } from './worker/heartbeat'
 import { recoverStuckTasks } from './worker/recovery'
+import { linkOrphanBugs } from './lib/bugs'
 import { pollOnce } from './worker/poll'
 import { catchUpDailyScan } from './worker/daily-scan'
 
@@ -61,6 +62,9 @@ async function main() {
   // catches legacy/manually-edited plaintext before some unrelated feature
   // fails deep in a tool call, far removed from the actual bad write.
   await healUnencryptedSettings().catch(e => err(`Encrypted-settings heal failed: ${e}`))
+
+  // Bugs written by the old code during the deploy get their task, before any job reads bugs.
+  await linkOrphanBugs().catch(e => err(`Linking bugs to tasks failed: ${e}`))
 
   // Recover any tasks that were in_progress when the worker last crashed
   await recoverStuckTasks().catch(e => err(`Startup recovery failed: ${e}`))

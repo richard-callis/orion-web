@@ -1,6 +1,7 @@
 import { Suspense } from 'react'
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
+import { listBugs } from '@/lib/bugs'
 import { TasksPage } from '@/components/tasks/TasksPage'
 import type { Agent, Bug, Task } from '@/types/tasks'
 
@@ -27,6 +28,7 @@ function toAgent(a: AgentRow): Agent {
 export default async function TasksPageRoute() {
   const [tasksRaw, epicsRaw, agentsRaw, usersRaw, bugsRaw] = await Promise.all([
     prisma.task.findMany({
+      where: { kind: 'task' },
       orderBy: { updatedAt: 'desc' },
       take: MAX_TASKS,
       include: { agent: { select: AGENT_SELECT }, assignedUser: { select: USER_SELECT } },
@@ -37,12 +39,7 @@ export default async function TasksPageRoute() {
     }),
     prisma.agent.findMany({ orderBy: { name: 'asc' }, select: AGENT_SELECT }),
     prisma.user.findMany({ where: { active: true }, orderBy: { name: 'asc' }, select: USER_SELECT }),
-    prisma.bug.findMany({
-      orderBy: { updatedAt: 'desc' },
-      take: MAX_BUGS,
-      omit: { evidence: true },
-      include: { assignedUser: { select: USER_SELECT } },
-    }),
+    listBugs({ take: MAX_BUGS, omit: { evidence: true } }),
   ])
 
   const tasks: Task[] = tasksRaw.map(t => ({

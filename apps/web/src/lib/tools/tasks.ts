@@ -23,6 +23,7 @@ async function handleListTasks(args: unknown, ctx: ToolExecutionContext): Promis
   const sinceDate = since ? new Date(since) : undefined
   const tasks = await ctx.prisma.task.findMany({
     where: {
+      kind: 'task',
       status: { in: statuses as any },
       ...(unassigned_only ? { assignedAgent: null, assignedUserId: null } : {}),
       ...(assigned_agent_id ? { assignedAgent: assigned_agent_id } : {}),
@@ -55,6 +56,7 @@ async function handleAssignTask(args: unknown, ctx: ToolExecutionContext): Promi
   const { task_id, agent_id } = parseToolArgs(AssignTaskArgs, args)
   if (!task_id) return 'Error: task_id is required'
   if (!agent_id) return 'Error: agent_id is required'
+  if (await ctx.prisma.task.findFirst({ where: { id: task_id, kind: 'bug' }, select: { id: true } })) return 'Error: this is a bug, not a task'
 
   const targetAgent = await ctx.prisma.agent.findUnique({ where: { id: agent_id }, select: { name: true, status: true, metadata: true } })
   if (!targetAgent) return `Error: agent "${agent_id}" not found`
@@ -88,6 +90,7 @@ async function handleEscalateTask(args: unknown, ctx: ToolExecutionContext): Pro
   const { task_id, user_id } = parseToolArgs(EscalateTaskArgs, args)
   if (!task_id) return 'Error: task_id is required'
   if (!user_id) return 'Error: user_id is required'
+  if (await ctx.prisma.task.findFirst({ where: { id: task_id, kind: 'bug' }, select: { id: true } })) return 'Error: this is a bug, not a task'
 
   await ctx.prisma.task.update({
     where: { id: task_id },
@@ -292,7 +295,7 @@ async function handleCreateTask(args: unknown, ctx: ToolExecutionContext): Promi
 
 export const orionListTasksTool: ToolDefinition = {
   name: 'orion_list_tasks',
-  description: 'List tasks filtered by status, assignment, and date. Use this to find unassigned work, check what is running, or review failed tasks.',
+  description: 'List tasks filtered by status, assignment, and date. Use this to find unassigned work, check what is running, or review failed tasks. Bugs are not included.',
   inputSchema: {
     type: 'object',
     properties: {

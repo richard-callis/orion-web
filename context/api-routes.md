@@ -66,7 +66,7 @@ All modes:
 
 | Method | Route | DB Ops | External | Returns |
 |--------|-------|--------|----------|---------|
-| GET | `/tasks` | `task.findMany()` with agent + feature includes | — | Task[] |
+| GET | `/tasks` | `task.findMany()` with agent + feature includes; `?kind=task` (default) or `bug` | — | Task[] |
 | POST | `/tasks` | `task.create()` | — | Task (201) |
 | GET | `/tasks/[id]` | `task.findUnique()` + agent + feature + events | — | Task with relations |
 | PUT | `/tasks/[id]` | `task.update()` | — | Task |

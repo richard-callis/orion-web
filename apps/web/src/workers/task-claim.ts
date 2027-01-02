@@ -57,11 +57,13 @@ export async function releaseTaskClaim(taskId: string, workerId: string = WORKER
  * Where-clause for in_progress tasks whose owner has stopped heartbeating.
  * Legacy rows (claimed before heartbeats existed, or set in_progress by an
  * API route) have no heartbeat — for those fall back to updatedAt against the
- * operator-configured stuck threshold.
+ * operator-configured stuck threshold. A bug no worker claimed is never stale:
+ * a person or the dispatcher works on it, and neither heartbeats.
  */
 export function staleInProgressWhere(now: Date, legacyCutoff: Date) {
   return {
     status: 'in_progress',
+    NOT: { AND: [{ kind: 'bug' }, { claimedBy: null }] },
     OR: [
       { heartbeatAt: { lt: new Date(now.getTime() - TASK_HEARTBEAT_STALE_MS) } },
       { heartbeatAt: null, updatedAt: { lt: legacyCutoff } },

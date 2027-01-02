@@ -25,7 +25,7 @@ import { MAX_NOTE_LENGTH, WATCHER_TIMEOUT_MS, runningWatchers } from './state'
 async function buildSystemSnapshot(): Promise<string> {
   const [tasks, agents, recentEvents] = await Promise.all([
     prisma.task.findMany({
-      where:   { status: { in: ['pending', 'in_progress', 'failed'] } },
+      where:   { kind: 'task', status: { in: ['pending', 'in_progress', 'failed'] } },
       include: { agent: true, assignedUser: true, feature: { include: { epic: true } } },
       orderBy: { updatedAt: 'desc' },
       take:    50,

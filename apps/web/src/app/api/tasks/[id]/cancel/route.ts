@@ -14,6 +14,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   const task = await prisma.task.findUnique({ where: { id: (await params).id } })
   if (!task) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (task.kind === 'bug') return NextResponse.json({ error: 'This is a bug: use /api/bugs' }, { status: 409 })
   await assertCanModify(caller, isService, task.createdBy)
 
   const cancelledBy = caller?.id ?? 'gateway'

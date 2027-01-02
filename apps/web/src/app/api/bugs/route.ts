@@ -1,15 +1,10 @@
 import { makeCrudRoutes } from '@/lib/crud-route-factory'
 import { CreateBugSchema } from '@/lib/validate'
-
-const BUG_INCLUDE = {
-  assignedUser: { select: { id: true, name: true, username: true, email: true, role: true } },
-}
+import { bugStore } from '@/lib/bugs'
 
 export const { GET, POST } = makeCrudRoutes({
-  model:        'bug',
+  model:        bugStore,
   createSchema: CreateBugSchema,
-  orderBy:      { updatedAt: 'desc' },
-  include:      BUG_INCLUDE,
   transformData: (data) => ({
     title:          data.title,
     description:    data.description    ?? null,

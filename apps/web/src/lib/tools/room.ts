@@ -78,6 +78,7 @@ async function handleUpdateTask(args: Args, ctx: ToolExecutionContext & { roomId
   if (!taskId) return 'Error: taskId is required'
   const existing = await ctx.prisma.task.findUnique({ where: { id: taskId } })
   if (!existing) return `Error: task ${taskId} not found`
+  if (existing.kind === 'bug') return `Error: ${taskId} is a bug, not a task`
   if (args.status != null && !TASK_STATUSES.includes(String(args.status))) {
     return `Error: invalid status '${args.status}'. Must be one of: ${TASK_STATUSES.join(', ')}`
   }
@@ -102,6 +103,7 @@ async function handleManageTask(args: Args, ctx: ToolExecutionContext & { roomId
   if (!taskId) return 'Error: taskId is required'
   const existing = await ctx.prisma.task.findUnique({ where: { id: taskId } })
   if (!existing) return `Error: task ${taskId} not found`
+  if (existing.kind === 'bug') return `Error: ${taskId} is a bug, not a task`
   if (args.status && !TASK_STATUSES.includes(String(args.status))) {
     return `Error: invalid status '${args.status}'. Must be one of: ${TASK_STATUSES.join(', ')}`
   }

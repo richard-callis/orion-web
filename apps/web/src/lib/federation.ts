@@ -127,8 +127,8 @@ export async function shouldFederate(taskId: string): Promise<FederationDecision
   if (results.length === 0) return { federate: false }
 
   // Also check local hub load for comparison
-  const localRunning = await prisma.task.count({ where: { status: 'in_progress' } })
-  const localPending  = await prisma.task.count({ where: { status: 'pending' } })
+  const localRunning = await prisma.task.count({ where: { kind: 'task', status: 'in_progress' } })
+  const localPending  = await prisma.task.count({ where: { kind: 'task', status: 'pending' } })
   const localLoad = localRunning + localPending
 
   results.sort((a, b) => a.load - b.load)

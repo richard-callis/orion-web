@@ -333,6 +333,8 @@
 | Field | Type | Attributes | Notes |
 |---|---|---|---|
 | id | String | `@id @default(cuid())` |  |
+| kind | String | `@default("task")` | task \| bug (a bug also has a Bug row) |
+| bug | → Bug? |  |  |
 | title | String |  |  |
 | description | String? | `@db.Text` |  |
 | plan | String? | `@db.Text` |  |
@@ -588,16 +590,18 @@
 | Field | Type | Attributes | Notes |
 |---|---|---|---|
 | id | String | `@id @default(cuid())` |  |
-| title | String |  |  |
-| description | String? | `@db.Text` |  |
+| taskId | String? | `@unique` |  |
+| task | → Task? | `@relation(fields: [taskId], references: [id], onDelete: Cascade)` |  |
+| title | String | `@default("")` | old, unread: see Task |
+| description | String? | `@db.Text` | old, unread: see Task |
 | severity | String | `@default("medium")` | low \| medium \| high \| critical |
-| status | String | `@default("open")` | open \| triaged \| in_progress \| resolved \| closed |
+| status | String | `@default("open")` | old, unread: see Task. open \| triaged \| in_progress \| resolved \| closed |
 | area | String? |  | component/area e.g. "Traefik", "Auth", "Game Servers" |
 | reportedBy | String | `@default("admin")` |  |
-| assignedUserId | String? |  |  |
+| assignedUserId | String? |  | old, unread: see Task |
 | assignedUser | → User? | `@relation("AssignedBugUser", fields: [assignedUserId], references: [id], onDelete: SetNull)` |  |
 | createdAt | DateTime | `@default(now())` |  |
-| updatedAt | DateTime | `@updatedAt` |  |
+| updatedAt | DateTime | `@updatedAt` | old, unread: see Task |
 | source | String? |  | "self-diagnosis"; null for bugs filed by people |
 | fingerprint | String? | `@unique` | sha256 of signal kind + normalized message |
 | evidence | Json? |  | most recent occurrences: [{ ref, at, excerpt, note? }] |

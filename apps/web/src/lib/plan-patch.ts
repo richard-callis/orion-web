@@ -22,6 +22,7 @@ export async function handlePlanPatch(
 
   const existing = await (prisma[model] as any).findUnique({ where: { id } })
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (model === 'task' && existing.kind === 'bug') return NextResponse.json({ error: 'This is a bug: use /api/bugs' }, { status: 409 })
 
   // SOC2: verify the caller owns this record (or is admin/service)
   try {
