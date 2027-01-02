@@ -16,7 +16,7 @@ describe('loginErrorMessage', () => {
     expect(loginErrorMessage(null)).toBe('')
     expect(loginErrorMessage('AccessDenied')).toMatch(/not allowed/)
     expect(loginErrorMessage('AuthentikDisabled')).toMatch(/disabled/)
-    for (const c of ['OAuthSignin', 'OAuthCallback', 'Callback']) expect(loginErrorMessage(c)).toMatch(/Authentik failed/)
+    for (const c of ['OAuthSignin', 'OAuthCallback', 'Callback']) expect(loginErrorMessage(c)).toMatch(/sign-in service failed/)
     const m = loginErrorMessage('<script>boom</script>')
     expect(m).not.toContain('boom')
     expect(m).toMatch(/Sign-in failed/)
