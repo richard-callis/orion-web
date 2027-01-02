@@ -2549,7 +2549,7 @@ model FactoryBuild {
   @@index([repo])
 }
 
-// id "events": where the ingester is up to; id "scrub-v1": last rewritten event id, then "done".
+// id "events": where the ingester is up to; id "tasks": the task sync's place in the task list; id "scrub-v1": last rewritten event id, then "done".
 model DispatcherCursor {
   id        String   @id
   cursor    String // "<stream>:<seq>" for "events"; an event id or "done" for "scrub-v1"
@@ -2584,6 +2584,9 @@ model FactoryTask {
   prUrl               String?
   gateState           String?
   gateRound           Int                @default(0)
+  role                String? // work | review | precheck | fix | merge | vet | ...
+  originTask          String? // for a review or fix, the task whose pull request it worked on
+  error               String?            @db.Text
   logTail             String?            @db.Text // last lines of live output, not a transcript
   costUsd             Float? // the dispatcher's subscription estimate
   inputTokens         BigInt?
@@ -2639,6 +2642,8 @@ model FactoryAttempt {
   runner              String?
   model               String?
   outcome             String?
+  state               String?
+  substrate           String?
   costUsd             Float?
   inputTokens         BigInt?
   outputTokens        BigInt?
@@ -2654,38 +2659,46 @@ model FactoryAttempt {
   @@index([endedAt])
 }
 
-// One review gate round of a task.
+// One entry of a task's review gate. A round can have several (review, precheck, merge check,
+// ...), so the key is (taskId, entry): entry is built from what the dispatcher sends about it.
 model FactoryGateRound {
-  id       String           @id @default(cuid()) // Orion's own id; the dispatcher's key is (taskId, round)
-  taskId   String
-  task     FactoryTask      @relation(fields: [taskId], references: [id], onDelete: Cascade)
-  round    Int
-  at       DateTime?
-  headSha  String?
-  verdict  String?
-  model    String?
-  report   String?          @db.Text // free text, when the dispatcher stores no separate findings
-  purgedAt DateTime?
-  findings FactoryFinding[]
+  id           String           @id @default(cuid()) // Orion's own id
+  taskId       String
+  task         FactoryTask      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  entry        String
+  round        Int
+  kind         String? // review | review_incremental | precheck | merge_check | merge_check_skipped | conflict
+  reviewTaskId String? // the task that did this review
+  high         Int?
+  medium       Int?
+  low          Int?
+  at           DateTime?
+  headSha      String?
+  verdict      String?
+  model        String?
+  report       String?          @db.Text // free text, when the dispatcher stores no separate findings
+  purgedAt     DateTime?
+  findings     FactoryFinding[]
 
-  @@unique([taskId, round])
+  @@unique([taskId, entry])
 }
 
 model FactoryFinding {
-  id        String           @id @default(cuid()) // Orion's own id; the dispatcher's key is (taskId, round, findingId)
+  id        String           @id @default(cuid()) // Orion's own id; the key is (taskId, entry, findingId)
   taskId    String
+  entry     String
   round     Int
-  gateRound FactoryGateRound @relation(fields: [taskId, round], references: [taskId, round], onDelete: Cascade)
+  gateRound FactoryGateRound @relation(fields: [taskId, entry], references: [taskId, entry], onDelete: Cascade)
   findingId String // the dispatcher's finding id
   severity  String?
   file      String?
   line      Int?
   title     String?          @db.Text
   body      String?          @db.Text
-  status    String           @default("open") // open | fixed | disputed
+  status    String? // open | fixed | disputed; null when the dispatcher reports none
   purgedAt  DateTime?
 
-  @@unique([taskId, round, findingId])
+  @@unique([taskId, entry, findingId])
 }
 
 // An attempt's transcript: the row for an encrypted object in the log store. bytes, gzBytes

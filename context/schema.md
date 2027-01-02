@@ -2296,6 +2296,9 @@
 | prUrl | String? |  |  |
 | gateState | String? |  |  |
 | gateRound | Int | `@default(0)` |  |
+| role | String? |  | work \| review \| precheck \| fix \| merge \| vet \| ... |
+| originTask | String? |  | for a review or fix, the task whose pull request it worked on |
+| error | String? | `@db.Text` |  |
 | logTail | String? | `@db.Text` | last lines of live output, not a transcript |
 | costUsd | Float? |  | the dispatcher's subscription estimate |
 | inputTokens | BigInt? |  |  |
@@ -2350,6 +2353,8 @@
 | runner | String? |  |  |
 | model | String? |  |  |
 | outcome | String? |  |  |
+| state | String? |  |  |
+| substrate | String? |  |  |
 | costUsd | Float? |  |  |
 | inputTokens | BigInt? |  |  |
 | outputTokens | BigInt? |  |  |
@@ -2366,10 +2371,16 @@
 
 | Field | Type | Attributes | Notes |
 |---|---|---|---|
-| id | String | `@id @default(cuid())` | Orion's own id; the dispatcher's key is (taskId, round) |
+| id | String | `@id @default(cuid())` | Orion's own id |
 | taskId | String |  |  |
 | task | → FactoryTask | `@relation(fields: [taskId], references: [id], onDelete: Cascade)` |  |
+| entry | String |  |  |
 | round | Int |  |  |
+| kind | String? |  | review \| review_incremental \| precheck \| merge_check \| merge_check_skipped \| conflict |
+| reviewTaskId | String? |  | the task that did this review |
+| high | Int? |  |  |
+| medium | Int? |  |  |
+| low | Int? |  |  |
 | at | DateTime? |  |  |
 | headSha | String? |  |  |
 | verdict | String? |  |  |
@@ -2378,26 +2389,27 @@
 | purgedAt | DateTime? |  |  |
 | findings | → FactoryFinding[] |  |  |
 
-`@@unique([taskId, round])`
+`@@unique([taskId, entry])`
 
 ### FactoryFinding
 
 | Field | Type | Attributes | Notes |
 |---|---|---|---|
-| id | String | `@id @default(cuid())` | Orion's own id; the dispatcher's key is (taskId, round, findingId) |
+| id | String | `@id @default(cuid())` | Orion's own id; the key is (taskId, entry, findingId) |
 | taskId | String |  |  |
+| entry | String |  |  |
 | round | Int |  |  |
-| gateRound | → FactoryGateRound | `@relation(fields: [taskId, round], references: [taskId, round], onDelete: Cascade)` |  |
+| gateRound | → FactoryGateRound | `@relation(fields: [taskId, entry], references: [taskId, entry], onDelete: Cascade)` |  |
 | findingId | String |  | the dispatcher's finding id |
 | severity | String? |  |  |
 | file | String? |  |  |
 | line | Int? |  |  |
 | title | String? | `@db.Text` |  |
 | body | String? | `@db.Text` |  |
-| status | String | `@default("open")` | open \| fixed \| disputed |
+| status | String? |  | open \| fixed \| disputed; null when the dispatcher reports none |
 | purgedAt | DateTime? |  |  |
 
-`@@unique([taskId, round, findingId])`
+`@@unique([taskId, entry, findingId])`
 
 ### FactoryTranscript
 
