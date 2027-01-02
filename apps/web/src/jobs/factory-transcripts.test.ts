@@ -5,8 +5,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 const h = vi.hoisted(() => ({ rows: [] as any[], task: {} as any, off: '', missing: [] as string[], stored: [] as Buffer[], crash: false,
   maxMiB: 1, query: {} as any, sleeps: [] as number[], between: () => {}, onPut: () => {}, onPace: () => {} }))
 const match = (r: any, where: object): boolean => Object.entries(where).every(([k, v]: [string, any]) =>
-  k === 'OR' ? v.some((w: object) => match(r, w)) : !v || typeof v !== 'object' ? r[k] === v
-    : 'notIn' in v ? !v.notIn.includes(r[k]) : 'not' in v ? r[k] !== v.not : match(r[k], v))
+  k === 'OR' ? v.some((w: object) => match(r, w)) : k === 'NOT' ? !v.some((w: object) => match(r, w)) : !v || typeof v !== 'object' ? r[k] === v
+    : 'not' in v ? r[k] !== v.not : match(r[k], v))
 vi.mock('@/lib/db', () => ({ prisma: {
   factoryTranscript: {
     findMany: async (query: any) => { if (query.where.taskId) h.between(); else h.query = query; return h.rows.filter(r => match(r, query.where)).slice(0, query.take).map(r => ({ ...r })) },
@@ -68,7 +68,7 @@ describe('factory transcript archive', () => {
     expect(h.rows[0]).toMatchObject({ status: 'truncated', objectKey: 'k1', redactionCount: 5 })
     await later() // the next run brings the task up to date
     expect(h.task.completeness).toEqual({ brief: 'captured', transcripts: 'truncated' })
-    expect(fetchMock.mock.calls[0]).toMatchObject(['https://dispatcher.example.com/api/v1/transcripts/x1', { headers: { Authorization: 'Bearer archive-token' } }])
+    expect(fetchMock.mock.calls[0]).toMatchObject(['https://dispatcher.example.com/api/v1/transcripts/x1', { headers: { Authorization: 'Bearer archive-token', 'Accept-Encoding': 'identity' } }])
     expect(logged()).not.toMatch(/ghp_|hunter2x|horse|archive-token|example\.com/)
   })
 
@@ -99,17 +99,39 @@ describe('factory transcript archive', () => {
     expect([...statuses(), h.stored.length]).toEqual(['too large', 'too large', 'not kept', 'not kept', 0])
   })
 
-  it('leaves the row pending on any other 404 and asks again in a day', async () => {
-    add('x1', gzipSync('{}')); serve(404)
+  it.each([['x1', []], ['x2', ['x2']]])('leaves the row pending on any other 404 and asks %s in a day', async (next, more) => {
+    for (const id of ['x1', ...more]) add(id, gzipSync('{}'))
+    serve(404)
     await run(); await later(23 * 60 * 60_000)
-    expect([fetchMock.mock.calls.length, ...statuses()]).toEqual([1, 'pending'])
+    expect([fetchMock.mock.calls.length, ...new Set(statuses())]).toEqual([1, 'pending'])
     await later(2 * 60 * 60_000)
     expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[1][0]).toContain(`/transcripts/${next}`)
     expect(vi.mocked(console.warn).mock.calls).toEqual([[expect.stringContaining('does not serve transcripts yet')]])
   })
 
-  it('does not count a server error or a request without an answer, and logs no address', async () => {
-    add('x1', gzipSync('{}')); serve(500)
+  it('takes another 404 as a fault of that transcript once one was served, so it blocks no other', async () => {
+    const body = gzipSync('{}')
+    add('x1', body); add('x2', body)
+    fetchMock.mockImplementation(async url => (String(url).endsWith('x1') ? new Response('{"error":"no_transcript"}', { status: 404 }) : new Response(body)))
+    await run(); await later()
+    expect(statuses()).toEqual(['pending', 'captured'])
+    for (let i = 0; i < 8; i++) await later()
+    expect(statuses()).toEqual(['failed', 'captured'])
+  })
+
+  it.each([['a good', '{}', 'captured'], ['a bad', '{"n":1}', 'pending']])('counts anew for %s file with a new sha256, without the old wait', async (_, sent, status) => {
+    const body = gzipSync('{}')
+    add('x1', body, { sourceSha256: '0'.repeat(64) })
+    serve(200, gzipSync(sent))
+    for (let i = 0; i < 7; i++) await later()
+    h.rows[0].sourceSha256 = createHash('sha256').update(body).digest('hex')
+    await run()
+    expect([fetchMock.mock.calls.length, ...statuses()]).toEqual([8, status])
+  })
+
+  it.each([500, 408])('does not count HTTP %i or a request without an answer, and logs no address', async code => {
+    add('x1', gzipSync('{}')); serve(code)
     for (let i = 0; i < 10; i++) await later()
     const cause = Object.assign(new Error('https://dispatcher.example.com refused'), { code: 'ECONNREFUSED' })
     fetchMock.mockRejectedValue(new TypeError('fetch failed', { cause }))
@@ -117,6 +139,15 @@ describe('factory transcript archive', () => {
     expect(statuses()).toEqual(['pending'])
     expect(logged()).toContain('dispatcher: TypeError ECONNREFUSED; trying again in')
     expect(logged()).not.toContain('example.com')
+  })
+
+  it('does not count an answer with a Content-Encoding', async () => {
+    const body = gzipSync('{}')
+    add('x1', body)
+    fetchMock.mockImplementation(async () => new Response(body, { headers: { 'Content-Encoding': 'gzip' } }))
+    for (let i = 0; i < 10; i++) await later()
+    expect([fetchMock.mock.calls.length, ...statuses()]).toEqual([10, 'pending'])
+    expect(logged()).toContain('Content-Encoding')
   })
 
   it('counts a download that breaks off, up to failed', async () => {
@@ -199,6 +230,8 @@ describe('factory transcript archive', () => {
     add('x2', body, { attempt: { purgedAt: new Date(), endedAt: new Date(), task: { purgedAt: null } } })
     add('x3', body, { complete: false })
     add('x4', body, { status: 'captured' })
+    add('x5', body, { gzBytes: null })
+    add('x6', body, { sourceSha256: null })
     await run()
     expect(fetchMock).not.toHaveBeenCalled()
   })
