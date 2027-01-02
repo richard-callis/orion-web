@@ -1,6 +1,6 @@
 /**
  * GET /api/monitoring/security/assets/[id]: host page data (docs/design/dco-visibility.md §8).
- * PATCH { known: boolean }: the only write path of the Inventory UI, used by the host page. Acking an alert never touches it (design §7/§9).
+ * PATCH { known: boolean }: the only write path of the Devices UI, used by the host page. Acking an alert never touches it (design §7/§9).
  */
 import { NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/auth'

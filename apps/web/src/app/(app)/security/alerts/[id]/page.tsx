@@ -142,9 +142,9 @@ export default function AlertDetailPage() {
         </div>
 
         {event.assetId && (
-          <Link href={`/infrastructure/hosts/${encodeURIComponent(event.assetId)}`} aria-label={`Open host for ${event.title}`} className="inline-flex items-center gap-1.5 text-xs text-accent hover:underline mr-4">
+          <Link href={`/infrastructure/hosts/${encodeURIComponent(event.assetId)}`} aria-label={`Open device for ${event.title}`} className="inline-flex items-center gap-1.5 text-xs text-accent hover:underline mr-4">
             <ExternalLink size={12} />
-            Open host
+            Open device
           </Link>
         )}
 

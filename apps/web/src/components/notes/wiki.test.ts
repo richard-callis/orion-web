@@ -6,20 +6,21 @@ import { renderToStaticMarkup } from 'react-dom/server'
 const swr = vi.hoisted(() => ({ value: {} as { data?: unknown[]; error?: Error } }))
 vi.mock('swr', () => ({ default: () => ({ ...swr.value, mutate: vi.fn() }) }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
-vi.mock('@/components/ui/ConfirmDialog', () => ({ useConfirm: () => vi.fn() }))
+vi.mock('@/components/ui/ConfirmDialog', () => ({ useConfirm: () => vi.fn(async () => true) }))
 vi.mock('@/components/ui/Toast', () => ({ useToast: () => ({}) }))
 // Static markup drops the handlers: every <button> is noted, so that a test can click it.
 const buttons = vi.hoisted(() => [] as { children?: unknown; onClick: () => void }[])
+const during = vi.hoisted(() => ({ run: undefined as undefined | ((type: unknown, props: Record<string, (arg?: unknown) => void>) => void) })) // runs while rendering
 vi.mock('react/jsx-dev-runtime', async load => {
   const real = await load<{ jsxDEV: (...args: unknown[]) => unknown }>()
-  return { ...real, jsxDEV: (...args: unknown[]) => { if (args[0] === 'button') buttons.push(args[1] as typeof buttons[number]); return real.jsxDEV(...args) } }
+  return { ...real, jsxDEV: (...args: unknown[]) => { if (args[0] === 'button') buttons.push(args[1] as typeof buttons[number]); during.run?.(args[0], args[1] as never); return real.jsxDEV(...args) } }
 })
 
 import NotesPage from '@/app/(app)/notes/page'
 import { WikiEditor, WikiList, WikiPage, type Note } from './wiki'
 import { WikiText } from './WikiText'
 import { listenForBack } from '@/lib/hold-back'
-import { askDelete, editingSession, problem, saveDraft, toDraft, watchLeaving, type Editing } from './editing'
+import { askDelete, editingSession, problem, saveDraft, toDraft, unsaved, watchLeaving, type Draft, type Editing } from './editing'
 import { swrFetcher } from '@/lib/api'
 
 const page = (id: string, over: Partial<Note> = {}): Note =>
@@ -34,9 +35,10 @@ const text = (content: string, notes: Note[] = []) =>
   renderToStaticMarkup(createElement(WikiText, { content, notes, onOpen: noop }))
 const opened = toDraft(page('1', { content: 'old' }))
 const session = (over: Partial<Editing> = {}): Editing => ({ draft: { ...opened, content: 'unsaved words' }, saved: opened, at: '2027-01-01T00:00:00.000Z', ...over })
-const editor = (over: Partial<Editing> = {}, on: { onSave?: (at?: string) => void; onCancel?: () => void } = {}) => {
+const editor = (over: Partial<Editing> = {}, on: { onSave?: (at?: string) => void; onCancel?: () => void; onChange?: (d: Draft) => void; blocked?: boolean } = {}) => {
   buttons.length = 0
-  return renderToStaticMarkup(createElement(WikiEditor, { session: session(over), preview: () => null, onChange: noop, onSave: noop, onCancel: noop, ...on }))
+  return renderToStaticMarkup(createElement(WikiEditor, { session: session(over), folders: ['Services', 'How to'], preview: () => null,
+    onChange: noop, onSave: noop, onCancel: noop, onWiki: noop, onDelete: noop, ...on }))
 }
 const click = (label: string) => buttons.find(b => [b.children].flat().includes(label))!.onClick()
 const tick = () => new Promise(r => setTimeout(r))
@@ -150,7 +152,7 @@ describe('Wiki', () => {
     expect(html).toContain('unsaved words</textarea>')
     expect(html).toMatch(/role="alert".*Not saved: offline.*Try again.*Changed, not saved yet/)
     expect(html).not.toContain('aria-invalid')
-    expect(editor({ error: 'x', draft: { ...opened, title: ' ' } })).toMatch(/aria-invalid="true" aria-describedby="wiki-save-error"[^>]*value=" "/)
+    expect(editor({ error: 'Give the page a title', draft: { ...opened, title: ' ' } })).toMatch(/aria-invalid="true" aria-describedby="wiki-save-error"[^>]*value=" "/)
     expect(problem({ title: 'a', content: 'x'.repeat(50_001) })?.message).toBe('The text is longer than 50,000 characters')
     expect(problem({ title: 'a', content: 'x'.repeat(50_000) })).toBeUndefined()
   })
@@ -166,6 +168,28 @@ describe('Wiki', () => {
     expect(editor({ busy: true }, { onCancel })).toMatch(/readOnly="".*Saving…<\/p>.*aria-disabled="true"[^>]*>Cancel.*aria-disabled="true".*Saving…<\/button>/)
     click('Cancel')
     expect(onCancel).not.toHaveBeenCalled()
+    expect(editor({ theirs: page('1', { folder: ' ' }) })).toMatch(/Page 1 · General<\/p><p>Labels: none/)
+  })
+
+  it('lays out the editing page, with the folders there are and none that does not exist', () => {
+    const html = editor()
+    expect(html).toMatch(/You are here.*>Edit<.*>Edit the page<\/h1>.*Title.*Folder.*Labels.*Write.*Preview.*Changed, not saved.*Linking.*Delete the page/)
+    expect([...html.matchAll(/<option value="([^"]*)"/g)].map(m => m[1])).toEqual(['General', 'How to', 'Services', ''])
+    expect(html).not.toMatch(/No folder|offers pages|when you follow|broken/)
+    for (const over of [{ draft: { ...opened, id: '' } }, { gone: true }]) expect(editor(over)).not.toContain('Delete the page')
+    expect(editor({ error: 'A page can have 10 labels at most', draft: { ...opened, labels: 'a,b,c,d,e,f,g,h,i,j,k' } })).toContain('aria-invalid="true" aria-describedby="wiki-labels-hint wiki-save-error"'); expect(editor({ error: 'boom', draft: { ...opened, title: ' ' } })).not.toContain('aria-invalid')
+  })
+
+  it('passes a chosen folder and typed labels on, and opens the field for a new folder', () => {
+    const { draft } = session(), onChange = vi.fn(), fields: Parameters<NonNullable<typeof during.run>>[1][] = []
+    during.run = (type, props) => { if (type === 'select' || type === 'input') fields.push(props) }
+    editor({}, { onChange })
+    for (const value of ['', 'Services']) fields[1].onChange({ target: { value } }) // the folder
+    fields[2].onChange({ target: { value: 'lab' } }) // the labels
+    expect(onChange.mock.calls).toEqual([[{ ...draft, folder: '' }], [{ ...draft, folder: 'Services' }], [{ ...draft, labels: 'lab' }]])
+    during.run = (type, props) => { if (type === 'select') { during.run = (_, next) => { if (String(next['aria-describedby']) === 'wiki-folder-hint') { during.run = undefined; next.onChange({ target: { value: 'Neu' } }) } }; props.onChange({ target: { value: '' } }) } }
+    expect(editor({}, { onChange })).toMatch(/New folder<input[^>]*>.*Left blank, the page is saved in General/)
+    expect(onChange).toHaveBeenLastCalledWith({ ...draft, folder: 'Neu' })
   })
 
   it('blocks editing and deleting while the page is deleted', () => {
@@ -174,6 +198,13 @@ describe('Wiki', () => {
     expect(html).toMatch(/<button aria-disabled="true"[^>]*>(<svg.*?<\/svg>)?Edit</)
     expect(html).toMatch(/<button aria-disabled="true"[^>]*>Move to another folder/)
     expect(html).toMatch(/<button aria-disabled="true"[^>]*>Delete the page/)
+    const onSave = vi.fn()
+    for (const [over, label] of [[{ error: 'x' }, 'Try again'], [{ theirs: page('1') }, 'Save mine over it'], [{ gone: true }, 'Save as a new page']] as const) {
+      const shown = editor(over, { onSave, blocked: true })
+      if (!('error' in over)) expect(shown).toContain(`disabled:opacity-60">${label}<`)
+      buttons.find(b => [b.children].flat().includes(label))?.onClick()
+    }
+    expect(onSave).not.toHaveBeenCalled()
   })
 })
 
@@ -312,6 +343,8 @@ describe('Wiki: unsaved text', () => {
     edits.save()
     await tick()
     expect(shown()?.error).toBe('Give the page a title')
+    for (const title of [' ', 'a']) edits.change({ ...opened, title, labels: 'a,b,c,d,e,f,g,h,i,j,k' })
+    expect(shown()?.error).toBe('A page can have 10 labels at most')
     edits.change({ ...opened, title: 'a' })
     expect(shown()?.error).toBeUndefined()
   })
@@ -388,6 +421,76 @@ describe('Wiki: unsaved text', () => {
     expect(send.mock.calls[2][0]).toBe('/api/notes')
     expect(body(2)).toEqual({ title: 'Page 1', content: 'old', folder: 'How to' })
     expect(select).toHaveBeenLastCalledWith('2')
+  })
+
+  it('counts a changed folder or label as unsaved, and sends it alone', async () => {
+    const labelled = toDraft(page('1', { content: 'old', tags: ['storage', 'lab'] }))
+    const of = (over: Partial<Draft>) => session({ saved: labelled, draft: { ...labelled, ...over } })
+    for (const [over, sent] of [[{ folder: 'Services' }, { folder: 'Services' }], [{ labels: 'storage, , new, new' }, { tags: ['storage', 'new'] }],
+      [{ labels: '' }, { tags: [] }], [{ folder: 'A new folder' }, { folder: 'A new folder' }], [{ folder: ' ' }, { folder: 'General' }],
+      [{ content: 'words' }, { content: 'words' }]] as const) {
+      expect(unsaved(of(over))).toBe(true)
+      const { body } = server(reply(200, page('1')))
+      await saveDraft(of(over), 'at') // only a content change leaves the labels as they are stored
+      expect(body(0)).toEqual({ ...sent, ifUpdatedAt: 'at' })
+    }
+    expect(unsaved(of({ labels: 'storage,lab, ' }))).toBe(false)
+    for (const folder of ['', 'General ']) expect(unsaved(session({ saved: { ...opened, folder: 'General' }, draft: { ...opened, folder } }))).toBe(false)
+    const commas = toDraft(page('1', { tags: ['a,b', 'c', 7] }))
+    const { body } = server(reply(200, page('1')))
+    await saveDraft(session({ saved: commas, draft: { ...commas, labels: `${commas.labels}, d` } }), 'at')
+    expect(body(0).tags).toEqual(['a,b', 'c', '7', 'd'])
+  })
+
+  it('refuses too many labels only when they are sent, and keeps them on a new page', async () => {
+    const many = toDraft(page('1', { tags: Array.from({ length: 11 }, (_, i) => `l${i}`) }))
+    server(reply(200, page('1')))
+    expect((await saveDraft(session({ saved: many, draft: { ...many, content: 'words' } }), 'at')).note).toBeDefined()
+    expect((await saveDraft(session({ saved: many, draft: { ...many, labels: `${many.labels}, x` } }), 'at')).error).toContain('10 labels')
+    expect(problem({ title: 'a', content: '', labels: 'x'.repeat(51) })?.field).toBe('labels')
+    const { body } = server(reply(201, page('2')))
+    await saveDraft(session({ draft: { ...opened, id: '', labels: 'lab' } }), '')
+    expect(body(0).tags).toEqual(['lab'])
+  })
+
+  it('does not write over labels changed elsewhere without asking', async () => {
+    const theirs = page('1', { content: 'old', tags: ['theirs'], updatedAt: '2027-01-02T00:00:00.000Z' })
+    server(reply(409, { note: theirs }))
+    expect(await saveDraft(session({ draft: { ...opened, labels: 'mine' } }), 'at')).toEqual({ theirs })
+    const { body } = server(reply(409, { note: theirs }), reply(200, page('1')))
+    await saveDraft(session(), 'at') // only the text was changed here
+    expect(body(1)).toEqual({ content: 'unsaved words', ifUpdatedAt: theirs.updatedAt })
+    server(reply(409, { note: theirs }))
+    expect(await saveDraft(session({ draft: { ...opened, labels: 'theirs' } }), 'at')).toEqual({ note: theirs })
+  })
+
+  it('closes the editor of a page it deletes, also one already deleted elsewhere', async () => {
+    for (const status of [204, 404]) {
+      const { win, on } = fakeWindow()
+      vi.stubGlobal('window', win)
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status })))
+      let step = 0, remove: () => void = noop
+      during.run = (type, props) => { // chooses the page, presses Edit, and keeps the editor's delete
+        if (type === WikiList && step === 0) { step = 1; props.onSelect('1') }
+        if (type === WikiPage && step === 1) { step = 2; props.onEdit() }
+        if (type === WikiEditor) remove = props.onDelete
+      }
+      screen({ data: [page('1')] })
+      during.run = undefined
+      expect(on.has('click')).toBe(true) // the editor is open, and guarded
+      remove()
+      await tick()
+      expect(on.has('click')).toBe(false)
+    }
+  })
+
+  it('closes the editor of a page deleted here, without a question', () => {
+    const { edits, open, shown, confirm } = editing()
+    open()
+    edits.deleted('2')
+    expect(shown()).not.toBeNull()
+    edits.deleted('1')
+    expect([shown(), confirm.mock.calls.length]).toEqual([null, 0])
   })
 
   it('takes the login page of an expired session for a failure', async () => {

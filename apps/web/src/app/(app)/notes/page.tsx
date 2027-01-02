@@ -3,12 +3,12 @@ import { useState, useEffect, useRef } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import useSWR from 'swr'
-import { apiFetch, errorMessage, swrFetcher } from '@/lib/api'
+import { apiFetch, ApiError, errorMessage, swrFetcher } from '@/lib/api'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
 import { ErrorBanner } from '@/components/ui/ErrorBanner'
 import { useToast } from '@/components/ui/Toast'
 import { askDelete, editingSession, watchLeaving, type Editing } from '@/components/notes/editing'
-import { WikiEditor, WikiList, WikiPage, type Note } from '@/components/notes/wiki'
+import { folderOf, WikiEditor, WikiList, WikiPage, type Note } from '@/components/notes/wiki'
 import { WikiText } from '@/components/notes/WikiText'
 import { Plus } from 'lucide-react'
 
@@ -53,11 +53,12 @@ export default function NotesPage() {
     try {
       if (!(await askDelete(target, confirm, id => {
         setDeleting(ids => [...ids, id])
-        return apiFetch(`/api/notes/${id}`, { method: 'DELETE' })
+        return apiFetch(`/api/notes/${id}`, { method: 'DELETE' }).catch(e => { if (!(e instanceof ApiError && e.status === 404)) throw e }) // 404: already deleted
       }))) return
       // Both in one step, so the focus effect no longer finds the deleted row.
       void mutate(prev => prev?.filter(n => n.id !== target.id), { revalidate: false })
       setSelectedId(cur => cur === target.id ? null : cur)
+      edits.deleted(target.id)
     } catch (e) {
       toast.error(`Failed to delete the page: ${errorMessage(e)}`)
     } finally {
@@ -75,7 +76,8 @@ export default function NotesPage() {
   return (
     <div className="px-4 py-4 pb-7 md:px-8 md:pt-7 md:pb-14 [&_:focus-visible]:outline-2 [&_:focus-visible]:outline-offset-2 [&_:focus-visible]:outline-accent">
       <div className="mx-auto flex max-w-[1104px] flex-col gap-4 md:gap-6">
-        <header className={`${onPage ? 'hidden md:flex' : 'flex'} flex-col gap-3 md:flex-row md:items-start md:justify-between`}>
+        {/* Hidden, not removed, while editing: the list keeps its search and open folders. */}
+        <header className={`${session ? 'hidden' : onPage ? 'hidden md:flex' : 'flex'} flex-col gap-3 md:flex-row md:items-start md:justify-between`}>
           <div>
             <h1 className="text-[21px] font-semibold tracking-tight md:text-2xl">Wiki</h1>
             <p className="mt-1.5 max-w-[68ch] text-sm text-text-secondary">What you and Orion know about the homelab. Orion reads it before it answers, and writes to it.</p>
@@ -84,7 +86,7 @@ export default function NotesPage() {
             <Plus aria-hidden size={16} />New page
           </button>
         </header>
-        <nav aria-label="Parts of the Wiki" className={`${onPage ? 'hidden md:flex' : 'flex'} gap-6 border-b border-border-subtle text-sm`}>
+        <nav aria-label="Parts of the Wiki" className={`${session ? 'hidden' : onPage ? 'hidden md:flex' : 'flex'} gap-6 border-b border-border-subtle text-sm`}>
           <span aria-current="page" className="flex min-h-11 items-center gap-2 border-b-2 border-accent font-semibold">
             Pages<span className="font-mono text-xs text-text-muted">{notes?.length}</span>
           </span>
@@ -96,30 +98,32 @@ export default function NotesPage() {
           : <p role="status" className="animate-pulse text-sm text-text-muted">Loading the wiki…</p>
         ) : !notes.length && !onPage && !error ? (
           empty
-        ) : (
-          <div className="flex flex-col gap-4 md:flex-row md:items-start md:gap-6">
+        ) : (<>
+          {session && (
+            <WikiEditor key={session.saved.id} session={session} preview={renderText} onSave={edits.save} onChange={edits.change}
+              onCancel={edits.cancel} onWiki={() => edits.go(null)} blocked={blocked} folders={[...new Set(notes.map(folderOf))]}
+              onDelete={note && (() => void deleteNote(note))} />
+          )}
+          <div className={session ? 'hidden' : 'flex flex-col gap-4 md:flex-row md:items-start md:gap-6'}>
             <div className={`${onPage ? 'hidden md:block' : ''} md:w-[232px] md:shrink-0`}>
               {notes.length
                 ? <WikiList notes={notes} selectedId={session && !session.draft.id ? null : selectedId} search={search} onSearch={setSearch} onSelect={edits.go} />
                 : !error && empty}
             </div>
             <div className={`${onPage ? '' : 'hidden md:block'} min-w-0 flex-1`}>
-              {session ? (
-                <WikiEditor key={session.saved.id} session={session} preview={renderText} onSave={edits.save}
-                  onChange={edits.change} onCancel={edits.cancel} />
-              ) : onPage ? (
+              {onPage && !session ? (
                 <WikiPage key={selectedId} note={note} notes={notes} blocked={blocked} onBack={() => edits.go(null)} onOpen={edits.go}
                   onEdit={moving => note && !blocked && edits.edit(note, moving)}
                   onPin={() => note && put(note.id, { pinned: !note.pinned }).catch(e => toast.error(`Failed to pin the page: ${errorMessage(e)}`))}
                   onDelete={() => note && !blocked && void deleteNote(note)}>
                   {note && renderText(note.content)}
                 </WikiPage>
-              ) : notes.length > 0 && (
+              ) : !session && notes.length > 0 && (
                 <p className="text-sm text-text-muted">Choose a page from the list.</p>
               )}
             </div>
           </div>
-        )}
+        </>)}
       </div>
     </div>
   )
