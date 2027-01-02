@@ -3,9 +3,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 const h = vi.hoisted(() => ({
   user: null as null | { id: string; role: string },
   mfaPending: false,
-  actionAudit: vi.fn(), task: vi.fn(), spec: vi.fn(), mcpTool: vi.fn(), toolApprovalRequest: vi.fn(),
+  actionAudit: vi.fn(), containmentRequest: vi.fn(), task: vi.fn(), spec: vi.fn(), mcpTool: vi.fn(), toolApprovalRequest: vi.fn(),
 }))
-vi.mock('@/lib/db', () => ({ prisma: Object.fromEntries((['actionAudit', 'task', 'spec', 'mcpTool', 'toolApprovalRequest'] as const)
+vi.mock('@/lib/db', () => ({ prisma: Object.fromEntries((['actionAudit', 'containmentRequest', 'task', 'spec', 'mcpTool', 'toolApprovalRequest'] as const)
   .map(model => [model, { findMany: (args: unknown) => h[model](args) }])) }))
 vi.mock('@/lib/auth', () => ({
   requireAuth: async () => { if (!h.user) throw new Error('Unauthorized'); return h.user },
@@ -32,6 +32,7 @@ beforeEach(() => {
   h.mfaPending = false
   vi.stubEnv('ENVIRONMENT_ID', '')
   h.actionAudit.mockReset().mockResolvedValue([{ id: 'a1', actionType: 'firewall_block', proposedBy: 'warden', createdAt: at(50), incident: { severity: 80 } }])
+  h.containmentRequest.mockReset().mockResolvedValue([])
   h.task.mockReset().mockImplementation(async ({ where }) => pausedFor(where) === 'plan_approval'
     ? [{ ...task('p1', { planRisk: 'high', planContent: 'PLAN TEXT' }, 20), events: [{ eventType: 'plan_pending_approval', createdAt: at(20) }] }]
     : [task('l1', { budgetReason: 'Daily token budget exceeded (used 12 / limit 10)' }, 40)])
@@ -80,6 +81,20 @@ describe('GET /api/needs-you', () => {
     vi.stubEnv('ENVIRONMENT_ID', 'env-1')
     await get()
     expect(h.actionAudit.mock.calls[0][0].where).not.toHaveProperty('environmentId')
+  })
+
+  it('lists a pending containment request as security, without its justification', async () => {
+    h.actionAudit.mockResolvedValue([])
+    h.containmentRequest.mockResolvedValue([{ id: 'c1', action: 'isolate_host', createdAt: at(70), incident: { severity: 90 } }])
+    const { body } = await get()
+    expect(body.total).toBe(6)
+    expect(body.items[0]).toEqual({
+      id: 'c1', kind: 'security', title: 'Containment request: isolate host', detail: 'Incident severity 90 of 100.',
+      since: at(70).toISOString(), href: '/security/approvals',
+    })
+    const { where, select } = h.containmentRequest.mock.calls[0][0]
+    expect(where).toEqual({ status: 'pending' })
+    expect(select).toEqual({ id: true, action: true, createdAt: true, incident: { select: { severity: true } } })
   })
 
   it('dates a task without a pause event by its last change, and sorts equal dates by id', async () => {
@@ -148,7 +163,7 @@ describe('GET /api/needs-you', () => {
     const { body } = await get()
     expect(body.items.map((i: any) => i.kind)).toEqual(['plan', 'limit'])
     expect(h.task.mock.calls[0][0].where.OR).toEqual([{ createdBy: 'u1' }, { createdBy: null, assignedUserId: 'u1' }])
-    for (const source of [h.actionAudit, h.spec, h.mcpTool, h.toolApprovalRequest]) expect(source).not.toHaveBeenCalled()
+    for (const source of [h.actionAudit, h.containmentRequest, h.spec, h.mcpTool, h.toolApprovalRequest]) expect(source).not.toHaveBeenCalled()
   })
 
   it('reads no admin source for an admin without verified MFA, and says so', async () => {
@@ -156,7 +171,7 @@ describe('GET /api/needs-you', () => {
     h.mfaPending = true
     const { body } = await get()
     expect(body).toMatchObject({ total: 2, failed: ['security', 'factory', 'tool', 'tool_request'] })
-    for (const source of [h.actionAudit, h.spec, h.mcpTool, h.toolApprovalRequest]) expect(source).not.toHaveBeenCalled()
+    for (const source of [h.actionAudit, h.containmentRequest, h.spec, h.mcpTool, h.toolApprovalRequest]) expect(source).not.toHaveBeenCalled()
     expect(log).toHaveBeenCalledWith(expect.stringContaining('MFA verification required'))
     log.mockRestore()
   })

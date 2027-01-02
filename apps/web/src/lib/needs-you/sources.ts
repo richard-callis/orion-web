@@ -17,6 +17,9 @@ export interface Caller { id: string; role: string }
  */
 export const pendingActionsWhere = (envId?: string | null): Prisma.ActionAuditWhereInput =>
   ({ ...(envId ? { environmentId: envId } : {}), status: 'pending', tier: { in: ['approve', 'escalate'] } })
+/** Containment requests awaiting an admin; the environment is their incident's. */
+export const pendingContainmentWhere = (envId?: string | null): Prisma.ContainmentRequestWhereInput =>
+  ({ status: 'pending', ...(envId ? { incident: { environmentId: envId } } : {}) })
 export const PENDING_TOOLS = { status: 'pending' } satisfies Prisma.McpToolWhereInput
 export const PENDING_TOOL_REQUESTS = { status: 'pending' } satisfies Prisma.ToolApprovalRequestWhereInput
 
@@ -37,15 +40,28 @@ export const specWaiting = ({ status, source, stages, slices, docsPrUrl }: OpenS
 })
 
 export async function securityItems(): Promise<Item[]> {
-  const rows = await prisma.actionAudit.findMany({
-    where: pendingActionsWhere(),
-    select: { id: true, actionType: true, proposedBy: true, createdAt: true, incident: { select: { severity: true } } },
-  })
-  return rows.map(a => ({
-    id: a.id, kind: 'security', since: a.createdAt, href: '/security/approvals',
-    title: `Security action: ${ACTION_LABELS[a.actionType] ?? a.actionType.replace(/_/g, ' ')}`,
-    detail: `Proposed by ${a.proposedBy}.${a.incident ? ` Incident severity ${a.incident.severity} of 100.` : ''}`,
-  }))
+  const [actions, containment] = await Promise.all([
+    prisma.actionAudit.findMany({
+      where: pendingActionsWhere(),
+      select: { id: true, actionType: true, proposedBy: true, createdAt: true, incident: { select: { severity: true } } },
+    }),
+    prisma.containmentRequest.findMany({
+      where: pendingContainmentWhere(),
+      select: { id: true, action: true, createdAt: true, incident: { select: { severity: true } } },
+    }),
+  ])
+  return [
+    ...actions.map(a => ({
+      id: a.id, kind: 'security' as const, since: a.createdAt, href: '/security/approvals',
+      title: `Security action: ${ACTION_LABELS[a.actionType] ?? a.actionType.replace(/_/g, ' ')}`,
+      detail: `Proposed by ${a.proposedBy}.${a.incident ? ` Incident severity ${a.incident.severity} of 100.` : ''}`,
+    })),
+    ...containment.map(c => ({
+      id: c.id, kind: 'security' as const, since: c.createdAt, href: '/security/approvals',
+      title: `Containment request: ${c.action.replace(/_/g, ' ')}`,
+      detail: `Incident severity ${c.incident.severity} of 100.`,
+    })),
+  ]
 }
 
 const PAUSES = {

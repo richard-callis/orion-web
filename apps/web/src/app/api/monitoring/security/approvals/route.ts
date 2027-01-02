@@ -9,7 +9,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/auth'
 import { prisma } from '@/lib/db'
-import { pendingActionsWhere } from '@/lib/needs-you/sources'
+import { pendingActionsWhere, pendingContainmentWhere } from '@/lib/needs-you/sources'
 import { isRunnable } from '@/lib/security/action-service'
 
 export const dynamic = 'force-dynamic'
@@ -45,7 +45,7 @@ export async function GET(req: NextRequest) {
   })
 
   const containment = await prisma.containmentRequest.findMany({
-    where: { status: 'pending', ...(envId ? { incident: { environmentId: envId } } : {}) },
+    where: pendingContainmentWhere(envId),
     orderBy: { createdAt: 'asc' },
     take: 101,
     select: {
