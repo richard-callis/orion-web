@@ -57,7 +57,7 @@ function noAddressSearch(this: { data(): object }) {
 
 /** Ends of lines after which a new paragraph starts: a blank line or a list item follows. */
 const PARAGRAPH_END = /(?:\r\n|\n|\r(?!\n))(?=[ \t]*[\r\n]| {0,3}[-*+][ \t]+\S)/
-/** That search takes up to about 2.5 ns times the square of a paragraph's length after its first `[`: half a second for the file at most. */
+/** That search's time grows with the square of a paragraph's length after its first `[`. This limit keeps it to about a second or two for the whole file. */
 const slowAddressSearch = (text: string) => text.split(PARAGRAPH_END).reduce((sum, p) => sum + (p.includes('[') ? (p.length - p.indexOf('[')) ** 2 : 0), 0) > 200_000_000
 
 /** Shows what markdown would drop (link definitions, unused footnotes, titles) and marks undecided points. */
