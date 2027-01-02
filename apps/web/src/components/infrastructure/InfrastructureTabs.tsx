@@ -18,6 +18,7 @@ import type { InfraTab } from './types'
 
 export const tabs: { key: InfraTab; label: string; icon: typeof Server }[] = [
   { key: 'overview', label: 'Overview', icon: Server },
+  { key: 'inventory', label: 'Devices', icon: Server },
   { key: 'ingress', label: 'Ingress', icon: Server },
   { key: 'storage', label: 'Storage', icon: HardDrive },
   { key: 'secrets', label: 'Secrets', icon: KeyRound },
@@ -25,7 +26,6 @@ export const tabs: { key: InfraTab; label: string; icon: typeof Server }[] = [
   { key: 'logs', label: 'Logs', icon: FileText },
   { key: 'gitops', label: 'GitOps', icon: GitBranch },
   { key: 'alerts', label: 'Alerts', icon: Bell },
-  { key: 'inventory', label: 'Inventory', icon: Server },
 ]
 
 /** Tabs that operate on a single cluster environment. */
@@ -47,8 +47,16 @@ export function InfrastructureTabs() {
 
   const showEnvSelector = ENV_TABS.includes(activeTab)
 
+  const devices = activeTab === 'inventory'
+
   return (
-    <div className="space-y-4">
+    <div className={devices ? 'mx-auto max-w-[1104px] space-y-6' : 'space-y-4'}>
+      {devices && (
+        <div>
+          <h1 className="text-[21px] md:text-2xl font-semibold tracking-tight text-text-primary">Infrastructure</h1>
+          <p className="mt-1.5 max-w-[68ch] text-sm text-text-secondary">The clusters and machines Orion looks after, and every device on your network.</p>
+        </div>
+      )}
       <div role="tablist" aria-label="Infrastructure sections" className="flex gap-1 flex-wrap border-b border-border-subtle pb-2">
         {tabs.map(t => (
           <button
@@ -101,7 +109,7 @@ export function InfrastructureTabs() {
         </>
       )}
 
-      <div role="tabpanel" className="p-4 lg:p-6 space-y-5">
+      <div role="tabpanel" className={devices ? '' : 'p-4 lg:p-6 space-y-5'}>
         {/* Env-scoped tabs are keyed on envId so their state resets on switch */}
         {activeTab === 'overview' && envId && <OverviewTab key={envId} envId={envId} />}
         {activeTab === 'ingress' && <IngressPage />}

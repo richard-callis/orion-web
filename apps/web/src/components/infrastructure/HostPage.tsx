@@ -41,10 +41,10 @@ export function HostPage({ id }: { id: string }) {
     <button type="button" onClick={() => { void mutate() }} disabled={isValidating} aria-busy={isValidating} className="underline disabled:opacity-60">{isValidating ? 'Retrying…' : 'Retry'}</button>
   )
 
-  if (data?.mergedIntoId) return <p role="status" className="p-4 text-sm text-text-muted">Redirecting to the merged asset…</p>
+  if (data?.mergedIntoId) return <p role="status" className="p-4 text-sm text-text-muted">Redirecting to the merged device…</p>
   if (isLoading && !data) {
     return (
-      <div role="status" className="p-4 lg:p-6 max-w-5xl space-y-4 animate-pulse" aria-label="Loading host">
+      <div role="status" className="p-4 lg:p-6 max-w-5xl space-y-4 animate-pulse" aria-label="Loading device">
         {[0, 1, 2, 3].map(i => <div key={i} data-testid="skeleton-panel" className="h-24 rounded-xl bg-bg-raised" />)}
       </div>
     )
@@ -54,8 +54,8 @@ export function HostPage({ id }: { id: string }) {
     const missing = !error || (error instanceof ApiError && error.status === 404)
     return (
       <div role="alert" className="p-4 text-sm text-status-error border border-status-error/20 bg-status-error/5 rounded-lg">
-        {missing ? 'Asset not found.' : <>Could not load host: {errorMessage(error)} {retry}</>}
-        {' '}<Link href={BACK} className="underline">Back to Infrastructure</Link>
+        {missing ? 'Device not found. It may have been removed.' : <>Could not load this device: {errorMessage(error)} {retry}</>}
+        {' '}<Link href={BACK} className="underline">Back to Devices</Link>
       </div>
     )
   }
@@ -69,7 +69,7 @@ export function HostPage({ id }: { id: string }) {
 
   return (
     <div className="p-4 lg:p-6 max-w-5xl space-y-4">
-      <Link href={BACK} className="text-xs text-text-muted hover:text-text-primary">← Inventory</Link>
+      <Link href={BACK} className="text-xs text-text-muted hover:text-text-primary">← Devices</Link>
       {error && <div role="alert" className="text-xs text-status-error">Could not refresh: {errorMessage(error)} (showing last data) {retry}</div>}
       <div className={panel}>
         <div className="flex items-center justify-between gap-3">
@@ -104,7 +104,7 @@ export function HostPage({ id }: { id: string }) {
 
       <div className={panel}>
         <h2 className={h2}>Recent alerts</h2>
-        {!data?.events?.length && <p className="text-sm text-text-muted">No dco alerts for this host</p>}
+        {!data?.events?.length && <p className="text-sm text-text-muted">No dco alerts for this device</p>}
         {data?.events?.map(e => (
           <Link key={e.id} href={`/security/alerts/${e.id}`} className={`flex items-center gap-2 text-xs text-text-primary hover:text-accent ${e.acknowledged ? 'opacity-60' : ''}`}>
             {e.title} <SeverityBadge severity={e.severity} /> <span className="text-text-muted">· {e.type} · {when(e.createdAt)}</span>
@@ -116,13 +116,13 @@ export function HostPage({ id }: { id: string }) {
         <h2 className={h2}>Addresses</h2>
         {!a.addresses.length && <p className="text-sm text-text-muted">No addresses recorded</p>}
         {a.addresses.map(x => (
-          <p key={x.id} className="text-xs font-mono text-text-secondary">{x.kind} {x.value} <span className="text-text-muted font-sans">· {x.source} · {when(x.firstSeen)} → {x.validTo ? when(x.validTo) : 'now'}</span></p>
+          <p key={x.id} className="text-xs font-mono text-text-secondary">{x.kind === 'mac' ? 'hardware address' : x.kind} {x.value} <span className="text-text-muted font-sans">· {x.source} · {when(x.firstSeen)} → {x.validTo ? when(x.validTo) : 'now'}</span></p>
         ))}
       </div>
 
       <div className={panel}>
         <h2 className={h2}>Workloads</h2>
-        {!a.workloadAddresses.length && <p className="text-sm text-text-muted">No workloads on this host</p>}
+        {!a.workloadAddresses.length && <p className="text-sm text-text-muted">No workloads on this device</p>}
         {a.workloadAddresses.map(w => <p key={w.id} className="text-xs font-mono text-text-secondary">{w.namespace}/{w.pod} <span className="text-text-muted font-sans">· {w.ip}{w.ownerName ? ` · ${w.ownerKind ?? ''} ${w.ownerName}` : ''}</span></p>)}
       </div>
 

@@ -304,14 +304,14 @@ Orion checks its own outbound calls, apart from the gateway → Orion heartbeat 
 
 | Surface | Content | Notes |
 |---|---|---|
-| **Inventory** (new Infrastructure tab) | Assets table: name, kind, VLAN, MAC, IP, node, state, last seen, known. Global search by MAC/IP/hostname/pod. Merge suggestions; "Review new assets" (first-sync assets). NodeGrid cards link to the host page | Every row drills down to the host page |
+| **Devices** (Infrastructure tab) | Rows: name ("Unknown device" while the name is still the MAC), kind, environment, address, hardware address, network, state (`new` = not marked known), last seen. Search by name or address; filters kind, state, network, only unnamed; 25 rows, then "Show all N". Merge suggestions; "Review new assets" (first-sync assets). NodeGrid cards link to the host page | Every row drills down to the host page |
 | **Host page** `/infrastructure/hosts/[id]` | State banner (up/down, BMC power, *why up*: window, owner, expected-off, overdue). Window timeline. Linked backups (progress, rate, ETA). Traffic: top peers/workloads, LAN/WAN as far as §5.9 allows, 15 min/1 h/24 h. State history. Related `SecurityEvent`s | Incident #1 in one view, #2's answer panel |
 | **Flows** (existing Security tab, `FlowTable`) | Rollup view: src asset/workload → dst asset/name, scope chip, bytes out/in. Filters by asset, scope, VLAN, time | Same route, new backend |
 | **Source Health** (existing panel) | DCO sources plus labels/icons; `not_configured` rows | §7 |
 
 | Surface | Loading | Empty | Error | Stale / partial |
 |---|---|---|---|---|
-| Inventory | Skeleton rows | "No assets yet: configure UniFi or connect a cluster" + links; with a source enabled but no assets: "Waiting for the first sync… (UniFi configured)" (or "first sync … has not succeeded" when the source is stale) + Security sources link | Banner with retry; keep last data (SWR) | Banner per stale source ("UniFi last data 2 h ago") |
+| Devices | Skeleton rows | "No devices yet" with where the list comes from + links; with a source enabled but no assets: "Waiting for the first sync… (UniFi configured)" (or "first sync … has not succeeded" when the source is stale) + Security sources link | Banner with retry; keep last data (SWR) | Banner per stale source ("UniFi last data 2 h ago") |
 | Host page | Per-panel skeletons; panels load independently | Traffic: "no traffic source configured" vs "no traffic in range"; Power: "no BMC / no window" | 404 "asset not found"; a merged id redirects | Each panel shows its source's age; LAN/WAN shows "lower bound" until phase 3 |
 | Flows | Existing spinner | "Flow collection not configured" vs "no flows match" | Backend message, filters kept | "Edge exporter stale" chip |
 | Source Health | Existing spinner | All DCO sources listed as not configured | Error banner with retry (new; today a failed fetch renders the empty state) | Existing stale/down badges |

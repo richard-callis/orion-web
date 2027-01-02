@@ -29,7 +29,7 @@ describe('InventoryTab', () => {
   it('shows the empty state with links to the sources form and to environments', () => {
     h.swr.data = { assets: [], networks: [], sources: [] }
     const html = inv()
-    expect(html).toContain('No assets yet: configure UniFi in')
+    expect(html).toContain('No devices yet. The list comes from your router and the cluster')
     expect(html).toContain('/security?tab=sources#dco-sources')
     expect(html).toContain('/admin/environments')
   })
@@ -52,17 +52,17 @@ describe('InventoryTab', () => {
   it('shows the filter message over the first-sync message when a source is configured', () => {
     h.swr.data = { assets: [], networks: [], sources: [{ source: 'unifi', status: 'healthy', lastSeenAt: new Date().toISOString() }] }
     h.dq = '00:00:5e:00:53:01'
-    expect(inv()).toContain('No assets match the filters')
+    expect(inv()).toContain('No devices match these filters')
   })
   it('shows the error banner with retry and keeps last data', () => {
     h.swr.error = new Error('boom')
     h.swr.data = { assets: [{ id: 'a1', name: 'nas', kind: 'nas', state: 'up', primaryIp: '10.0.0.5', primaryMac: null, vlan: null, lastSeen: null, known: false }], networks: [], sources: [] }
     const html = inv()
-    expect(html).toContain('Could not load inventory: boom')
+    expect(html).toContain('Could not load devices: boom')
     expect(html).toContain('showing last data')
     expect(html).toContain('Retry')
     expect(html).toContain('/infrastructure/hosts/a1')
-    expect(html).not.toContain('No assets yet')
+    expect(html).not.toContain('No devices yet')
   })
   it('shows a banner per stale source and marks unknown assets', () => {
     h.swr.data = { assets: [{ id: 'a1', name: 'nas', kind: 'nas', state: 'up', primaryIp: null, primaryMac: null, vlan: null, lastSeen: null, known: false }],
@@ -72,29 +72,52 @@ describe('InventoryTab', () => {
     expect(html).toContain('UniFi last data 2h ago')
     expect(html).toContain('K8s inventory (lab) last data never')
     expect(html.match(/K8s inventory/g)).toHaveLength(1)
-    expect(html).toContain('<span class="text-status-warning">unknown</span>')
+    expect(html).toContain('>New · online</span>')
+  })
+})
+
+describe('Devices list', () => {
+  const device = (over: Record<string, unknown> = {}) => asset({ known: true, vlan: null, environment: null, ...over })
+  it('calls a device nobody has named "Unknown device", and names the environment of a node', () => {
+    h.swr.data = { total: 2, networks: [], sources: [], assets: [device({ name: 'aa:bb:cc:00:00:01', kind: 'unknown', known: false, state: 'unknown' }),
+      device({ id: 'a2', name: 'node-3', kind: 'k8s_node', environment: { name: 'lab' } })] }
+    const html = inv()
+    expect(html).toContain('>Unknown device</a>')
+    expect(html).toContain('>Not named yet</span>')
+    expect(html).toContain('Server · part of lab')
+    expect(html).not.toContain('Show all')
+  })
+  it('offers "Show all" with the real number of matches', () => {
+    h.swr.data = { total: 47, networks: [], sources: [], assets: [device()] }
+    expect(inv()).toContain('Show all 47')
+  })
+  it('never shows a failed load as an empty list', () => {
+    h.swr.error = new Error('boom')
+    const html = inv()
+    expect(html).toContain('role="alert"')
+    expect(html).not.toContain('No devices')
   })
 })
 
 describe('HostPage', () => {
   it('shows a skeleton while loading', () => {
     h.swr.isLoading = true
-    expect(host()).toContain('Loading host')
+    expect(host()).toContain('Loading device')
   })
   it('shows 404 as "not found" and other failures with retry', () => {
     h.swr.error = new ApiError('x', 404, null)
-    expect(host()).toContain('Asset not found')
+    expect(host()).toContain('Device not found')
     h.swr.error = new Error('boom')
     const html = host()
-    expect(html).toContain('Could not load host: boom')
+    expect(html).toContain('Could not load this device: boom')
     expect(html).toContain('Retry')
   })
   it('renders empty panels for a bare asset', () => {
     h.swr.data = { asset: asset(), windows: [], events: [], sources: [] }
     const html = host()
     expect(html).toContain('No power window configured')
-    expect(html).toContain('No dco alerts for this host')
-    expect(html).toContain('No workloads on this host')
+    expect(html).toContain('No dco alerts for this device')
+    expect(html).toContain('No workloads on this device')
     expect(html).toContain('No state changes recorded')
     expect(html).toContain('Mark as known')
   })
@@ -116,7 +139,7 @@ describe('HostPage', () => {
   it('shows a neutral status, not an error, for a merged asset', () => {
     h.swr.data = { mergedIntoId: 'a2' }
     const html = host()
-    expect(html).toContain('Redirecting to the merged asset')
+    expect(html).toContain('Redirecting to the merged device')
     expect(html).not.toContain('role="alert"')
   })
   it('shows window, flags, source age, addresses, workloads, history and alerts', () => {
