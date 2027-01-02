@@ -17,6 +17,7 @@ import { runPowerProbe } from '@/jobs/dco-power-probe'
 import { runArgoCDWatch } from '@/jobs/argocd-watch'
 import { runDispatcherEvents } from '@/jobs/dispatcher-events'
 import { runFactoryTasks } from '@/jobs/factory-tasks'
+import { runFactoryTranscripts } from '@/jobs/factory-transcripts'
 import { runDcoHealth } from '@/jobs/dco-health-poll'
 import { runEventTriggeredScan } from '@/jobs/security-scan-vulns'
 import { runGoalHeartbeat } from '@/jobs/goal-heartbeat'
@@ -112,6 +113,8 @@ export function workerJobs(): ScheduledJob[] {
     { name: 'Dispatcher events',            intervalMs: 5_000, fn: runDispatcherEvents },
     // Stores the dispatcher's tasks, briefs, attempts and gate findings. Runs every factory.logs.syncSeconds; off like the events above.
     { name: 'Factory task sync',            intervalMs: 5_000, fn: runFactoryTasks },
+    // Archives pending transcripts, a few a run. Off unless DISPATCHER_ARCHIVE_TOKEN and the log store are set and factory.logs.enabled and factory.logs.transcripts.enabled are on.
+    { name: 'Factory transcript archive',   intervalMs: MINUTE, fn: runFactoryTranscripts },
     // Check in-flight federated tasks for completion.
     { name: 'Federation spoke polling',     intervalMs: MINUTE, fn: pollFederatedTasks },
   ]

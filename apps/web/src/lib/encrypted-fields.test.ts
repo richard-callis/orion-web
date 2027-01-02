@@ -36,6 +36,7 @@ const WRITERS: Record<string, [number, ...string[]]> = {
   'web/src/app/api/setup/vault/route.ts': [4, 'SystemSetting.value'],
   'web/src/app/api/webhook-triggers/route.ts': [1, 'WebhookTrigger.secret'],
   'web/src/app/api/webhook-triggers/[id]/regenerate-secret/route.ts': [1, 'WebhookTrigger.secret'],
+  'web/src/jobs/factory-transcripts.ts': [1, 'FactoryTranscript.wrappedKey'],
   'web/src/lib/auth.ts': [1, 'User.totpRecoveryCodesEncrypted'],
   'web/src/lib/encrypted-settings.ts': [2, 'SystemSetting.value'],
   'web/src/lib/encryption-backfill.ts': [1, 'Environment.gatewayToken', 'Environment.kubeconfig', 'Environment.federationToken', 'ExternalModel.apiKey'],
