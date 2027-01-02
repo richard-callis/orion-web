@@ -107,7 +107,10 @@ export function Dialog({
         overlayClassName,
       )}
       onMouseDown={e => {
-        if (closeOnBackdrop && e.target === e.currentTarget) onClose()
+        if (!closeOnBackdrop || e.target !== e.currentTarget) return
+        // Or the browser's own mousedown moves focus away after it has been returned.
+        e.preventDefault()
+        onClose()
       }}
     >
       <div
