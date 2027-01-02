@@ -37,7 +37,7 @@ export function CapacityBar({ total, used, free }: { total: number; used: number
         <div className={`h-full rounded-full transition-all ${color}`} style={{ width: `${usedPct.toFixed(1)}%` }} />
       </div>
       <div className="flex justify-between text-[10px] font-mono text-text-muted">
-        <span className="text-status-error">{formatStorageBytes(used)} used</span>
+        <span className="text-text-secondary">{formatStorageBytes(used)} used</span>
         <span>{usedPct.toFixed(1)}%</span>
         <span className="text-status-healthy">{formatStorageBytes(free)} free</span>
       </div>
@@ -129,7 +129,7 @@ export function StorageTab({ envId }: { envId: string }) {
         {[
           { label: 'Healthy', count: healthy, color: 'text-status-healthy border-status-healthy/30' },
           { label: 'Degraded', count: degraded, color: 'text-status-warning border-status-warning/30' },
-          { label: 'Faulted', count: faulted, color: 'text-status-error border-status-error/30' },
+          { label: 'Faulted', count: faulted, color: faulted > 0 ? 'text-status-error border-status-error/30' : 'text-text-muted border-border-subtle' },
           { label: 'Unknown', count: unknown, color: 'text-text-muted border-border-subtle' },
         ].map(({ label, count, color }) => (
           <div key={label} className={`rounded-lg border bg-bg-card p-4 ${color}`}>

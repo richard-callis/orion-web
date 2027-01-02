@@ -7,6 +7,7 @@
   --color-bg-page: #0f0f0f;
   --color-bg-sidebar: #1a1a1a;
   --color-bg-card: #1e1e1e;
+  --color-bg-surface: #1e1e1e; /* same as the card */
   --color-bg-raised: #262626;
 
   --color-border-subtle: #2d2d2d;
@@ -18,7 +19,7 @@
 
   --color-status-healthy: #0474ba;
   --color-status-warning: #ffa630;
-  --color-status-error: #ffa630;
+  --color-status-error: #f87171;
   --color-status-info: #0474ba;
 
   --color-accent: #00a7e1;

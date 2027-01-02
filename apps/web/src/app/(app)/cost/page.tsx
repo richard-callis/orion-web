@@ -164,8 +164,8 @@ export default function CostPage() {
                 </div>
               </div>
               {hasCost ? (
-                <div className="rounded-lg border border-status-error/30 bg-status-error/5 p-3">
-                  <div className="text-2xl font-bold text-status-error">{fmtUsd(summary.totalCostUsd)}</div>
+                <div className="rounded-lg border border-border-subtle bg-bg-surface p-3">
+                  <div className="text-2xl font-bold text-text-primary">{fmtUsd(summary.totalCostUsd)}</div>
                   <div className="text-[10px] text-text-muted mt-1 flex items-center gap-1">
                     <DollarSign size={10} /> API Spend
                   </div>
@@ -252,7 +252,7 @@ export default function CostPage() {
                         <th className="text-right pb-2 font-medium">Input</th>
                         <th className="text-right pb-2 font-medium">Output</th>
                         <th className="text-right pb-2 font-medium">Total</th>
-                        {hasCost    && <th className="text-right pb-2 font-medium text-status-error">Spend</th>}
+                        {hasCost    && <th className="text-right pb-2 font-medium">Spend</th>}
                         {hasSavings && <th className="text-right pb-2 font-medium text-status-healthy">Saved</th>}
                         <th className="text-right pb-2 font-medium">Tasks</th>
                         <th className="text-right pb-2 font-medium">Last 7d</th>
@@ -276,7 +276,7 @@ export default function CostPage() {
                             <td className="py-2 text-right text-text-secondary">{fmt(a.inputTokens)}</td>
                             <td className="py-2 text-right text-text-secondary">{fmt(a.outputTokens)}</td>
                             <td className="py-2 text-right font-medium text-text-primary">{fmt(total)}</td>
-                            {hasCost    && <td className="py-2 text-right text-status-error">{fmtUsd(a.costUsd)}</td>}
+                            {hasCost    && <td className="py-2 text-right text-text-primary">{fmtUsd(a.costUsd)}</td>}
                             {hasSavings && <td className="py-2 text-right text-status-healthy">{fmtUsd(a.savingsUsd)}</td>}
                             <td className="py-2 text-right text-text-secondary">{a.tasks}</td>
                             <td className="py-2 pl-2"><Sparkline data={a.last7} /></td>
@@ -304,7 +304,7 @@ export default function CostPage() {
                         <th className="px-4 py-2.5 text-right text-xs font-medium text-text-secondary">Input</th>
                         <th className="px-4 py-2.5 text-right text-xs font-medium text-text-secondary">Output</th>
                         <th className="px-4 py-2.5 text-right text-xs font-medium text-text-secondary">Total</th>
-                        {hasCost    && <th className="px-4 py-2.5 text-right text-xs font-medium text-status-error">Spend</th>}
+                        {hasCost    && <th className="px-4 py-2.5 text-right text-xs font-medium text-text-secondary">Spend</th>}
                         {hasSavings && <th className="px-4 py-2.5 text-right text-xs font-medium text-status-healthy">Savings</th>}
                       </tr>
                     </thead>
@@ -320,7 +320,7 @@ export default function CostPage() {
                           <td className="px-4 py-2.5 text-right text-xs text-text-secondary">{fmt(m.inputTokens)}</td>
                           <td className="px-4 py-2.5 text-right text-xs text-text-secondary">{fmt(m.outputTokens)}</td>
                           <td className="px-4 py-2.5 text-right text-xs font-medium text-text-primary">{fmt(m.inputTokens + m.outputTokens)}</td>
-                          {hasCost    && <td className="px-4 py-2.5 text-right text-xs text-status-error">{fmtUsd(m.costUsd)}</td>}
+                          {hasCost    && <td className="px-4 py-2.5 text-right text-xs text-text-primary">{fmtUsd(m.costUsd)}</td>}
                           {hasSavings && <td className="px-4 py-2.5 text-right text-xs text-status-healthy">{fmtUsd(m.savingsUsd)}</td>}
                         </tr>
                       ))}
