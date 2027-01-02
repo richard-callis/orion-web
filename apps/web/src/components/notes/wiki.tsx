@@ -12,7 +12,7 @@ const BTN = 'inline-flex min-h-11 items-center gap-2 rounded-md border border-bo
 const ICON = 'flex size-11 cursor-pointer list-none items-center justify-center rounded-md'
 const ROW = 'flex min-h-11 w-full items-center gap-2 rounded-md pr-2.5 text-left hover:bg-bg-raised'
 const NOTICE = 'grid gap-2 rounded-lg border border-status-warning bg-status-warning/10 p-3 text-[13px]'
-const FIELD = 'min-h-11 w-full rounded-md border border-gray-500 bg-bg-page px-3 text-base text-text-primary max-md:scroll-mb-60 md:text-sm'
+const FIELD = 'min-h-11 w-full rounded-md border border-gray-500 bg-bg-page px-3 text-base text-text-primary md:text-sm'
 const LABEL = 'grid min-w-0 content-start gap-1.5 text-[13px] font-medium text-text-secondary'
 const HINT = 'text-xs font-normal text-text-muted'
 const SEG = 'inline-flex min-h-11 cursor-pointer items-center rounded-full px-3.5 text-[13px] has-checked:bg-run-bg has-checked:text-run-text has-checked:ring-1 has-checked:ring-inset has-checked:ring-accent has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent'
@@ -171,7 +171,7 @@ export function WikiEditor({ session, folders, blocked, preview, onChange, onSav
   const [previewing, setPreviewing] = useState(false)
   const [naming, setNaming] = useState(false) // a new folder is being typed
   const section = useRef<HTMLElement>(null)
-  const wrong = error ? draftProblem(session)?.field : undefined
+  const found = draftProblem(session), wrong = error && error === found?.message ? found.field : undefined
   const title = useRef<HTMLInputElement>(null)
   const folder = useRef<HTMLSelectElement>(null)
   // Not autoFocus: a confirm dialog that is closing would take the focus back.
@@ -192,7 +192,7 @@ export function WikiEditor({ session, folders, blocked, preview, onChange, onSav
     onChange({ ...draft, folder: value })
   }
   return (
-    <section ref={section} tabIndex={-1} aria-label={heading} className="flex flex-col gap-4 [overflow-wrap:anywhere] md:gap-6">
+    <section ref={section} tabIndex={-1} aria-label={heading} className="group flex flex-col gap-4 [overflow-wrap:anywhere] md:gap-6">
       <nav aria-label="You are here" className="-my-3 hidden min-h-5 flex-wrap items-center gap-2 text-[13px] text-text-muted md:flex">
         <button onClick={onWiki} className="inline-flex min-h-11 items-center hover:text-text-primary">Wiki</button><span aria-hidden>/</span>
         {draft.id && <><button onClick={onCancel} className="inline-flex min-h-11 items-center text-left hover:text-text-primary">{name}</button><span aria-hidden>/</span></>}
@@ -205,7 +205,7 @@ export function WikiEditor({ session, folders, blocked, preview, onChange, onSav
       <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:gap-6">
         {/* Below lg the two columns dissolve, and `order` puts the cards one under the other. */}
         <div className="contents min-w-0 flex-1 lg:flex lg:flex-col lg:gap-6">
-          <div className={`${CARD} order-1 grid grid-cols-[minmax(0,1fr)] gap-3 p-5`}>
+          <div className={`${CARD} order-1 grid grid-cols-[minmax(0,1fr)] gap-3 p-5 max-md:[&_*]:scroll-mb-60`}>
             <label className={LABEL}>Title<input ref={title} value={draft.title} maxLength={200} readOnly={busy} {...mark('title')}
               onFocus={e => { if (!draft.id && draft.title === saved.title) e.target.select() }} onChange={e => onChange({ ...draft, title: e.target.value })} className={FIELD} /></label>
             <div className="grid grid-cols-[minmax(0,1fr)] gap-3 md:grid-cols-2">
@@ -235,7 +235,7 @@ export function WikiEditor({ session, folders, blocked, preview, onChange, onSav
               <div role="radiogroup" aria-label="Show" className="flex gap-2 py-1">
                 {['Write', 'Preview'].map(way => (
                   <label key={way} className={`${SEG} bg-bg-raised text-text-secondary`}>
-                    <input type="radio" name="wiki-show" checked={previewing === (way === 'Preview')} onChange={() => setPreviewing(way === 'Preview')} className="sr-only max-md:scroll-mb-60" />{way}
+                    <input type="radio" name="wiki-show" checked={previewing === (way === 'Preview')} onChange={() => setPreviewing(way === 'Preview')} className="sr-only" />{way}
                   </label>
                 ))}
               </div>
@@ -246,7 +246,7 @@ export function WikiEditor({ session, folders, blocked, preview, onChange, onSav
                 onChange={e => onChange({ ...draft, content: e.target.value })} className={`${FIELD} resize-y py-2.5 font-mono leading-relaxed md:text-[13px]`} />
             )}
           </div>
-          <div className="sticky bottom-0 z-[2] order-3 -mx-4 flex flex-col gap-2.5 bg-bg-sidebar px-4 py-3 md:static md:mx-0 md:flex-row md:flex-wrap md:items-center md:gap-3 md:bg-transparent md:p-0">
+          <div className="sticky bottom-0 z-[2] group-has-[textarea:focus]:static order-3 -mx-4 flex flex-col gap-2.5 bg-bg-sidebar px-4 py-3 md:static md:mx-0 md:flex-row md:flex-wrap md:items-center md:gap-3 md:bg-transparent md:p-0">
             {error && <div id="wiki-save-error" className="md:basis-full"><ErrorBanner message={`Not saved: ${error}. Your text is still here.`} onRetry={() => again()} retryLabel="Try again" /></div>}
             <p role="status" className="text-[13px] text-text-secondary md:flex-[1_1_160px]">{busy ? 'Saving…' : unsaved(session) ? 'Changed, not saved yet.' : ''}</p>
             {/* aria-disabled, not disabled: the buttons keep the focus while they wait. */}

@@ -152,7 +152,7 @@ describe('Wiki', () => {
     expect(html).toContain('unsaved words</textarea>')
     expect(html).toMatch(/role="alert".*Not saved: offline.*Try again.*Changed, not saved yet/)
     expect(html).not.toContain('aria-invalid')
-    expect(editor({ error: 'x', draft: { ...opened, title: ' ' } })).toMatch(/aria-invalid="true" aria-describedby="wiki-save-error"[^>]*value=" "/)
+    expect(editor({ error: 'Give the page a title', draft: { ...opened, title: ' ' } })).toMatch(/aria-invalid="true" aria-describedby="wiki-save-error"[^>]*value=" "/)
     expect(problem({ title: 'a', content: 'x'.repeat(50_001) })?.message).toBe('The text is longer than 50,000 characters')
     expect(problem({ title: 'a', content: 'x'.repeat(50_000) })).toBeUndefined()
   })
@@ -177,19 +177,19 @@ describe('Wiki', () => {
     expect([...html.matchAll(/<option value="([^"]*)"/g)].map(m => m[1])).toEqual(['General', 'How to', 'Services', ''])
     expect(html).not.toMatch(/No folder|offers pages|when you follow|broken/)
     for (const over of [{ draft: { ...opened, id: '' } }, { gone: true }]) expect(editor(over)).not.toContain('Delete the page')
-    expect(editor({ error: 'x', draft: { ...opened, labels: 'a,b,c,d,e,f,g,h,i,j,k' } })).toContain('aria-invalid="true" aria-describedby="wiki-labels-hint wiki-save-error"')
+    expect(editor({ error: 'A page can have 10 labels at most', draft: { ...opened, labels: 'a,b,c,d,e,f,g,h,i,j,k' } })).toContain('aria-invalid="true" aria-describedby="wiki-labels-hint wiki-save-error"'); expect(editor({ error: 'boom', draft: { ...opened, title: ' ' } })).not.toContain('aria-invalid')
   })
 
   it('passes a chosen folder and typed labels on, and opens the field for a new folder', () => {
-    const onChange = vi.fn(), fields: Parameters<NonNullable<typeof during.run>>[1][] = []
+    const { draft } = session(), onChange = vi.fn(), fields: Parameters<NonNullable<typeof during.run>>[1][] = []
     during.run = (type, props) => { if (type === 'select' || type === 'input') fields.push(props) }
     editor({}, { onChange })
     for (const value of ['', 'Services']) fields[1].onChange({ target: { value } }) // the folder
     fields[2].onChange({ target: { value: 'lab' } }) // the labels
-    const { draft } = session()
     expect(onChange.mock.calls).toEqual([[{ ...draft, folder: '' }], [{ ...draft, folder: 'Services' }], [{ ...draft, labels: 'lab' }]])
-    during.run = (type, props) => { if (type === 'select') { during.run = undefined; props.onChange({ target: { value: '' } }) } }
-    expect(editor()).toMatch(/New folder<input[^>]*>.*Left blank, the page is saved in General/)
+    during.run = (type, props) => { if (type === 'select') { during.run = (_, next) => { if (String(next['aria-describedby']) === 'wiki-folder-hint') { during.run = undefined; next.onChange({ target: { value: 'Neu' } }) } }; props.onChange({ target: { value: '' } }) } }
+    expect(editor({}, { onChange })).toMatch(/New folder<input[^>]*>.*Left blank, the page is saved in General/)
+    expect(onChange).toHaveBeenLastCalledWith({ ...draft, folder: 'Neu' })
   })
 
   it('blocks editing and deleting while the page is deleted', () => {
