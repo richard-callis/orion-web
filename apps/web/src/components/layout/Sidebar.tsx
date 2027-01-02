@@ -1,76 +1,51 @@
 'use client'
 import Link from 'next/link'
-import { usePathname } from 'next/navigation'
 import { useState } from 'react'
-import {
-  Server, MessageSquare, Bot,
-  ClipboardList,
-  ChevronLeft, ChevronRight, BookOpen, Settings2, Sparkles, Shield, FlaskConical, Coins, BellRing, Zap, Factory,
-} from 'lucide-react'
-import { usePendingTools } from '@/hooks/usePendingTools'
-import { useUnackAlertCount } from '@/hooks/useSecurityAlerts'
-import { useFactoryNav } from '@/hooks/useFeatures'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { cn } from '@/components/ui/cn'
+import { isActive, menuGroups, SETTINGS, type MenuEntry } from './menu'
+import { CountBadge, useMenu } from './menu-state'
 
-const nav = [
-  { href: '/infrastructure', icon: Server,  label: 'Infrastructure' },
-  { href: '/messages',       icon: MessageSquare, label: 'Messages' },
-  { href: '/tasks',          icon: ClipboardList, label: 'Tasks' },
-  { href: '/agents',         icon: Bot,    label: 'Agents' },
-  { href: '/security',       icon: Shield, label: 'Security' },
-  { href: '/notes',          icon: BookOpen, label: 'Wiki' },
-  { href: '/nova',           icon: Sparkles, label: 'Nova' },
-  { href: '/evals',          icon: FlaskConical, label: 'Evals' },
-  { href: '/cost',                  icon: Coins,    label: 'Usage' },
-  { href: '/jobs',                   icon: Zap,      label: 'Jobs' },
-  { href: '/notification-channels', icon: BellRing, label: 'Notifications' },
-]
+export function Sidebar({ defaultCollapsed = false }: { defaultCollapsed?: boolean }) {
+  const [collapsed, setCollapsed] = useState(defaultCollapsed)
+  const { pathname, isAdmin, counts } = useMenu()
 
-export function Sidebar() {
-  const pathname = usePathname()
-  const [collapsed, setCollapsed] = useState(false)
-  const { count: pendingCount } = usePendingTools()
-  const unackCount = useUnackAlertCount()
-  const factory = useFactoryNav()
-  const items = factory.isAdmin
-    ? nav.flatMap(item => item.href === '/agents' ? [item, { href: '/factory', icon: Factory, label: 'Factory' }] : [item])
-    : nav
-
-  const NavLink = ({ href, icon: Icon, label, badge, amber }: { href: string; icon: React.ElementType; label: string; badge?: number; amber?: boolean }) => {
-    const active = href === '/' ? pathname === '/' : pathname.startsWith(href)
+  const link = ({ href, icon: Icon, label }: MenuEntry) => {
+    const active = isActive(pathname, href)
     return (
       <Link
+        key={href}
         href={href}
         title={collapsed ? label : undefined}
-        className={`flex items-center py-2.5 text-sm transition-colors ${
-          collapsed ? 'justify-center px-0' : 'gap-3 px-4'
-        } ${
-          active
-            ? 'bg-accent/15 text-accent border-r-2 border-accent'
-            : 'text-text-secondary hover:bg-bg-raised hover:text-text-primary'
-        }`}
+        aria-current={active ? 'page' : undefined}
+        className={cn(
+          'relative flex min-h-11 items-center border-r-2 py-2.5 text-sm transition-colors',
+          collapsed ? 'justify-center' : 'gap-3 px-4',
+          active ? 'border-accent bg-accent/15 text-run-text' : 'border-transparent text-text-secondary hover:bg-bg-raised hover:text-text-primary',
+        )}
       >
-        <Icon size={18} className="shrink-0" />
-        {!collapsed && <span className="truncate flex-1">{label}</span>}
-        {badge ? (
-          <span className={`shrink-0 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center ${amber ? 'bg-status-warning text-on-needs' : 'bg-orange-500 text-white'} ${collapsed ? 'absolute ml-3 -mt-3' : ''}`}>
-            {badge}
-          </span>
-        ) : null}
+        <Icon size={18} strokeWidth={1.8} className="shrink-0" />
+        <span className={collapsed ? 'sr-only' : 'flex-1 truncate'}>{label}</span>
+        <CountBadge href={href} count={counts[href]} small={collapsed} className={collapsed ? 'absolute right-1 top-0.5' : undefined} />
       </Link>
     )
   }
 
   return (
     <aside className={`hidden md:flex flex-col bg-bg-sidebar border-r border-border-subtle transition-all duration-200 shrink-0 ${collapsed ? 'w-16' : 'w-56'}`}>
-      {/* Nav */}
-      <nav className="flex-1 py-2 overflow-y-auto">
-        {items.map(item => <NavLink key={item.href} {...item} amber={item.href === '/factory'} badge={({ '/security': unackCount, '/factory': factory.waiting } as Record<string, number>)[item.href] || undefined} />)}
+      <nav aria-label="Main menu" className="flex flex-1 min-h-0 flex-col">
+        <div className="flex-1 overflow-y-auto py-2">
+          {menuGroups(isAdmin).map(group => (
+            <div key={group.label ?? ''} role={group.label ? 'group' : undefined} aria-label={group.label}>
+              {group.label && (collapsed
+                ? <div className="mx-3 my-2 border-t border-border-subtle" />
+                : <div aria-hidden="true" className="px-4 pt-4 pb-1.5 text-xs font-semibold tracking-[0.02em] text-text-muted">{group.label}</div>)}
+              {group.entries.map(link)}
+            </div>
+          ))}
+        </div>
+        <div className="border-t border-border-subtle">{link(SETTINGS)}</div>
       </nav>
-
-      {/* Divider + Admin link */}
-      <div className="border-t border-border-subtle">
-        <NavLink href="/admin" icon={Settings2} label="Administration" badge={pendingCount || undefined} />
-      </div>
 
       {/* Collapse toggle at bottom */}
       <button

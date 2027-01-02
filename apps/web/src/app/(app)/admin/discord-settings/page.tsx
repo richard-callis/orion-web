@@ -1,8 +1,9 @@
 'use client'
 import { useCallback, useEffect, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
+import { offWarningFor } from '@/lib/setting-off-warning'
 
-type Row = { key: string; group: string; label: string; description: string; type: string; default: unknown; value: unknown; edited: boolean; missing: boolean; invalid: boolean; min?: number; max?: number }
+type Row = { key: string; group: string; label: string; description: string; type: string; default: unknown; value: unknown; edited: boolean; missing: boolean; invalid: boolean; min?: number; max?: number; offWarning?: string }
 
 /** Settings → Discord & alerting: every registry setting, editable as JSON, with reset to the seeded default. */
 export default function DiscordSettingsPage() {
@@ -53,15 +54,16 @@ export default function DiscordSettingsPage() {
         <section key={g} className="space-y-2">
           <h2 className="text-sm font-semibold text-text-primary">{g}</h2>
           <div className="rounded-lg border border-border-subtle bg-bg-card divide-y divide-border-subtle">
-            {rows.filter(r => r.group === g).map(r => (
+            {rows.filter(r => r.group === g).map(r => ({ ...r, warning: offWarningFor(r, drafts[r.key]) })).map(r => (
               <div key={r.key} className="px-4 py-3 space-y-1">
                 <div className="text-sm text-text-primary">{r.label} <code className="text-xs text-text-muted">{r.key}</code>{r.edited && <span className="ml-2 text-xs text-accent">edited</span>}{r.missing && <span className="ml-2 text-xs text-status-warning">missing: using the default</span>}{r.invalid && <span className="ml-2 text-xs text-status-warning">invalid stored value: using the default</span>}</div>
                 {r.description && <p className="text-xs text-text-muted">{r.description}</p>}
                 <div className="flex items-center gap-2">
-                  <input className="input flex-1 font-mono text-xs" aria-label={r.label} value={drafts[r.key] ?? JSON.stringify(r.value)} onChange={e => { setDrafts(d => ({ ...d, [r.key]: e.target.value })); setMsg(m => { const { [r.key]: _, ...rest } = m; return rest }) }} />
+                  <input className="input flex-1 font-mono text-xs" aria-label={r.label} aria-describedby={r.warning ? `${r.key}-off` : undefined} value={drafts[r.key] ?? JSON.stringify(r.value)} onChange={e => { setDrafts(d => ({ ...d, [r.key]: e.target.value })); setMsg(m => { const { [r.key]: _, ...rest } = m; return rest }) }} />
                   <button className="px-3 py-1 rounded-sm bg-accent text-white text-sm disabled:opacity-50" disabled={drafts[r.key] === undefined || busy !== null} onClick={() => save(r)}>Save</button>
                   <button className="px-3 py-1 rounded-sm border border-border-subtle text-sm disabled:opacity-50" disabled={!(r.edited || r.missing || r.invalid) || busy !== null} onClick={() => send(r.key, { reset: true })}>Reset to default</button>
                 </div>
+                {r.warning && <p role="status" id={`${r.key}-off`} className="text-xs text-status-warning">{r.warning}</p>}
                 <p className="text-xs text-text-muted">Default {JSON.stringify(r.default)}{r.type === 'int' && r.min !== undefined && ` · ${r.min} to ${r.max}`}{msg[r.key] && <span className="ml-2">{msg[r.key]}</span>}</p>
               </div>
             ))}
