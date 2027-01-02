@@ -155,6 +155,7 @@ describe('FeaturePage', () => {
   it('puts no question link inside a link', () => {
     load({ documents: asking(`[*see ${point}*](${url})`) })
     expect(render()).toContain('<mark>Not decided: how long?</mark></em></a>')
+    load({ documents: asking(`[*see ${point}*](https://other.example.com/x)`) }); expect(render()).toContain('href="#answer-0"')
   })
 
   it('moves the focus to the field, and keeps the same mark and link components between renders', () => {

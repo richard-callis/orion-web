@@ -65,7 +65,7 @@ const slowAddressSearch = (text: string) => text.split(PARAGRAPH_END).reduce((su
 function showAll() {
   return (tree: object, file: { value: unknown }) => {
     let cells = 0
-    const walk = (node: Node, inLink = false) => {
+    const walk = (node: Node, inLink = '') => {
       if (!node.children) return
       node.children = join(node.children).flatMap((child): Node[] => {
         const source = () => String(file.value).slice(child.position?.start.offset, child.position?.end.offset)
@@ -89,11 +89,11 @@ function showAll() {
           }
           child.align = Array.from({ length: width }, (_, i) => child.align?.[i] ?? null)
         }
-        walk(child, inLink || child.type === 'link')
+        walk(child, inLink || (child.type === 'link' ? child.url! : ''))
         return child.type === 'link' && child.title ? [child, ...marked(` "${child.title}"`)] : [child]
       })
-      // Only marks have data here. A link in a link is not valid, so a mark inside one gets no question link.
-      if (inLink) for (const n of node.children) if (n.data) n.data = { ...n.data, hProperties: { dataInLink: '' } }
+      // Only marks have data here: each takes the address of the link around it, as a link in a link is not valid.
+      if (inLink) for (const n of node.children) if (n.data) n.data = { ...n.data, hProperties: { dataInLink: inLink } }
     }
     walk(tree as Node)
   }
@@ -113,7 +113,7 @@ function componentsFor(gitOrigin: string | null, asks: string[]) {
   const components: Components = {
     // An undecided point leads to its question's field when their words match.
     mark: ({ node, children }) => {
-      const point = bare(wordsOf(children)), n = node?.properties.dataInLink === undefined ? asks.findIndex(q => bare(q) === point) : -1
+      const point = bare(wordsOf(children)), n = safeLink(node?.properties.dataInLink as string | undefined, gitOrigin) ? -1 : asks.findIndex(q => bare(q) === point)
       const go = () => document.getElementById(`answer-${n}`)?.focus()
       return <mark>{children}{n >= 0 && <>{' '}<a href={`#answer-${n}`} onClick={e => { e.preventDefault(); go() }} className="ml-2 inline-flex min-h-11 items-center text-xs underline md:min-h-0">Question {n + 1}</a></>}</mark>
     },
