@@ -121,6 +121,8 @@ describe('GET /api/admin/factory-measures', () => {
     h.tasks = [task('a', { gateState: null, prUrl: 'https://git.example.com/pulls/1' })]
     const [open] = (await get()).body.measures
     expect([open.costPerMergedPr.result, open.hoursPerMergedPr.result, open.neverMerged.result]).toEqual(['unknown', 'unknown', 'unknown'])
+    h.tasks.push(task('w'))
+    expect((await get()).body.measures[0].costPerMergedPr.result).toBe('waiting for merge')
     h.tasks = ['a', 'b'].map(id => task(id, { gateState: 'stuck', attemptCount: 1 }))
     h.attempts = [{ taskId: 'a', costUsd: 1 }]
     expect((await get()).body.measures[0].neverMerged).toEqual({ result: 'partial', usd: 1, of: 1, noData: 1 })
@@ -129,6 +131,8 @@ describe('GET /api/admin/factory-measures', () => {
   it('keeps unknown and missing data apart from numbers', async () => {
     h.tasks = [task('a', { gateState: null, state: 'mystery', attemptCount: null })]
     expect((await get()).body.measures[0].firstPass).toEqual({ result: 'unknown', passed: 0, of: 0, noData: 0, unknown: 1 })
+    h.tasks.push(task('b', { gateRound: 0 }))
+    expect((await get()).body.measures[0].firstPass).toMatchObject({ result: 'unknown', noData: 1, unknown: 1 })
     h.tasks = [task('a', { gateRound: 0 })]
     expect((await get()).body.measures[0].rounds).toEqual({ result: 'no data', of: 0, noData: 1 })
   })

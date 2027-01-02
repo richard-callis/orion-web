@@ -400,8 +400,9 @@ describe('factory task sync', () => {
   it('stores whether the variables are set, never what they hold, also while capture is off', async () => {
     h.on = false
     const link = () => cursors.rows.get('tasks-connection')?.cursor
-    await run()
-    expect(link()).toBe('set')
+    const upsert = vi.spyOn(cursors, 'upsert')
+    await run(); await later()
+    expect([link(), upsert.mock.calls.length]).toEqual(['set', 1])
     vi.stubEnv('DISPATCHER_EVENTS_TOKEN', '')
     await later()
     expect(link()).toBe('unset')
