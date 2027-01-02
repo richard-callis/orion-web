@@ -129,6 +129,14 @@ describe('factory transcript archive', () => {
     expect(statuses()).toEqual(Array(13).fill('captured'))
   })
 
+  it('lets rows that always get an error from the dispatcher block no other', async () => {
+    const body = gzipSync('{}')
+    for (const id of ['x1', 'x2', 'x3', 'x4', 'x5', 'good']) add(id, body)
+    fetchMock.mockImplementation(async url => (String(url).endsWith('good') ? new Response(body) : new Response(null, { status: 500 })))
+    for (let i = 0; i < 60; i++) await later(60_000)
+    expect(statuses()).toEqual([...Array(5).fill('pending'), 'captured'])
+  })
+
   it.each([['a good', '{}', 'captured'], ['a bad', '{"n":1}', 'pending']])('counts anew for %s file with a new sha256, without the old wait', async (_, sent, status) => {
     const body = gzipSync('{}')
     add('x1', body, { sourceSha256: '0'.repeat(64) })

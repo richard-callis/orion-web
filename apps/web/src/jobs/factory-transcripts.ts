@@ -226,7 +226,8 @@ export async function runFactoryTranscripts(): Promise<void> {
         failures = 0
       } catch (e) {
         if (!(e instanceof Bad)) {
-          held.set(row.id, { tries, until: Date.now() + RETRY_MS, sha: row.sourceSha256 }) // so that it does not block the others
+          // Not counted. A day, well over the longest pause between runs: else the same rows come first again and block the others.
+          held.set(row.id, { tries, until: Date.now() + 24 * 60 * 60_000, sha: row.sourceSha256 })
           throw e
         }
         console.error(`[factory-transcripts] transcript ${row.id} failed, try ${tries + 1} of ${TRIES}: ${e.message}`)
