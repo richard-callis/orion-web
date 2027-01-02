@@ -25,7 +25,7 @@ function UsageBar({ total, used, free }: { total: number; used: number; free: nu
         <div className={`h-full rounded-full transition-all ${color}`} style={{ width: `${usedPct.toFixed(1)}%` }} />
       </div>
       <div className="flex justify-between text-[10px] font-mono text-text-muted">
-        <span className="text-status-error">{formatBytes(used)} used</span>
+        <span className="text-text-secondary">{formatBytes(used)} used</span>
         <span>{usedPct.toFixed(1)}%</span>
         <span className="text-status-healthy">{formatBytes(free)} free</span>
       </div>
