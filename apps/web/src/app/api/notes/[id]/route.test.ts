@@ -23,4 +23,10 @@ describe('PUT /api/notes/[id] with ifUpdatedAt', () => {
     expect(note.updateManyAndReturn).toHaveBeenCalledWith({ where: { id: '1', updatedAt: ifUpdatedAt }, data: { content: 'mine' } })
     expect(note.update).not.toHaveBeenCalled()
   })
+
+  it('answers 404 when the page was deleted before the update', async () => {
+    note.findUnique.mockResolvedValueOnce({ id: '1', createdBy: null }).mockResolvedValueOnce(null)
+    note.updateManyAndReturn.mockResolvedValueOnce([])
+    expect((await put()).status).toBe(404)
+  })
 })

@@ -40,6 +40,10 @@ export async function apiFetch<T = unknown>(input: string, init: ApiFetchInit = 
     headers: json ? { 'Content-Type': 'application/json', ...headers } : headers,
     body: json ? JSON.stringify(body) : (body as BodyInit | null | undefined),
   })
+  // With an expired session the proxy redirects to the login page, which fetch follows to a 200.
+  if (res.redirected && new URL(res.url).pathname === '/login') {
+    throw new ApiError('You are signed out. Sign in again in another tab, then try again', 401, null)
+  }
 
   const text = await res.text()
   let parsed: unknown = text

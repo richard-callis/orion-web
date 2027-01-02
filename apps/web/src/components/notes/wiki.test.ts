@@ -7,12 +7,20 @@ const swr = vi.hoisted(() => ({ value: {} as { data?: unknown[]; error?: Error }
 vi.mock('swr', () => ({ default: () => ({ ...swr.value, mutate: vi.fn() }) }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('@/components/ui/ConfirmDialog', () => ({ useConfirm: () => vi.fn() }))
+vi.mock('@/components/ui/Toast', () => ({ useToast: () => ({}) }))
+// Static markup drops the handlers: every <button> is noted, so that a test can click it.
+const buttons = vi.hoisted(() => [] as { children?: unknown; onClick: () => void }[])
+vi.mock('react/jsx-dev-runtime', async load => {
+  const real = await load<{ jsxDEV: (...args: unknown[]) => unknown }>()
+  return { ...real, jsxDEV: (...args: unknown[]) => { if (args[0] === 'button') buttons.push(args[1] as typeof buttons[number]); return real.jsxDEV(...args) } }
+})
 
 import NotesPage from '@/app/(app)/notes/page'
 import { WikiEditor, WikiList, WikiPage, type Note } from './wiki'
 import { WikiText } from './WikiText'
 import { listenForBack } from '@/lib/hold-back'
-import { askDelete, guardLeaving, problem, saveDraft, toDraft, watchLeaving, type Editing } from './editing'
+import { askDelete, editingSession, problem, saveDraft, toDraft, watchLeaving, type Editing } from './editing'
+import { swrFetcher } from '@/lib/api'
 
 const page = (id: string, over: Partial<Note> = {}): Note =>
   ({ id, title: `Page ${id}`, content: '', folder: 'How to', pinned: false, updatedAt: new Date().toISOString(), ...over })
@@ -26,8 +34,19 @@ const text = (content: string, notes: Note[] = []) =>
   renderToStaticMarkup(createElement(WikiText, { content, notes, onOpen: noop }))
 const opened = toDraft(page('1', { content: 'old' }))
 const session = (over: Partial<Editing> = {}): Editing => ({ draft: { ...opened, content: 'unsaved words' }, saved: opened, at: '2027-01-01T00:00:00.000Z', ...over })
-const editor = (over: Partial<Editing> = {}) => renderToStaticMarkup(createElement(WikiEditor,
-  { session: session(over), preview: () => null, onChange: noop, onSave: noop, onCancel: noop }))
+const editor = (over: Partial<Editing> = {}, on: { onSave?: (at?: string) => void; onCancel?: () => void } = {}) => {
+  buttons.length = 0
+  return renderToStaticMarkup(createElement(WikiEditor, { session: session(over), preview: () => null, onChange: noop, onSave: noop, onCancel: noop, ...on }))
+}
+const click = (label: string) => buttons.find(b => [b.children].flat().includes(label))!.onClick()
+const tick = () => new Promise(r => setTimeout(r))
+const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+const server = (...replies: Response[]) => {
+  const send = vi.fn()
+  for (const r of replies) send.mockResolvedValueOnce(r)
+  vi.stubGlobal('fetch', send)
+  return { send, body: (call: number) => JSON.parse(send.mock.calls[call][1].body) }
+}
 
 describe('Wiki', () => {
   it('shows loading, empty and failed-to-load with a retry', () => {
@@ -70,6 +89,11 @@ describe('Wiki', () => {
     expect(text('[[Talos-Cluster]]', notes)).toMatch(/<button[^>]*>Talos-Cluster<\/button>/)
     expect(text('| a |\n|---|\n| [[talos-cluster|the cluster]] |', notes)).toMatch(/<td[^>]*><button[^>]*>the cluster<\/button>/)
     expect(text('[[nowhere]]', notes)).toContain('<span title="No such page">nowhere</span>')
+    const onOpen = vi.fn()
+    buttons.length = 0
+    renderToStaticMarkup(createElement(WikiText, { content: '[[talos-cluster]]', notes, onOpen }))
+    click('talos-cluster')
+    expect(onOpen).toHaveBeenCalledWith('1')
   })
 
   it('leaves code as written', () => {
@@ -133,7 +157,15 @@ describe('Wiki', () => {
 
   it('offers the choice when the page changed elsewhere, and locks the fields while saving', () => {
     expect(editor({ theirs: page('1', { content: 'their words' }) })).toMatch(/changed elsewhere.*their words.*Save mine over it.*Drop mine/)
-    expect(editor({ busy: true })).toMatch(/readOnly="".*aria-disabled="true".*Saving…<\/button>/)
+    const onSave = vi.fn()
+    const onCancel = vi.fn()
+    expect(editor({ theirs: page('1', { updatedAt: 'newer' }) }, { onSave })).toContain('replaces only what you changed: text.')
+    click('Save mine over it')
+    expect(onSave).toHaveBeenCalledWith('newer')
+    expect(editor({ gone: true })).toMatch(/deleted elsewhere.*Save as a new page.*Drop mine/)
+    expect(editor({ busy: true }, { onCancel })).toMatch(/readOnly="".*Saving…<\/p>.*aria-disabled="true"[^>]*>Cancel.*aria-disabled="true".*Saving…<\/button>/)
+    click('Cancel')
+    expect(onCancel).not.toHaveBeenCalled()
   })
 
   it('blocks editing and deleting while the page is deleted', () => {
@@ -146,50 +178,99 @@ describe('Wiki', () => {
 })
 
 /** The parts of the window the guard listens to. */
-function watched(answer: boolean, isUnsaved = true) {
+function fakeWindow() {
   const on = new Map<string, (e: unknown) => void>()
+  const capture = new Map<string, unknown>()
   const history = { state: { __NA: true }, pushState: vi.fn(), back: vi.fn() }
   const location = { href: 'https://example.com/notes', origin: 'https://example.com', pathname: '/notes' }
-  const win = { location, history, addEventListener: (type: string, fn: (e: unknown) => void) => on.set(type, fn), removeEventListener: (type: string) => on.delete(type) }
-  const ask = vi.fn(async () => answer)
-  const drop = vi.fn()
+  const win = {
+    location, history, removeEventListener: (type: string) => on.delete(type),
+    addEventListener: (type: string, fn: (e: unknown) => void, phase?: boolean) => { on.set(type, fn); capture.set(type, phase) },
+  } as unknown as Window
+  listenForBack(win)
   const push = vi.fn()
-  const guard = guardLeaving(() => isUnsaved, ask, drop)
-  listenForBack(win as unknown as Window)
-  const stop = watchLeaving(win as unknown as Window, () => isUnsaved, guard, push)
   const fire = async (type: string, over: object = {}) => {
     const e = { button: 0, preventDefault: vi.fn(), stopImmediatePropagation: vi.fn(), ...over }
     on.get(type)!(e)
-    await new Promise(r => setTimeout(r))
+    await tick()
     return e
   }
-  const link = (href: string) => ({ target: { closest: () => ({ origin: location.origin, pathname: href, search: '', hash: '', getAttribute: () => href }) } })
-  return { on, history, location, ask, drop, push, guard, stop, fire, link }
+  const link = (href: string, over: object = {}) => ({ target: { closest: () => ({ origin: location.origin, pathname: href, search: '', hash: '', getAttribute: () => href, ...over }) } })
+  return { win, on, capture, history, location, push, fire, link }
+}
+
+function watched(answer: boolean, isUnsaved = true) {
+  const w = fakeWindow()
+  const ask = vi.fn(async () => answer)
+  const guard = async (go: () => void) => { if (!isUnsaved || await ask()) go() }
+  const stop = watchLeaving(w.win, () => isUnsaved, guard, w.push)
+  return { ...w, ask, stop }
+}
+
+/** The page's editing session, watching that window. */
+function editing(answer = true) {
+  const w = fakeWindow()
+  let shown: Editing | null = null
+  const confirm = vi.fn(async () => answer)
+  const spies = { merge: vi.fn(), select: vi.fn(), refresh: vi.fn(), announce: vi.fn() }
+  const edits = editingSession({ confirm, ...spies, onChange: next => { shown = next }, watch: (held, guard) => watchLeaving(w.win, held, guard, w.push) })
+  const type = (content: string) => edits.change({ ...shown!.draft, content })
+  const open = () => { edits.edit(page('1', { content: 'old' })); type('unsaved words') }
+  return { ...w, ...spies, edits, confirm, type, open, shown: () => shown }
 }
 
 describe('Wiki: unsaved text', () => {
   afterEach(() => { vi.unstubAllGlobals() })
 
-  it('asks before Cancel or another page, and goes only on yes', async () => {
+  it('asks before Cancel, another page or a new one, and goes only on yes', async () => {
     for (const yes of [false, true]) {
-      const { guard, ask, drop } = watched(yes)
-      const go = vi.fn()
-      await guard(go)
-      expect(ask).toHaveBeenCalled()
-      expect([drop.mock.calls.length, go.mock.calls.length]).toEqual(yes ? [1, 1] : [0, 0])
+      for (const way of ['cancel', 'go', 'create'] as const) {
+        const { edits, open, confirm, select, shown } = editing(yes)
+        open()
+        if (way === 'go') edits.go('2')
+        else edits[way]()
+        await tick()
+        expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('“Page 1”') }))
+        expect(shown()?.draft.content).toBe(!yes ? 'unsaved words' : way === 'create' ? '' : undefined)
+        if (way === 'go') expect(select.mock.calls.at(-1)).toEqual([yes ? '2' : '1'])
+      }
     }
   })
 
   it('asks before a link such as the menu, and before the tab closes or reloads', async () => {
-    const { fire, link, ask, push, on, stop } = watched(true)
-    expect((await fire('click', link('/chat'))).preventDefault).toHaveBeenCalled()
-    expect(push).toHaveBeenCalledWith('/chat')
-    expect((await fire('click', { ...link('/chat'), ctrlKey: true })).preventDefault).not.toHaveBeenCalled()
-    expect(ask).toHaveBeenCalledTimes(1)
+    const { open, fire, link, confirm, push, on, capture, location } = editing()
+    expect(on.has('click')).toBe(false)
+    open()
+    expect(capture.get('click')).toBe(true)
+    for (const e of [{ ...link('/chat'), ctrlKey: true }, link('/chat', { target: '_blank' }), link('/chat', { origin: 'https://other.example.com' }), link('#part')]) {
+      expect((await fire('click', e)).preventDefault).not.toHaveBeenCalled()
+    }
+    expect((await fire('popstate')).stopImmediatePropagation).not.toHaveBeenCalled() // same path
+    expect(confirm).not.toHaveBeenCalled()
     expect((await fire('beforeunload')).preventDefault).toHaveBeenCalled()
-    stop()
+    const clicked = fire('click', link('/chat'))
+    await null
+    await null
+    expect(confirm).not.toHaveBeenCalled() // only after the click: the phone's menu closes on it
+    expect((await clicked).preventDefault).toHaveBeenCalled()
+    expect(push).toHaveBeenCalledWith('/chat')
     expect([...on.keys()]).toEqual(['popstate']) // stays, and holds nothing
+    location.pathname = '/chat'
     expect((await fire('popstate')).stopImmediatePropagation).not.toHaveBeenCalled()
+  })
+
+  it('lets Back go once the watching stops, also with unsaved text', async () => {
+    const { fire, location, stop } = watched(true)
+    stop()
+    location.pathname = '/chat'
+    expect((await fire('popstate')).stopImmediatePropagation).not.toHaveBeenCalled()
+  })
+
+  it('listens for Back before the router does', async () => {
+    const addEventListener = vi.fn()
+    vi.stubGlobal('window', { addEventListener })
+    await import('@/instrumentation-client')
+    expect(addEventListener).toHaveBeenCalledWith('popstate', expect.any(Function))
   })
 
   it('holds the page on Back until the answer', async () => {
@@ -211,15 +292,100 @@ describe('Wiki: unsaved text', () => {
     expect(ask).not.toHaveBeenCalled()
   })
 
-  it('sends the changed fields with the version they were made on, and reports a failure or a newer page', async () => {
-    const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
-    const send = vi.fn()
-      .mockResolvedValueOnce(reply(500, { error: 'down' }))
-      .mockResolvedValueOnce(reply(409, { error: 'changed', note: page('1', { content: 'their words' }) }))
-    vi.stubGlobal('fetch', send)
-    expect(await saveDraft(session(), session().at)).toEqual({ error: 'down (500)' })
-    expect(JSON.parse(send.mock.calls[0][1].body)).toEqual({ content: 'unsaved words', ifUpdatedAt: session().at })
-    expect((await saveDraft(session(), session().at)).theirs?.content).toBe('their words')
+  it('keeps the text after a failed save, and sends the changed fields again on Try again', async () => {
+    const { send, body } = server(reply(500, { error: 'down' }), reply(200, page('1', { content: 'unsaved words' })))
+    const { edits, open, shown, announce, merge, on } = editing()
+    open()
+    edits.save()
+    await tick()
+    expect(shown()).toMatchObject({ error: 'down (500)', busy: false, draft: { content: 'unsaved words' } })
+    edits.save()
+    await tick()
+    expect(body(1)).toEqual({ content: 'unsaved words', ifUpdatedAt: expect.any(String) })
+    expect([send.mock.calls.length, merge.mock.calls.length, announce.mock.calls.length, shown(), on.has('click')]).toEqual([2, 1, 1, null, false])
+  })
+
+  it('clears the error once a title is typed', async () => {
+    const { edits, shown } = editing()
+    edits.edit(page('1'))
+    edits.change({ ...opened, title: ' ' })
+    edits.save()
+    await tick()
+    expect(shown()?.error).toBe('Give the page a title')
+    edits.change({ ...opened, title: 'a' })
+    expect(shown()?.error).toBeUndefined()
+  })
+
+  it('writes over a newer page only when asked, with its version', async () => {
+    const theirs = page('1', { content: 'their words', updatedAt: '2027-01-02T00:00:00.000Z' })
+    const { body } = server(reply(409, { note: theirs }), reply(200, page('1')))
+    const { edits, open, shown } = editing()
+    open()
+    edits.save()
+    await tick()
+    expect(shown()?.theirs?.content).toBe('their words')
+    edits.save(shown()!.theirs!.updatedAt)
+    await tick()
+    expect(body(1).ifUpdatedAt).toBe(theirs.updatedAt)
+    expect(shown()).toBeNull()
+  })
+
+  it('sees no change elsewhere when its own save was stored, or only the version moved', async () => {
+    const stored = page('1', { content: 'unsaved words' })
+    server(reply(409, { note: stored }))
+    expect(await saveDraft(session(), session().at)).toEqual({ note: stored })
+    const pinned = page('1', { content: 'old', pinned: true, updatedAt: '2027-01-02T00:00:00.000Z' })
+    const { body } = server(reply(409, { note: pinned }), reply(200, stored))
+    expect(await saveDraft(session(), session().at)).toEqual({ note: stored })
+    expect(body(1).ifUpdatedAt).toBe(pinned.updatedAt)
+  })
+
+  it('waits for a running save before leaving, and asks about the next page', async () => {
+    let done = (_: Response) => {}
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(r => { done = r })))
+    const { edits, open, confirm, select, fire, shown } = editing(false)
+    edits.create()
+    await tick()
+    edits.save()
+    edits.go('2')
+    await tick()
+    expect((await fire('beforeunload')).preventDefault).toHaveBeenCalled()
+    expect(select).not.toHaveBeenCalled()
+    done(reply(200, page('9')))
+    await tick()
+    expect(select.mock.calls).toEqual([['9'], ['2']])
+    expect(confirm).not.toHaveBeenCalled()
+    open()
+    edits.cancel()
+    await tick()
+    expect(confirm).toHaveBeenCalled()
+    expect(shown()?.draft.content).toBe('unsaved words')
+  })
+
+  it('stores the text of a page deleted elsewhere as a new page', async () => {
+    const { send, body } = server(reply(404, null), reply(201, page('2')))
+    const { edits, open, shown, refresh, select } = editing(false)
+    open()
+    edits.save()
+    await tick()
+    expect(shown()?.gone).toBe(true)
+    expect(refresh).toHaveBeenCalled()
+    edits.change({ ...shown()!.draft, content: 'old' })
+    edits.cancel()
+    await tick()
+    expect(shown()).not.toBeNull() // nothing of it is stored any more
+    edits.save()
+    await tick()
+    expect(send.mock.calls[1][0]).toBe('/api/notes')
+    expect(body(1)).toEqual({ title: 'Page 1', content: 'old', folder: 'How to' })
+    expect(select).toHaveBeenLastCalledWith('2')
+  })
+
+  it('takes the login page of an expired session for a failure', async () => {
+    const login = () => Object.defineProperties(new Response('<!DOCTYPE html>'), { redirected: { value: true }, url: { value: 'https://example.com/login' } })
+    server(login(), login())
+    expect((await saveDraft(session(), session().at)).error).toContain('You are signed out')
+    await expect(swrFetcher('/api/notes')).rejects.toThrow('You are signed out')
   })
 
   it('deletes only on yes, and names the page', async () => {
