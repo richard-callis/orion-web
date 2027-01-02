@@ -584,6 +584,13 @@ describe('factory build records', () => {
     expect(console.warn).toHaveBeenCalledWith('[dispatcher-events] 1 builds left unrecorded')
   })
 
+  it('asks for no builds while capture is off', async () => {
+    stored(1, 'b1', 0, 'images_failed')
+    h.logs = false
+    await run()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('asks for no events when capture is switched off during the catch-up', async () => {
     stored(1, 'b1', 0, 'images_failed')
     serve(id => { h.logs = false; return reply(build(id)) })
