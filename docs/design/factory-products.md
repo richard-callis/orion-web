@@ -135,7 +135,7 @@ One menu entry, **Factory**, with a count of what needs the owner. Orion's exist
 | Approve the product design | Laid out like Feature: the text, its open questions, the decision | Approve; ask for changes; drop |
 | Approve the plan | Projects and why not more, what each needs, milestones with cost, what the approval covers and what still stops for the owner | Set the spending limit; approve; ask for changes; drop |
 | Product | What needs the owner here; the roadmap with the current milestone open and each feature's state, project and cost; projects with peak memory against budget; spend; the approval mode | Pause; stop; change the limit or the mode |
-| Feature | Steps description, plan, task list, build, done. Open questions first; then the description, with each undecided point marked in place; cost against the limit | Answer; approve; ask for changes; pause; drop |
+| Feature | Steps description, plan, task list, build, done. Open questions first; then the description, with each undecided point marked in place; cost against the limit, the project and the pull requests; once the build runs, its steps with their state and what each waits for | Answer; approve; ask for changes; pause; drop |
 | Projects | Each project: product, setup state, when its rules were last approved, whether Orion may work there | Add a project; the three setup steps; the switch |
 
 Rules:

@@ -124,12 +124,12 @@ export function useFeatureActions(id: string, f: FeatureDetail | undefined, muta
   const askable = !!doc && !locked, target = comment || !doc ? about : doc.stage
   const held = !doc ? 'The text cannot be shown right now. Your text is kept.' : doc.stage !== target ? `You wrote this about the ${WORDS[target!]}, which is no longer the text shown.` : ''
   const decide = (approvable || askable || asking || note?.at === 'decide') && (
-    <section aria-labelledby="decide" className="grid gap-3 rounded-lg border border-border-subtle bg-bg-card p-4 md:w-[336px] min-w-0 wrap-anywhere">
+    <section aria-labelledby="decide" className="grid gap-3 rounded-lg border border-border-subtle bg-bg-card p-4 min-w-0 wrap-anywhere">
       <h2 id="decide" ref={heads.decide} tabIndex={-1} className="text-[15px] font-semibold text-text-primary">Decide</h2>
       {approvable && (
         <>
           {moved && <div role="alert" className="grid justify-items-start gap-2 text-sm text-needs-text">
-            The files changed since you started reading. Read the new text above, then approve.<button type="button" className={SECONDARY} onClick={() => { setSeen(key); setScreens(null); setNote(null); heads.decide.current?.focus() }}>I have read the new text</button>
+            The files changed since you started reading. Read the new text, then approve.<button type="button" className={SECONDARY} onClick={() => { setSeen(key); setScreens(null); setNote(null); heads.decide.current?.focus() }}>I have read the new text</button>
           </div>}
           {stage === 'spec' && !open.length && !own?.pending && (
             <fieldset className="text-sm text-text-secondary">
@@ -161,5 +161,5 @@ export function useFeatureActions(id: string, f: FeatureDetail | undefined, muta
       {said('decide')}
     </section>
   )
-  return { questions, decide }
+  return { questions, decide, asks: locked ? [] : open } // asks: the questions that have a field to go to
 }
