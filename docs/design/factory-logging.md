@@ -188,8 +188,8 @@ E1a is the event ingester, done. **Done** means on `main` on 2027-01-02. "Owner"
 | L6c | orion-web | Migration: a column for the gate's `note` (owner); then the task sync stores it and reads captured gates again | L6b |
 | L7 | orion-web | Token accounting through one shared helper and per-task baseline; seed the two system agents (dispatcher, interactive) | L3a, L6b |
 | D3 | talos-cluster | N4 and the archive token (owner) | D2b |
-| L8 | orion-web | Bucket, keys and variables in the installer; audit-export credentials limited to their own bucket (owner) | L1 |
-| L9a (store done; re-wrap open) | orion-web | Encrypted object store for logs: put, get, verify (`lib/factory-log-store.ts`); data-key re-wrap in the rotation route, in its own PR (owner: security) | L3b; L8 before it is used |
+| L8 | orion-web | Bucket, keys and variables in the installer; audit-export credentials limited to their own bucket (owner). L8 also passes `ORION_ROTATION_TOKEN` to the web container only; until then the rotation route answers 503 | L1 |
+| L9a **done** | orion-web | Encrypted object store for logs: put, get, verify (`lib/factory-log-store.ts`); data-key re-wrap in the rotation route, in its own PR (owner: security) | L3b; L8 before it is used |
 | L9b | orion-web | Transcript archive job: fetch, verify, scrub, store | L6b, L8, L9a (with the re-wrap), D3 |
 | L9c | orion-web | Deletion list; purge job (objects and Postgres text) and purge API with audit; ingest paths skip purged items (owner: security) | L9b |
 | L9c2 | orion-web | Retention and re-scrub jobs, using the deletion list (owner: security) | L9c |
@@ -198,7 +198,7 @@ E1a is the event ingester, done. **Done** means on `main` on 2027-01-02. "Owner"
 | L10b | orion-web | `FactoryChange` sync and backfill | L2–L4, L10a |
 | E1b **done** | orion-web | `FactoryBuild` (already planned) | E1a |
 | D4 | talos-cluster | N5 | – |
-| L11 | orion-web | Build records and logs; adds build logs to rotation, retention, purge, re-scrub and reconcile | E1b, L9d, D4 |
+| L11 | orion-web | Build records and logs; adds build logs to retention, purge, re-scrub and reconcile | E1b, L9d, D4 |
 | L12 | orion-web | Alerts, with the `factory_alert` event type in `notify()` and the channel form; source health | L5b; gate-round, build, and transcript/store alerts are added after L6b, L11 and L9b |
 | L13a / L13b | orion-web | Admin read APIs with audit: tasks, live state, open alerts and capture health / transcripts (owner: security) | L5b, L6b, L12 / L9b |
 | L13c | orion-web | Admin read APIs: changes, builds, costs | L5b, L7, L10b, L11 |
@@ -207,14 +207,14 @@ E1a is the event ingester, done. **Done** means on `main` on 2027-01-02. "Owner"
 | L14b2 | orion-web | UI after an approved mock: event, attempt, round and finding details; purge button on task detail | L14b1, L9c |
 | L14c | orion-web | UI after an approved mock: transcript viewer with purge button | L13b, L9c |
 | L14d | orion-web | UI: changes, builds, costs; purge button on build detail | L13c, L14b2 |
-| L15a | orion-web | Migration: `FactorySession`, `FactorySessionPart`, `FactorySessionUsage`, `FactoryMachineToken` (owner), if B | L3b |
+| L15a | orion-web | Migration: `FactorySession`, `FactorySessionPart`, `FactorySessionUsage`, `FactoryMachineToken`; the part's `wrappedKey` in `lib/encrypted-fields.ts` (owner), if B | L3b |
 | L15 | orion-web | Machine tokens and the session upload API: reports the last stored part of each file and its end position, scrubs, encrypts and holds the parts in Postgres (owner: security), if B | L2, L4, L9a, L15a |
-| L15b | orion-web | Worker job that moves session parts to the bucket and clears the held bytes; adds session parts to rotation, retention, purge, re-scrub and reconcile (owner: security), if B | L9d, L15 |
+| L15b | orion-web | Worker job that moves session parts to the bucket and clears the held bytes; adds session parts to retention, purge, re-scrub and reconcile (owner: security), if B | L9d, L15 |
 | L15c | orion-web | Session usage: read each stored part once, count each message id once through `FactorySessionUsage`, add the growth to `FactorySession` and record it in `AgentTokenUsage` under the interactive system agent, if B | L7, L15b |
 | L16 | orion-web | Uploader script, continuing each file from the position the API reports, if B | L15b |
 | L17 | orion-web | Session read API, Sessions screen with purge button, sessions in the Costs screen and machine-token admin UI after an approved mock, if B | L13b, L14d, L15c |
 
-**No object may be stored before the rotation route re-wraps the data keys** (the open half of L9a). A data key left wrapped with the old `ORION_ENCRYPTION_KEY` makes its object unreadable for good, so nothing calls `putLogObject` until then; the re-wrap must also cover objects stored between a rotation and the restart with the new key.
+**The rotation route re-wraps the data keys** (done), in one transaction with the other values it covers; an unreadable value stops the whole rotation. The worker may wrap with the old key until it restarts, so after recreating web and worker with the new key the operator calls the route again with `previousKey` set to the old one (step 3 in the route's header). Keep the old key as long as any database dump made before step 3 succeeded exists; after restoring such a dump, run step 3 again with `previousKey`. The wrapped data keys in the deletion list's re-scrub entries are not re-wrapped: after L9d restores rows from entries older than a rotation, call the route again with `previousKey`, so keep the old key while such entries exist. **Still needed before any object is stored: L8** (bucket, keys and variables). L8 also passes `ORION_ROTATION_TOKEN` to the web container only; until then the rotation route answers 503. `FactoryBuildLog.wrappedKey` (L11) is already covered; L15a adds its `wrappedKey` column to `lib/encrypted-fields.ts`, which drives the route.
 
 L8 sets the store's variables, all starting `FACTORY_LOGS_S3_`: `ENDPOINT`, `BUCKET` (default `orion-factory-logs`) and `REGION` on both containers, `ACCESS_KEY_ID` and `SECRET_ACCESS_KEY` (put and get) on `orion-worker`, `READ_ACCESS_KEY_ID` and `READ_SECRET_ACCESS_KEY` (get only) on the web container. `backup.sh` and `restore.sh` know only the bucket `orion-factory-logs` on the local MinIO; L8 must pass them the same bucket name, and warn when the endpoint is another store, which they do not back up. Both keys also need `s3:ListBucket` on this bucket; without it AWS answers 403, not 404, for a missing object. The store applies `logs.transcripts.maxMiB` to the bytes it is handed (gzip); L9b must also apply it to the uncompressed size.
 
@@ -222,8 +222,8 @@ L8 sets the store's variables, all starting `FACTORY_LOGS_S3_`: `ENDPOINT`, `BUC
 
 | # | Repo | Slice | After |
 |---|---|---|---|
-| LS2 | orion-web | Learning settings and the `learning` system agent | L4 |
-| M1 | orion-web | Measures per repo, kind of work and profile, with the small-number rule: pure functions and tests | L5a, LS2 |
+| LS2 (`compareDays`, `minTasks` done) | orion-web | Learning settings and the `learning` system agent | L4 |
+| M1 **done** | orion-web | Measures per repo, kind of work and profile, with the small-number rule: pure functions and tests | L5a, LS2 |
 | M3 | orion-web | Measures read API: its own admin route with audit (owner: security) | M1 |
 | M4 | orion-web | UI after an approved mock: Measures | M3 |
 | M2 | orion-web | Measures per model, retries from attempts, finding groups; added to the Measures API and screen (screen after an approved mock; owner: security) | M4, L6b |
@@ -265,7 +265,7 @@ Computed on read by plain code, without a model, per repo, kind of work, profile
 
 | Measure | From | Needs |
 |---|---|---|
-| Passes review the first time; rounds | `FactoryGateRound` (the task's `gateState` and `gateRound` where its gate is not captured) | L5a |
+| Passes review the first time; rounds | `FactoryGateRound` entries (`round`, `kind`, `verdict`) with the task's `gateState` and `gateRound`; the higher round counts; where the gate is not captured (yet), `gateState` and `gateRound` alone, so a `changes` verdict without a later round is not seen | L5a |
 | Retries | build attempts after the first; until N3 only `attemptCount`, shown as "runs" because it may count fixes and reviews | L5a, L6b |
 | Tasks that ended stuck, failed, closed or superseded, each shown apart | `gateState`, else `state` | L5a |
 | Cost per merged pull request | sum of `FactoryAttempt.costUsd` (estimate) over all tasks with that `prUrl`, merged when `gateState` (else `state`) is `merged` (later `FactoryChange`); cost of work never merged is shown beside it | L5a, L6b |
@@ -273,7 +273,13 @@ Computed on read by plain code, without a model, per repo, kind of work, profile
 | Findings that come back | `FactoryFinding`, grouped by severity and area of the file | L6b |
 
 - Only ended tasks (`approved`, `merged`, `stuck`, `failed`, `closed`, `superseded`, or `done` without a gate) count, by `finishedAt`, over a period chosen on the screen (default `compareDays`). Passed the first time = approved or merged with no round after 1; round 0 or no gate = no data. Rounds and time are medians, with the number of tasks. Until N1 gives `finishedAt`, L5a sets it to the time of the task's last `DispatcherEvent`, or else the time the sync first saw the task ended; such times are marked in the task's `completeness` (`finishedAt`: `approximate`), and are set again when the ended state changes, for example from approved to merged: to the time of the last event if it is later than the time already stored, else to the time the sync first saw the new state; N1's time replaces them. An approved task whose pull request is not merged yet is shown as waiting for merge, not as work never merged.
-- A task has no kind of work of its own (`FactoryAttempt.kind` is build, fix or review). It is derived by task id: spec, plan or tasks from `SpecStage`, slice from `SpecSlice`, bug fix from `Bug.fixUsage`, else "other".
+- As built (`lib/factory-measures.ts`):
+  - A review, precheck, fix, merge or vet run (a `role` other than `work`, or an `originTask`) is not counted as a task; its cost and times go to the pull request of its `originTask`; with no work task to go to and no pull request, it is left out; with a pull request but no work task, and not merged, its merge is not known.
+  - A verdict `changes` on a review entry means not passed the first time, also without a later round. Any other verdict than `approve` or `approved` makes it unknown (the dispatcher's list of verdicts is not in this repo). Merge checks and conflicts are not review entries.
+  - A pull request counts once, under its first work task, in the period of its tasks' latest `finishedAt`. Merge not known (a work task in an unknown state, or `done` without a gate) is neither merged nor never merged. A task without `finishedAt` is not counted.
+  - A cost is no data when an attempt has none, attempts are missing or the task waits to be read again.
+  - Medians, like percentages, need `minTasks` values (for merged pull requests: that many of them).
+- A task has no kind of work of its own (`FactoryAttempt.kind` is build, fix or review). It is derived by task id: spec, plan or tasks from `SpecStage`, slice from `SpecSlice`, bug fix from `Bug.fixUsage` (their `taskId` or `fixTaskId`, and the task ids in their usage), else "other".
 - Models differ between attempts: a task counts under its first build attempt's model; cost is split by attempt.
 - A finding has no category today, so "kind of finding" is severity and file area, counted once per task, entry and finding id; area = the first two folders of the path; no file = "none". SK-T5 (`spec-driven-factory.md` §3.8) gives findings a category; once it exists, N2 and a column of `FactoryFinding` should carry it.
 - A dispatcher state or verdict the code does not know counts as "unknown", never as passed or merged.

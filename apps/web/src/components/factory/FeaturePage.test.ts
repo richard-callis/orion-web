@@ -1,12 +1,13 @@
 /** Feature page: its states and wording. Rendered server-side (no DOM env in this repo). */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { createElement } from 'react'
+import { createElement, useState } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 const h = vi.hoisted(() => ({ swr: {} as any }))
 vi.mock('swr', () => ({ default: () => h.swr }))
 
 import { FeaturePage, PlainOnError } from './FeaturePage'
+import { SafeMarkdown } from './SafeMarkdown'
 import { ApiError } from '@/lib/api'
 
 const render = () => renderToStaticMarkup(createElement(FeaturePage, { id: 'a', gitOrigin: 'https://git.example.com' }))
@@ -15,11 +16,11 @@ const stage = (state: string, over = {}) => ({ state, running: false, pending: f
 const file = (name: string, content: string | null, problem: string | null = null) => ({ path: `specs/001-x/${name}`, content, problem })
 const docs = (over: Record<string, unknown> = {}) => ({ stage: 'spec', changed: false, files: [file('spec.md', 'Paste a link.')], questions: [], errors: [], ...over })
 const approved = { spec: stage('approved'), plan: stage('approved'), tasks: stage('approved') }
-const slice = (state: string, running = false) => ({ state, running })
+const slice = (state: string, running = false, over = {}) => ({ key: state, title: state, state, running, dependsOn: [], prUrl: null, ...over })
 const load = (over: Record<string, unknown> = {}) => {
   h.swr.data = {
     title: 'Import from a link', status: 'draft', blockedReason: null, waitingForOwner: null, stages: { spec: stage('ready'), plan: null, tasks: null },
-    slices: [], documents: docs(), documentsError: null, ...over,
+    slices: [], repo: 'acme/app', spendUsd: null, capUsd: 20, documents: docs(), documentsError: null, ...over,
   }
 }
 
@@ -50,7 +51,125 @@ describe('FeaturePage', () => {
     expect(render()).toContain('(opens in a new tab)')
     expect(text()).toContain('Paste a link.')
     expect(text()).not.toMatch(/\b(specs?|repos?|stages?|slices?)\b/i)
-    expect(render()).not.toMatch(/<(input|button|textarea)/)
+  })
+
+  it.each([null, 0])('says an unknown cost (%s) is unknown, never zero', spendUsd => {
+    load({ spendUsd })
+    expect(text()).toContain('No cost recorded. The limit for this feature is $20.')
+    expect(text()).toContain('Project acme/app Pull requests None yet.')
+    expect(text()).not.toContain('$0')
+  })
+
+  it.each([
+    [1.1, '$1.10 of the $20 limit', null, 'bg-accent'],
+    [20, '$20.00 of the $20 limit', 'The limit is reached.', 'bg-status-warning'],
+    [25, '$25.00 of the $20 limit', 'Over the limit.', 'bg-status-error'],
+    [0.004, 'less than $0.01 of the $20 limit', null, 'bg-accent'],
+    [19.996, '$20.00 of the $20 limit', 'The limit is reached.', 'bg-status-warning'],
+    [20.000000000000014, '$20.00 of the $20 limit', 'The limit is reached.', 'bg-status-warning'],
+  ])('shows a cost of %s against the limit', (spendUsd, words, state, colour) => {
+    load({ spendUsd })
+    expect(text()).toContain(words)
+    expect(text().match(/The limit is reached\.|Over the limit\./)?.[0] ?? null).toBe(state)
+    expect(render()).toContain(`h-2 rounded-lg ${colour}`)
+  })
+
+  it('says there are no steps once the build is reached, and not before', () => {
+    load()
+    expect(text()).not.toContain('Build steps')
+    load({ status: 'tasked', stages: approved, documents: docs({ stage: 'tasks' }) })
+    expect(text()).toContain('Build steps No steps yet.')
+    expect(render()).not.toMatch(/<(ol|ul)><\/(ol|ul)>/)
+    load({ status: 'planned', stages: approved, documents: null })
+    expect(text()).not.toContain('Build steps')
+  })
+
+  it('leaves merged steps out of what a step waits for, and calls one with nothing left ready', () => {
+    const step = (key: string, state: string, title: string, ...dependsOn: string[]) => slice(state, false, { key, title, dependsOn })
+    load({ slices: [step('S1', 'merged', 'Read'), step('S2', 'skipped', 'Save'), step('S3', 'waiting', 'Show', 'S1', 'S2', 'S8', 'S9'), step('S4', 'waiting', 'Share', 'S1')] })
+    expect(text()).toContain('Show Waits for Save (skipped) and a step that is not listed Waiting Share Ready')
+  })
+
+  const url = 'https://git.example.com/pr/1', point = '[NEEDS CLARIFICATION: how long?]'
+  it.each([
+    ['running', true, {}, 'Running', 'bg-run-bg'],
+    ['merged', false, {}, 'Done', 'text-done'],
+    ['blocked', false, { waitingForOwner: { kind: 'blocked' } }, 'Blocked', 'bg-needs-chip'],
+    ['blocked', false, { status: 'abandoned' }, 'Blocked', 'text-text-muted'],
+    ['in_review', false, { waitingForOwner: { kind: 'merge', url } }, 'Needs you', 'bg-needs-chip'],
+  ])('shows a %s step (running: %s) with its chip %#', (state, running, over, words, tone) => {
+    load({ slices: [slice(state, running, { prUrl: url })], ...over })
+    const chip = render().match(/<span class="([^"]*)">([^<]*)<\/span><\/li>/)!
+    expect([chip[2], chip[1]]).toEqual([words, expect.stringContaining(tone)])
+  })
+
+  it('lists the pull requests of the documents before those of the steps, each once', () => {
+    const stages = { spec: stage('approved', { prUrl: url }), plan: stage('approved', { prUrl: url }), tasks: stage('approved', { prUrl: `${url}0` }) }
+    load({ status: 'planned', stages })
+    expect(text()).toContain('Pull requests Description Task list')
+    load({ stages, slices: [slice('in_review', false, { title: 'Save it', prUrl: `${url}1` })] })
+    expect(text()).toContain('Pull requests Description Task list Save it')
+  })
+
+  it('names what a step waits for by title, and the blocked step too', () => {
+    load({
+      status: 'in progress', stages: approved, blockedReason: 'step S4 is blocked', waitingForOwner: { kind: 'blocked' },
+      slices: [
+        slice('running', true, { key: 'S1', title: 'Read a page' }), slice('ready', false, { key: 'S2', title: 'Save a recipe' }),
+        slice('waiting', false, { key: 'S3', title: 'Show it', dependsOn: ['S1', 'S2'] }), slice('blocked', false, { key: 'S4', title: 'Share it' }),
+      ],
+    })
+    expect(text()).toContain('Read a page Running Save a recipe Ready Show it Waits for Read a page and Save a recipe Waiting Share it Blocked')
+    expect(text()).toContain('Blocked: step “Share it” is blocked.')
+    expect(text()).not.toMatch(/\bS[1-4]\b/)
+  })
+
+  it('links the pull requests of the git host and shows any other address as text', () => {
+    const pr = (title: string, prUrl: string) => slice('in_review', false, { key: title, title, prUrl })
+    load({ slices: [pr('Safe', 'https://git.example.com/pr/2'), pr('Foreign', 'https://other.example.com/pr/3'), pr('Script', 'javascript:alert(1)')] })
+    expect(render()).toMatch(/href="https:\/\/git\.example\.com\/pr\/2" target="_blank" rel="noopener noreferrer"/)
+    expect(render()).not.toMatch(/href="(https:\/\/other|javascript)/)
+    expect(text()).toContain('Foreign: https://other.example.com/pr/3')
+    expect(text()).toContain('Script: javascript:alert(1)')
+  })
+
+  it('counts the open questions under the step and links each marked point to its field', () => {
+    load({ documents: docs({
+      files: [file('spec.md', 'A [NEEDS CLARIFICATION: how `long`?] and [NEEDS CLARIFICATION: how many?]')],
+      questions: [{ line: 1, question: 'how `long`?' }, { line: 1, question: 'how many?' }],
+    }) })
+    expect(text()).toContain('Description 2 questions open')
+    expect(render()).toMatch(/<mark>Not decided: how <code>long<\/code>\? <a href="#answer-0"[^>]*>Question 1<\/a><\/mark>/)
+    expect(render()).toContain('href="#answer-1"')
+    expect(render()).toContain('id="answer-1"')
+  })
+
+  const asking = (content: string) => docs({ files: [file('spec.md', content)], questions: [{ line: 1, question: 'how long?' }] })
+  it.each([[{ status: 'paused' }, 'Description Paused'], [{ stages: { spec: stage('ready', { pending: true }), plan: null, tasks: null } }, 'Description Waiting']])('counts no question and links no point while nothing can be answered %#', (over, step) => {
+    load({ documents: asking(point), ...over })
+    expect(text()).toContain(step)
+    expect(text()).not.toContain('question open')
+    expect(render()).not.toContain('href="#answer-')
+  })
+
+  it('puts no question link inside a link', () => {
+    load({ documents: asking(`[*see ${point}*](${url})`) })
+    expect(render()).toContain('<mark>Not decided: how long?</mark></em></a>')
+    load({ documents: asking(`[*see ${point}*](https://other.example.com/x)`) }); expect(render()).toContain('href="#answer-0"')
+  })
+
+  it('moves the focus to the field, and keeps the same mark and link components between renders', () => {
+    const seen: any[] = [], focus = vi.fn(), getElementById = vi.fn(() => ({ focus }))
+    const Twice = () => {
+      const [again, setAgain] = useState(false)
+      seen.push((SafeMarkdown({ text: '', gitOrigin: null, asks: ['other', 'how long?'] }).props.children as any).props.components)
+      return again ? null : (setAgain(true), null)
+    }
+    renderToStaticMarkup(createElement(Twice)); expect(seen[1]).toBe(seen[0])
+    vi.stubGlobal('document', { getElementById })
+    const [, link] = seen[0].mark({ children: 'Not decided: how long?', node: { properties: {} } }).props.children[1].props.children
+    link.props.onClick({ preventDefault: vi.fn() }); vi.unstubAllGlobals()
+    expect([getElementById.mock.calls, focus.mock.calls.length]).toEqual([[['answer-1']], 1])
   })
 
   it('never links a foreign pull request address', () => {
@@ -59,6 +178,10 @@ describe('FeaturePage', () => {
   })
 
   const questions = { documents: docs({ questions: [{ line: 1, question: 'how long?' }] }) }
+  it('puts the open questions before the text and the decision after it', () => {
+    load(questions)
+    expect(render()).toMatch(/<textarea.*Paste a link\..*>Decide</s)
+  })
   const planChanged = { documents: docs({ stage: 'plan', changed: true }), stages: approved }
   const ANSWER = 'Answer the open questions in the description before you approve.'
   const [NEEDS, RUN, DONE, FAILED, MUTED] = ['bg-needs-chip', 'bg-run-bg', 'text-done', 'text-red-400', 'text-text-muted']
@@ -95,6 +218,7 @@ describe('FeaturePage', () => {
   it('keeps what was reached after a step that waits for a new approval', () => {
     load({ status: 'in progress', stages: approved, slices: [slice('merged'), slice('running', true)], waitingForOwner: { kind: 'approve', stage: 'plan' } })
     expect(text()).toContain('Task list Done 4 Build 1 of 2 steps done 5 Done Not started')
+    expect(text()).toContain('Build steps')
   })
 
   it.each([

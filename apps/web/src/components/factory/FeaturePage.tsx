@@ -1,6 +1,6 @@
 'use client'
 
-/** One feature (SK-W11), read only: its steps, what happens now, and the text of the current step. */
+/** One feature (SK-W11): its steps, what happens now, the text of the current step, the build steps, and beside it the owner's decisions and the cost, project and pull requests. */
 import { Component, type ReactNode } from 'react'
 import Link from 'next/link'
 import { Check } from 'lucide-react'
@@ -9,17 +9,13 @@ import { ErrorBanner } from '@/components/ui/ErrorBanner'
 import { useFeature, type FeatureDetail } from '@/hooks/useFeatures'
 import { ApiError } from '@/lib/api'
 import { STATUS } from './FactoryOverview'
+import { BuildSteps, CARD, CostCard, TONES } from './FeatureSide'
 import { safeLink, SafeMarkdown } from './SafeMarkdown'
+import { useFeatureActions } from './useFeatureActions'
 
 const DOCS = ['spec', 'plan', 'tasks'] as const
 const WORDS = { spec: 'description', plan: 'plan', tasks: 'task list' } as const
 const STEPS = ['Description', 'Plan', 'Task list', 'Build', 'Done']
-const CARD = 'rounded-lg border border-border-subtle bg-bg-card px-4 md:px-5 py-4'
-const TONES = {
-  needs: 'bg-needs-chip text-needs-text border-status-warning', run: 'bg-run-bg text-run-text border-accent',
-  done: 'text-done border-done', failed: 'bg-red-500/20 text-red-400 border-red-400', muted: 'text-text-muted border-border-visible',
-}
-
 const started = (f: FeatureDetail) => f.slices.some(s => !['waiting', 'ready', 'skipped'].includes(s.state))
 const progress = (f: FeatureDetail) => `${f.slices.filter(s => s.state === 'merged').length} of ${f.slices.filter(s => s.state !== 'skipped').length} steps done`
 /** What happens now, by status, when nothing more particular can be said. */
@@ -46,6 +42,12 @@ export class PlainOnError extends Component<{ plain: ReactNode; children: ReactN
   render() { return this.state.failed ? this.props.plain : this.props.children }
 }
 
+/** The server names a blocked step by its key; the page by its title. */
+const byTitle = (f: FeatureDetail) => f.blockedReason?.replace(/^step (\S+)/, (all, key) => {
+  const title = f.slices.find(s => s.key === key)?.title
+  return title ? `step “${title}”` : all
+})
+
 /** The status chip, its colour, and one line on what happens now or what the owner has to do. */
 function summary(f: FeatureDetail): [string, keyof typeof TONES, string] {
   const wait = f.waitingForOwner
@@ -53,7 +55,7 @@ function summary(f: FeatureDetail): [string, keyof typeof TONES, string] {
   if (f.status === 'paused') return ['Paused', 'muted', 'Nothing new starts for this feature while it is paused.']
   if (f.status === 'abandoned') return ['Dropped', 'muted', 'This feature was dropped.']
   if (f.status === 'superseded') return ['Replaced', 'muted', 'A newer feature replaced this one.']
-  if (wait?.kind === 'blocked') return ['Needs you', 'needs', `Blocked: ${f.blockedReason ?? 'something is stuck until you look at it'}.`]
+  if (wait?.kind === 'blocked') return ['Needs you', 'needs', `Blocked: ${byTitle(f) ?? 'something is stuck until you look at it'}.`]
   // The API says `approve` with open questions too, but approval is refused until they are answered.
   if (wait?.kind === 'answer_questions' || ((wait?.kind === 'approve' || f.documents?.changed) && f.documents?.questions?.length)) {
     return ['Needs you', 'needs', 'Answer the open questions in the description before you approve.']
@@ -87,6 +89,7 @@ function current(f: FeatureDetail) {
 
 export function FeaturePage({ id, gitOrigin }: { id: string; gitOrigin: string | null }) {
   const { data: f, error, mutate } = useFeature(id)
+  const actions = useFeatureActions(id, f, () => mutate())
   const back = <Link href="/factory" className="inline-flex items-center min-h-11 md:min-h-0 text-text-muted hover:text-text-primary">Factory</Link>
   const shell = (children: React.ReactNode) => <div className="px-4 py-4 md:px-8 md:py-7"><div className="max-w-[1104px] mx-auto grid grid-cols-[minmax(0,1fr)] gap-4 md:gap-6">{children}</div></div>
   if (error instanceof ApiError && error.status === 404) return shell(
@@ -105,6 +108,7 @@ export function FeaturePage({ id, gitOrigin }: { id: string; gitOrigin: string |
   const at = current(f)
   const link = safeLink(f.waitingForOwner?.url, gitOrigin)
   const doc = f.documents
+  const asked = actions.asks.length
   return shell(
     <>
       <nav aria-label="You are here" className="text-[13px] wrap-anywhere">{back}<span className="hidden md:inline text-text-secondary"> / {f.title}</span></nav>
@@ -127,33 +131,45 @@ export function FeaturePage({ id, gitOrigin }: { id: string; gitOrigin: string |
               </span>
               <span className={cn('min-w-0 text-sm', i !== at && 'sr-only md:not-sr-only')}>
                 <span className="block font-medium text-text-primary">{name}</span>
-                <span className="block text-xs text-text-muted">{state}</span>
+                {!i && !done && asked > 0
+                  ? <span className="block text-xs text-status-warning">{asked} {asked === 1 ? 'question' : 'questions'} open</span>
+                  : <span className="block text-xs text-text-muted">{state}</span>}
               </span>
             </li>
           )
         })}
       </ol>
-      {f.documentsError && <p role="alert" className={cn(CARD, 'text-sm text-red-400')}>The text cannot be shown: {f.documentsError}.</p>}
-      {!f.documentsError && !doc && <p className={cn(CARD, 'text-sm text-text-muted')}>Nothing has been written yet.</p>}
-      {doc?.files.map((file, i) => {
-        const asIs = <pre className="whitespace-pre-wrap wrap-anywhere font-mono text-[13px] text-text-primary">{file.content}</pre>
-        const unwritten = !i && ['requested', 'running'].includes(f.stages[doc.stage]?.state ?? 'requested')
-        const note = file.problem === 'missing' ? (unwritten ? 'Not written yet.' : 'This file is missing.')
-          : file.problem ? 'This file cannot be shown here.' : !file.content?.trim() ? 'This file is empty.' : null
-        return (
-          <section key={file.path} className={cn(CARD, 'min-w-0')}>
-            <h2 className="mb-3 text-base font-semibold text-text-primary wrap-anywhere">{i ? file.path.split('/').slice(2).join('/') : `The ${WORDS[doc.stage]}`}</h2>
-            {!i && doc.errors.length > 0 && (
-              <ul className="mb-3 text-sm text-red-400 wrap-anywhere">
-                {doc.errors.map((e, n) => <li key={n}>{e.replace(/slice/g, 'step').replace(/Slice/g, 'Step').replace(/repo-relative/g, 'project-relative')}</li>)}
-              </ul>
-            )}
-            {note ? <p className="text-sm text-text-muted">{note}</p>
-              : file.path.endsWith('.md') && !tooCostly(file.content!) ? <PlainOnError key={file.content} plain={asIs}><SafeMarkdown text={file.content!} gitOrigin={gitOrigin} /></PlainOnError>
-                : asIs}
-          </section>
-        )
-      })}
+      <div className="grid grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_336px] items-start gap-4 lg:gap-6">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-4 md:gap-6">
+          {f.documentsError && <p role="alert" className={cn(CARD, 'text-sm text-red-400')}>The text cannot be shown: {f.documentsError}.</p>}
+          {!f.documentsError && !doc && <p className={cn(CARD, 'text-sm text-text-muted')}>Nothing has been written yet.</p>}
+          {actions.questions}
+          {(started(f) || (at >= 3 && f.status !== 'planned')) && <BuildSteps f={f} />}
+          {doc?.files.map((file, i) => {
+            const asIs = <pre className="whitespace-pre-wrap wrap-anywhere font-mono text-[13px] text-text-primary">{file.content}</pre>
+            const unwritten = !i && ['requested', 'running'].includes(f.stages[doc.stage]?.state ?? 'requested')
+            const note = file.problem === 'missing' ? (unwritten ? 'Not written yet.' : 'This file is missing.')
+              : file.problem ? 'This file cannot be shown here.' : !file.content?.trim() ? 'This file is empty.' : null
+            return (
+              <section key={file.path} className={cn(CARD, 'min-w-0')}>
+                <h2 className="mb-3 text-base font-semibold text-text-primary wrap-anywhere">{i ? file.path.split('/').slice(2).join('/') : `The ${WORDS[doc.stage]}`}</h2>
+                {!i && doc.errors.length > 0 && (
+                  <ul className="mb-3 text-sm text-red-400 wrap-anywhere">
+                    {doc.errors.map((e, n) => <li key={n}>{e.replace(/slice/g, 'step').replace(/Slice/g, 'Step').replace(/repo-relative/g, 'project-relative')}</li>)}
+                  </ul>
+                )}
+                {note ? <p className="text-sm text-text-muted">{note}</p>
+                  : file.path.endsWith('.md') && !tooCostly(file.content!) ? <PlainOnError key={file.content} plain={asIs}><SafeMarkdown text={file.content!} gitOrigin={gitOrigin} asks={i ? undefined : actions.asks} /></PlainOnError>
+                    : asIs}
+              </section>
+            )
+          })}
+        </div>
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:sticky lg:top-6 lg:max-h-[calc(100dvh-8.5rem)] lg:overflow-y-auto">
+          {actions.decide}
+          <CostCard f={f} gitOrigin={gitOrigin} />
+        </div>
+      </div>
     </>,
   )
 }
