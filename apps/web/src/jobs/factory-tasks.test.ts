@@ -519,14 +519,14 @@ describe('factory gate sync', () => {
     expect([asked('t1'), gateAsked().length, ...gateOf('t1')]).toEqual([3, 1, 'captured'])
   })
 
-  it('asks again at once for a failed gate when the list sends the task again', async () => {
-    pages.set('', open('c1'))
-    gates.set('t1', [500, {}])
-    await run()
-    gates.clear()
-    pages.set('c1', open('c2'))
+  it('asks again for a gate when the list sends the task again: at once, or with the re-read of a skipped task', async () => {
+    pages.set('', open('c1')); gates.set('t1', [500, {}])
+    await run(); gates.clear(); pages.set('c1', open('c2'))
     await later()
     expect([gateAsked().length, ...gateOf('t1')]).toEqual([2, 'captured'])
+    pages.set('c2', { ...open('c3'), tasks: [task('t1', { gate_state: 'open', repo: 'poison' })] })
+    await later(); await later(); await later(); await after(2 * HOUR)
+    expect([cursor(), gateAsked().length]).toEqual(['c3', 3])
   })
 
   it.each([['nothing', undefined, 'lost'], ['a live entry', null, 'captured'], ['only purged entries', 'then', 'purged']])(
