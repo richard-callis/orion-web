@@ -10,7 +10,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/auth'
 import { prisma } from '@/lib/db'
 import { isRunnable } from '@/lib/security/action-service'
-import { INTERRUPTED, containmentRowId, interruptedBefore, isInterrupted } from '@/lib/security/containment-action'
+import { INTERRUPTED, containmentRowId, isInterrupted, openRequestsWhere } from '@/lib/security/containment-action'
 
 export const dynamic = 'force-dynamic'
 
@@ -50,14 +50,9 @@ export async function GET(req: NextRequest) {
     },
   })
 
-  // A run cut off by a restart left its request 'approved': it still needs a person.
-  const cutOff = await prisma.actionAudit.findMany({
-    where: { id: { startsWith: containmentRowId('') }, status: 'attempting', updatedAt: { lt: interruptedBefore() } },
-    select: { id: true },
-  })
   const containment = await prisma.containmentRequest.findMany({
     where: {
-      OR: [{ status: 'pending' }, { status: 'approved', id: { in: cutOff.map(r => r.id.slice(containmentRowId('').length)) } }],
+      ...await openRequestsWhere(),
       ...(envId ? { incident: { environmentId: envId } } : {}),
     },
     orderBy: { createdAt: 'asc' },

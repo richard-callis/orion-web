@@ -38,11 +38,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         actionType: 'containment_reject',
         target: request.incidentId,
         tier: 'approve',
-        proposedBy: request.requestedBy,
-        approvedBy: admin.id,
+        proposedBy: 'warden',
+        approvedBy: admin.username,
         status: 'denied',
         payload: { containmentRequestId: id, justification: request.justification } as any,
-        result: `Containment rejected by ${admin.id}`,
+        result: `Containment rejected by ${admin.username}`,
       },
     })
 

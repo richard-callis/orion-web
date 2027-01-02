@@ -7,6 +7,7 @@ type Row = Record<string, any>
 const m = vi.hoisted(() => ({
   request: {} as Record<string, any>,
   row: null as Record<string, any> | null,
+  audit: null as Record<string, any> | null,
   tier: 'auto',
   requireAdmin: vi.fn(),
   contain: vi.fn(),
@@ -37,7 +38,7 @@ vi.mock('@/lib/db', () => {
       findUnique: async () => m.row && { ...m.row },
       findFirst: async ({ where }: Row) => (m.row?.status === where.status ? m.row : null),
       // Only the request's own row is kept; reject also writes a separate audit row.
-      create: async ({ data }: Row) => (data.id ? (m.row = { ...data, updatedAt: new Date() }) : data),
+      create: async ({ data }: Row) => (data.id ? (m.row = { ...data, updatedAt: new Date() }) : (m.audit = data)),
       update: async ({ data }: Row) => Object.assign(m.row!, data, { updatedAt: new Date() }),
       upsert: async ({ create, update }: Row) => (m.row = m.row ? { ...m.row, ...update } : create),
       updateMany: async ({ where, data }: Row) => {
@@ -73,7 +74,7 @@ const block = () => ask('crowdsec_decision_create', '10.0.0.9')
 beforeEach(() => {
   vi.resetAllMocks()
   vi.stubEnv('NEXTAUTH_URL', 'http://10.0.0.5')
-  for (const name of ['NEXT_PUBLIC_APP_URL', 'ORION_CALLBACK_URL', 'MANAGEMENT_IP']) vi.stubEnv(name, '')
+  for (const name of ['NEXT_PUBLIC_APP_URL', 'ORION_CALLBACK_URL', 'ORION_PUBLIC_URL', 'MANAGEMENT_IP']) vi.stubEnv(name, '')
   m.requireAdmin.mockResolvedValue({ id: 'u1', username: 'admin' })
   m.run.mockResolvedValue({ success: true, result: 'blocked' })
   m.tier = 'auto'
@@ -180,6 +181,7 @@ describe('containment with a runnable action', () => {
 
   it.each([
     ['MANAGEMENT_IP', '10.0.0.9', 'an address of Orion'],
+    ['ORION_PUBLIC_URL', 'https://10.0.0.9', 'an address of Orion'],
     ['ORION_CALLBACK_URL', 'http://10.0.0.9:3000', 'an address of Orion'],
     // A label over 63 characters never resolves, whatever the resolver does.
     ['ORION_CALLBACK_URL', `http://${'a'.repeat(64)}.example.com`, 'could not check'],
@@ -201,7 +203,7 @@ describe('containment with a runnable action', () => {
   it.each([
     ['crowdsec_decision_create', 'host-1'], ['crowdsec_decision_create', '10.0.0.0/8'],
     ['crowdsec_decision_create', '10.0.0.5'], ['crowdsec_decision_create', '10.0.0.6'], ['investigate', '10.0.0.9'],
-    ...['0.0.0.0', '127.0.0.1', '169.254.1.1', '224.0.0.1', '::', '::1', 'fe80::1', 'ff02::1', '::ffff:192.0.2.1']
+    ...['0.0.0.0', '127.0.0.1', '169.254.1.1', '224.0.0.1', '::', '::1', 'fe80::1', 'ff02::1', '::ffff:192.0.2.1', '64:ff9b::192.0.2.1']
       .map(ip => ['crowdsec_decision_create', ip]),
   ])('refuses %s on %s', async (actionType, target) => {
     expect(await ask(actionType, target)).toMatch(/^Error: /)
@@ -235,6 +237,8 @@ describe('containment without a runnable action (also every old request)', () =>
   it('reject only records the decision, once', async () => {
     m.row = { id: 'containment-c1', status: 'failed', result: 'boom' }
     expect((await call(reject)).code).toBe(200)
+    expect(m.row).toMatchObject({ status: 'denied' })
+    expect(m.audit).toMatchObject({ proposedBy: 'warden', approvedBy: 'admin', result: 'Containment rejected by admin' })
     expect((await call(reject)).code).toBe(409)
     expect(m.contain).not.toHaveBeenCalled()
     expect(JSON.parse(await tool('siem_check_containment_status', { requestId: 'c1' }))).toMatchObject({ status: 'rejected', result: null })

@@ -1,5 +1,5 @@
 /** The dashboard's approvals badge and tab count everything /security/approvals lists. */
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const m = vi.hoisted(() => {
   const empty = async () => [] as unknown[]
@@ -29,6 +29,7 @@ vi.mock('@/lib/db', () => ({
 
 import { GET } from './route'
 
+beforeEach(() => { vi.clearAllMocks() })
 afterEach(() => { vi.unstubAllEnvs() })
 
 describe('GET /api/monitoring/security/overview — pending approvals', () => {
@@ -37,12 +38,20 @@ describe('GET /api/monitoring/security/overview — pending approvals', () => {
     const body = await (await GET()).json()
     const where = { status: 'pending', tier: { in: ['approve', 'escalate'] } }
     expect(m.actionCount).toHaveBeenCalledWith({ where })
-    expect(m.actionFindMany.mock.calls[0]?.[0]).toMatchObject({ where })
-    expect(m.containmentCount).toHaveBeenCalledWith({ where: { status: 'pending' } })
+    expect(m.actionFindMany).toHaveBeenCalledWith(expect.objectContaining({ where }))
+    expect(m.containmentCount.mock.calls[0]?.[0]).toMatchObject({ where: { OR: expect.arrayContaining([{ status: 'pending' }]) } })
     expect(body.pendingApprovals).toBe(2)
     expect(body.pendingApprovalsList).toMatchObject([
       { id: 'c1', actionType: 'isolate_host', target: 'inc-1' },
       { id: 'a1', actionType: 'firewall_block', target: '10.0.0.0/16' },
     ])
+  })
+
+  it('counts and lists a request whose run was interrupted', async () => {
+    m.actionFindMany.mockResolvedValueOnce([{ id: 'containment-c3' } as never])
+    await GET()
+    const where = { OR: [{ status: 'pending' }, { status: 'approved', id: { in: ['c3'] } }] }
+    expect(m.containmentCount).toHaveBeenCalledWith({ where })
+    expect(m.containmentFindMany).toHaveBeenCalledWith(expect.objectContaining({ where }))
   })
 })
