@@ -67,6 +67,8 @@ describe('factory measures', () => {
   it('covers missing costs and verdicts, no gate or pull request, the period, an approval merged later and the repo', () => {
     const one = (over: Partial<Task> = {}, rows: Partial<Rows> = {}) => measure([task('a', over)], rows, 1)[0]
     expect([one({ attemptCount: null }), one({ attemptCount: 0 }, { attempts: [] })].map(c => c.costPerMergedPr.noData)).toEqual([1, 1])
+    expect(one({ gateState: 'stuck', attemptCount: 0 }, { attempts: [] }).neverMerged).toEqual({ usd: null, of: 0, noData: 1 })
+    expect(one({ createdAt: null }).hoursPerMergedPr).toEqual({ median: null, of: 0, noData: 1 })
     expect(one({}, { rounds: [verdict('a', null)] }).firstPass).toMatchObject({ passed: 0, unknown: 1 })
     expect(one({ gateState: null, state: 'failed' }).tasks).toMatchObject({ failed: 1, done: 0 })
     expect(one({ gateState: null, prUrl: null })).toMatchObject({ tasks: { done: 1 }, pullRequests: { unknown: 0 }, neverMerged: { of: 0 } })
@@ -74,7 +76,7 @@ describe('factory measures', () => {
     expect(pair({}, { finishedAt: at(30) }).pullRequests.merged).toBe(0)
     expect(pair({ gateState: 'approved' }, {}).tasks).toMatchObject({ merged: 2, waiting: 0 })
     expect(pair({ gateState: 'closed' }, { originTask: 'a', role: 'review', gateState: 'cancelled' })).toMatchObject({ pullRequests: { unknown: 0 }, neverMerged: { of: 1 } })
-    expect(measure([task('a'), task('b', { repo: 'o/s' })])).toHaveLength(2)
+    expect(measure([task('a'), task('b', { repo: 'o/s' }), task('c', { profile: 'q' })])).toHaveLength(3)
   })
 
   it('reads the period of the settings in nine queries, without any text column', async () => {

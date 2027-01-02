@@ -93,8 +93,8 @@ export function factoryMeasures(rows: Rows, { from, to, minTasks }: { from: Date
   }
   const taskCost = (t: Task) => {
     const own = attempts.get(t.id) ?? []
-    // Marked to be read again, fewer rows than the dispatcher counted, or none for finished work: the sum would be too low.
-    if ((t.completeness as { reread?: string } | null)?.reread || t.attemptCount === null || own.length < t.attemptCount || (!own.length && ['approved', 'merged', 'done'].includes(outcomeOf(t)))) return null
+    // Marked to be read again, fewer rows than the dispatcher counted, or none for work that ran: the sum would be too low.
+    if ((t.completeness as { reread?: string } | null)?.reread || t.attemptCount === null || own.length < t.attemptCount || (!own.length && (t.gateRound > 0 || ['approved', 'merged', 'done', 'stuck'].includes(outcomeOf(t))))) return null
     return sum(own.map(a => a.costUsd))
   }
   // One unit per pull request; without one, per task. A helper goes with the task it worked for.
