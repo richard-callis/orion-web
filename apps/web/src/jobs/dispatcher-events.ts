@@ -26,7 +26,7 @@ import { getSetting } from '@/lib/settings-registry'
 import { isStopping } from '@/worker/state'
 
 const WAIT_S = 25
-const MAX_BYTES = 16 * 1024 * 1024
+export const MAX_BYTES = 16 * 1024 * 1024
 const MAX_BATCHES = 50 // per run; the next tick carries on
 const MAX_BACKOFF_MS = 5 * 60_000
 const CURSOR = /^(.{1,200}):\d{1,18}$/
@@ -55,20 +55,40 @@ function clean(v: unknown): string {
 }
 
 /** ISO string or epoch (seconds or ms); null rather than a made-up time. */
-function parseTime(v: unknown): Date | null {
+export function parseTime(v: unknown): Date | null {
   const d = new Date(typeof v === 'number' ? (v < 1e12 ? v * 1000 : v) : typeof v === 'string' ? v : NaN)
   return d.getUTCFullYear() >= 1970 && d.getUTCFullYear() <= 9999 ? d : null
+}
+
+/** Cleaned, then scrubbed, then capped: dropping a NUL or cutting first could hide a secret from the patterns. */
+export const scrubber = (secrets: string[], found: { count: number }) => (v: unknown, max = 500): string => {
+  const { text, count } = scrubSecrets(clean(v), secrets)
+  found.count += count
+  return text.length > max ? clean(`${text.slice(0, max)}…[truncated]`) : text
+}
+
+export const retryAfterMs = (res: Response) => Math.min(Math.max(Number(res.headers.get('retry-after')) || 0, 0) * 1000, MAX_BACKOFF_MS)
+export const backoffMs = (failures: number) => Math.min(5000 * 2 ** failures, MAX_BACKOFF_MS)
+
+/** Checked here because fetch's own error quotes the URL, password included. */
+export function checkUrl(url: string): void {
+  let parsed: URL | undefined
+  try { parsed = new URL(url) } catch { /* reported below, without the value */ }
+  if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+    throw new Error('DISPATCHER_EVENTS_URL must be an http(s) URL without credentials')
+  }
+}
+
+export function failureText(e: unknown, token: string): string {
+  const cause = e instanceof Error && e.cause instanceof Error ? ` (${(e.cause as { code?: string }).code ?? ''} ${e.cause.message})` : ''
+  // Scrub the token before capping, so a cut can't leave part of it.
+  return `${e}${cause}`.split(token).join('[REDACTED]').slice(0, 1000)
 }
 
 function toRow(stream: string, raw: unknown, secrets: string[], found: { count: number }) {
   const e = (raw ?? {}) as Record<string, unknown>
   if (typeof e.seq !== 'number' || !Number.isSafeInteger(e.seq) || e.seq < 0) return null
-  // Cleaned, then scrubbed, then capped: dropping a NUL or cutting first could hide a secret from the patterns.
-  const scrubbed = (v: unknown, max = 500) => {
-    const { text, count } = scrubSecrets(clean(v), secrets)
-    found.count += count
-    return text.length > max ? clean(`${text.slice(0, max)}…[truncated]`) : text
-  }
+  const scrubbed = scrubber(secrets, found)
   return {
     stream, seq: BigInt(e.seq), at: parseTime(e.at),
     taskId: scrubbed(e.task_id), repo: scrubbed(e.repo), branch: scrubbed(e.branch), profile: scrubbed(e.profile), kind: scrubbed(e.kind),
@@ -78,7 +98,7 @@ function toRow(stream: string, raw: unknown, secrets: string[], found: { count: 
 }
 
 // A Prisma message ends with the reason, after a code excerpt; for an unreachable database it can be missing, leaving only the code.
-function describeDbError(e: unknown): string {
+export function describeDbError(e: unknown): string {
   if (!(e instanceof Error)) return 'unknown error'
   const code = (e as { code?: string }).code ?? ''
   return `${code} ${e.message.trim().split('\n').at(-1)}`.slice(0, 500)
@@ -138,7 +158,7 @@ async function step(url: string, token: string): Promise<boolean> {
     redirect: 'error',
     signal: AbortSignal.timeout((WAIT_S + 15) * 1000),
   })
-  const retryMs = Math.min(Math.max(Number(res.headers.get('retry-after')) || 0, 0) * 1000, MAX_BACKOFF_MS)
+  const retryMs = retryAfterMs(res)
   if (res.status !== 200) {
     notBefore = Date.now() + retryMs
     await res.body?.cancel()
@@ -238,12 +258,7 @@ export async function runDispatcherEvents(): Promise<void> {
   }
   if (!(await captureOn()) || Date.now() < notBefore) return
   try {
-    // Checked here because fetch's own error quotes the URL, password included.
-    let parsed: URL | undefined
-    try { parsed = new URL(url) } catch { /* reported below, without the value */ }
-    if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
-      throw new Error('DISPATCHER_EVENTS_URL must be an http(s) URL without credentials')
-    }
+    checkUrl(url)
     if (Date.now() >= nextCatchUp) await catchUp(url, token)
     for (let i = 0; i < MAX_BATCHES && !isStopping() && await captureOn(); i++) {
       const more = await step(url, token)
@@ -251,9 +266,7 @@ export async function runDispatcherEvents(): Promise<void> {
       if (!more) break
     }
   } catch (e) {
-    notBefore = Math.max(notBefore, Date.now() + Math.min(5000 * 2 ** failures++, MAX_BACKOFF_MS))
-    const cause = e instanceof Error && e.cause instanceof Error ? ` (${(e.cause as { code?: string }).code ?? ''} ${e.cause.message})` : ''
-    // Scrub the token before capping, so a cut can't leave part of it.
-    console.error(`[dispatcher-events] failed: ${`${e}${cause}`.split(token).join('[REDACTED]').slice(0, 1000)}`)
+    notBefore = Math.max(notBefore, Date.now() + backoffMs(failures++))
+    console.error(`[dispatcher-events] failed: ${failureText(e, token)}`)
   }
 }
