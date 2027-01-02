@@ -6,6 +6,7 @@ import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { scrubSecrets } from '@/lib/redact'
 import { ACTION_LABELS } from '@/lib/security/action-labels'
+import { INTERRUPTED, openRequestsWhere } from '@/lib/security/containment-action'
 import { waitingForOwner, type WaitingForOwner } from '@/lib/specs/waiting'
 
 export type Kind = 'security' | 'plan' | 'factory' | 'tool' | 'tool_request' | 'limit'
@@ -18,9 +19,9 @@ export interface Caller { id: string; role: string }
  */
 export const pendingActionsWhere = (envId?: string | null): Prisma.ActionAuditWhereInput =>
   ({ ...(envId ? { environmentId: envId } : {}), status: 'pending', tier: { in: ['approve', 'escalate'] } })
-/** Containment requests awaiting an admin; the environment is their incident's. */
-export const pendingContainmentWhere = (envId?: string | null): Prisma.ContainmentRequestWhereInput =>
-  ({ status: 'pending', ...(envId ? { incident: { environmentId: envId } } : {}) })
+/** Open containment requests (pending, or cut off by a restart); the environment is their incident's. */
+export const pendingContainmentWhere = async (envId?: string | null): Promise<Prisma.ContainmentRequestWhereInput> =>
+  ({ ...await openRequestsWhere(), ...(envId ? { incident: { environmentId: envId } } : {}) })
 export const PENDING_TOOLS = { status: 'pending' } satisfies Prisma.McpToolWhereInput
 export const PENDING_TOOL_REQUESTS = { status: 'pending' } satisfies Prisma.ToolApprovalRequestWhereInput
 
@@ -49,10 +50,10 @@ export async function securityItems(): Promise<Item[]> {
       where: pendingActionsWhere(),
       select: { id: true, actionType: true, proposedBy: true, createdAt: true, incident: { select: { severity: true } } },
     }),
-    prisma.containmentRequest.findMany({
-      where: pendingContainmentWhere(),
-      select: { id: true, action: true, createdAt: true, incident: { select: { severity: true } } },
-    }),
+    pendingContainmentWhere().then(where => prisma.containmentRequest.findMany({
+      where,
+      select: { id: true, action: true, status: true, createdAt: true, incident: { select: { severity: true } } },
+    })),
   ])
   return [
     ...actions.map(a => ({
@@ -63,7 +64,8 @@ export async function securityItems(): Promise<Item[]> {
     ...containment.map(c => ({
       id: c.id, kind: 'security' as const, since: c.createdAt, href: '/security/approvals',
       title: `Containment request: ${words(c.action)}`,
-      detail: `Incident severity ${c.incident.severity} of 100.`,
+      // An open request that is already 'approved' is one whose run was cut off.
+      detail: `Incident severity ${c.incident.severity} of 100.${c.status === 'approved' ? ` ${INTERRUPTED}.` : ''}`,
     })),
   ]
 }

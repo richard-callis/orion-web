@@ -2,8 +2,9 @@
  * GET /api/monitoring/security/approvals
  *
  * List everything that waits for an admin's decision: pending actions of tier
- * 'approve' or 'escalate', and pending containment requests. All environments
- * unless ?env= names one. The oldest 100 of each; `truncated` says there are more.
+ * 'approve' or 'escalate', and containment requests that are pending or whose run
+ * was interrupted. All environments unless ?env= names one. The oldest 100 of
+ * each; `truncated` says there are more.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -11,6 +12,7 @@ import { requireAdmin } from '@/lib/auth'
 import { prisma } from '@/lib/db'
 import { pendingActionsWhere, pendingContainmentWhere } from '@/lib/needs-you/sources'
 import { isRunnable } from '@/lib/security/action-service'
+import { INTERRUPTED, containmentRowId, isInterrupted } from '@/lib/security/containment-action'
 
 export const dynamic = 'force-dynamic'
 
@@ -45,7 +47,7 @@ export async function GET(req: NextRequest) {
   })
 
   const containment = await prisma.containmentRequest.findMany({
-    where: pendingContainmentWhere(envId),
+    where: await pendingContainmentWhere(envId),
     orderBy: { createdAt: 'asc' },
     take: 101,
     select: {
@@ -71,10 +73,27 @@ export async function GET(req: NextRequest) {
   const agents = await prisma.agent.findMany({ where: { id: { in: requesters } }, select: { id: true, name: true } })
   const agentNames = new Map(agents.map(a => [a.id, a.name]))
 
+  const rows = await prisma.actionAudit.findMany({
+    where: { id: { in: shownContainment.map(c => containmentRowId(c.id)) } },
+    select: { id: true, actionType: true, target: true, tier: true, status: true, result: true, payload: true, environmentId: true, updatedAt: true },
+  })
+  const byId = new Map(rows.map(r => [r.id, r]))
+  // What approving would run (null: it has to be done by hand), and why the last try failed.
+  const execution = (requestId: string) => {
+    const row = byId.get(containmentRowId(requestId))
+    return {
+      run: row && isRunnable(row.actionType, row.environmentId)
+        ? { actionType: row.actionType, target: row.target, tier: row.tier, duration: (row.payload as { duration?: string } | null)?.duration ?? null }
+        : null,
+      failure: row?.status === 'failed' ? row.result : row && isInterrupted(row) ? INTERRUPTED : null,
+    }
+  }
+
   return NextResponse.json({
     truncated: pending.length > shown.length || containment.length > shownContainment.length,
     containment: shownContainment.map(({ incident, ...c }) => ({
       ...c,
+      ...execution(c.id),
       requestedBy: agentNames.get(c.requestedBy) ?? c.requestedBy,
       summary: incident.rootCauseSummary,
       hostKey: incident.hostKey,

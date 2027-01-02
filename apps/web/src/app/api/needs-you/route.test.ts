@@ -93,8 +93,18 @@ describe('GET /api/needs-you', () => {
       since: at(70).toISOString(), href: '/security/approvals',
     })
     const { where, select } = h.containmentRequest.mock.calls[0][0]
-    expect(where).toEqual({ status: 'pending' })
-    expect(select).toEqual({ id: true, action: true, createdAt: true, incident: { select: { severity: true } } })
+    expect(where).toEqual({ OR: [{ status: 'pending' }, { status: 'approved', id: { in: [] } }] })
+    expect(select).toEqual({ id: true, action: true, status: true, createdAt: true, incident: { select: { severity: true } } })
+  })
+
+  it('also lists a request whose run was interrupted, and says so without its result', async () => {
+    h.actionAudit.mockImplementation(async ({ where }) => where.status === 'attempting'
+      ? [{ id: 'containment-c3', result: 'RAW GATEWAY OUTPUT' }] : [])
+    h.containmentRequest.mockResolvedValue([{ id: 'c3', action: 'isolate_host', status: 'approved', createdAt: at(70), incident: { severity: 90 } }])
+    const { body } = await get()
+    expect(h.containmentRequest.mock.calls[0][0].where.OR).toContainEqual({ status: 'approved', id: { in: ['c3'] } })
+    expect(body.items[0]).toMatchObject({ id: 'c3', detail: 'Incident severity 90 of 100. Interrupted, result unknown.' })
+    expect(JSON.stringify(body)).not.toContain('RAW GATEWAY OUTPUT')
   })
 
   it('scrubs secrets from a security title before underscores become spaces', async () => {

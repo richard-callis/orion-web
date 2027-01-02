@@ -253,9 +253,14 @@ describe('GET approvals — everything that waits for a person', () => {
   })
 
   it('filters both lists by an explicit ?env', async () => {
+    actionAudit_findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'containment-c3' }])
     await listApprovals(buildReq('http://x/api?env=env-1'))
     expect(where(actionAudit_findMany).environmentId).toBe('env-1')
-    expect(where(containmentRequest_findMany).incident).toEqual({ environmentId: 'env-1' })
+    // The filter narrows interrupted requests too.
+    expect(where(containmentRequest_findMany)).toEqual({
+      OR: [{ status: 'pending' }, { status: 'approved', id: { in: ['c3'] } }],
+      incident: { environmentId: 'env-1' },
+    })
   })
 
   it('lists pending containment requests with their environment', async () => {
@@ -264,13 +269,27 @@ describe('GET approvals — everything that waits for a person', () => {
       { id: 'c2', action: 'isolate_host', requestedBy: 'warden', incident: { environment: null } },
     ])
     agent_findMany.mockResolvedValue([{ id: 'agent-1', name: 'Warden' }])
+    const blockRow = { id: 'containment-c2', actionType: 'crowdsec_decision_create', target: '10.0.0.9', tier: 'escalate', status: 'failed', result: 'boom', payload: {}, environmentId: 'e1' }
+    // pending actions, interrupted runs, then the requests' own rows
+    actionAudit_findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([blockRow])
     const body = await (await listApprovals(buildReq('http://x/api'))).json()
-    expect(where(containmentRequest_findMany).status).toBe('pending')
+    expect(where(containmentRequest_findMany).OR).toContainEqual({ status: 'pending' })
     expect(body.containment[0]).toEqual({
       id: 'c1', action: 'isolate_host', requestedBy: 'Warden', summary: 'brute force', environment: 'lab',
-      hostKey: 'host-1', attackerKey: '10.0.0.9', severity: 80, incidentStatus: 'open',
+      hostKey: 'host-1', attackerKey: '10.0.0.9', severity: 80, incidentStatus: 'open', run: null, failure: null,
     })
-    expect(body.containment[1].requestedBy).toBe('warden')
+    expect(body.containment[1]).toMatchObject({ requestedBy: 'warden', failure: 'boom', run: { target: '10.0.0.9', tier: 'escalate' } })
+  })
+
+  it('also lists a request whose run was interrupted', async () => {
+    const row = { id: 'containment-c3', actionType: 'crowdsec_decision_create', target: '10.0.0.9', tier: 'approve', status: 'attempting', result: 'RAW GATEWAY OUTPUT', payload: {}, environmentId: 'e1', updatedAt: new Date(0) }
+    actionAudit_findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([row]).mockResolvedValueOnce([row])
+    containmentRequest_findMany.mockResolvedValue([{ id: 'c3', requestedBy: 'warden', incident: { environment: null } }])
+    const body = await (await listApprovals(buildReq('http://x/api'))).json()
+    expect(actionAudit_findMany.mock.calls[1]?.[0]).toMatchObject({ where: { status: 'attempting', updatedAt: { lt: expect.any(Date) } } })
+    expect(where(containmentRequest_findMany).OR).toContainEqual({ status: 'approved', id: { in: ['c3'] } })
+    expect(body.containment[0]).toMatchObject({ failure: 'Interrupted, result unknown', run: { target: '10.0.0.9' } })
+    expect(JSON.stringify(body)).not.toContain('RAW GATEWAY OUTPUT')
   })
 
   it.each([[100, false], [101, true]])('returns at most 100 of each and says when %i rows are cut', async (n, truncated) => {
@@ -282,7 +301,7 @@ describe('GET approvals — everything that waits for a person', () => {
   })
 
   it('marks which rows Orion can run', async () => {
-    actionAudit_findMany.mockResolvedValue([
+    actionAudit_findMany.mockResolvedValueOnce([
       { actionType: 'firewall_block', environmentId: 'env-1' },
       { actionType: 'firewall_block', environmentId: null },
       { actionType: 'suppression_add', environmentId: 'env-1' },

@@ -1226,7 +1226,7 @@ model ActionAudit {
   tier          String // tier at time of decision: "auto" | "approve" | "escalate" | "notify"
   proposedBy    String // "warden" | "system" | operator username
   approvedBy    String? // operator username who approved; null for auto/notify
-  status        String // "attempting" | "succeeded" | "failed" | "denied"
+  status        String // "requested" | "pending" | "attempting" | "succeeded" | "failed" | "denied"; 'requested': asked for in a ContainmentRequest, row id containment-<request id>
   payload       Json? // full action request payload
   result        String?       @db.Text // action outcome or error message
   createdAt     DateTime      @default(now())

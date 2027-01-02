@@ -7,7 +7,7 @@ import { apiFetch, errorMessage } from '@/lib/api'
 import { ACTION_LABELS } from '@/lib/security/action-labels'
 import { useToast } from '@/components/ui/Toast'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
-import { escalationMessage, decisionBody, needsConfirmation } from './decision'
+import { escalationMessage, decisionBody, needsConfirmation, failureText } from './decision'
 import { severityText } from '@/components/security/incident/shared'
 import { ShieldAlert, CheckCircle, XCircle, Clock, RefreshCw, AlertTriangle, Loader2 } from 'lucide-react'
 
@@ -42,6 +42,8 @@ interface Containment {
   attackerKey: string | null
   severity: number
   incidentStatus: string
+  run: { actionType: string; target: string; tier: string; duration: string | null } | null
+  failure: string | null
 }
 
 export default function SecurityApprovalsPage() {
@@ -83,13 +85,24 @@ export default function SecurityApprovalsPage() {
     }
   }
 
-  const decideContainment = async (id: string, decision: 'approve' | 'reject') => {
+  const decideContainment = async (c: Containment, decision: 'approve' | 'reject', byHand = decision === 'approve' && !c.run) => {
+    const { id } = c
+    const run = !byHand && c.run ? { ...c.run, environment: c.environment } : null
+    if (run && decision === 'approve' && needsConfirmation(run, decision) && !await confirm({
+      title: 'Confirm escalated action',
+      message: escalationMessage(run, getActionLabel(run.actionType)) + (run.duration ? `\nDuration: ${run.duration}` : ''),
+      confirmLabel: 'Run action',
+    })) return
     startActing(id)
     try {
-      await apiFetch(`/api/monitoring/security/containment/${id}/${decision}`, { method: 'POST' })
-      toast.success(decision === 'approve' ? 'Containment approved' : 'Containment rejected')
+      const res = await apiFetch<{ success?: boolean; result?: string }>(`/api/monitoring/security/containment/${id}/${decision}`, {
+        method: 'POST',
+        body: decision === 'reject' ? undefined : run ? decisionBody(run, decision, '') : { byHand: true, note: note[id] ?? '' },
+      })
+      if (res.success === false) toast.error(`The action failed, the request is still open: ${failureText(res.result ?? '')}`)
+      else toast.success(byHand ? 'Recorded as done by hand' : decision === 'approve' ? 'Containment approved' : 'Containment rejected')
     } catch (e) {
-      toast.error(`Failed to ${decision}: ${errorMessage(e)}`)
+      toast.error(`Failed to ${byHand ? 'record' : decision}: ${errorMessage(e)}`)
     } finally {
       await mutate()
       stopActing(id)
@@ -250,12 +263,26 @@ export default function SecurityApprovalsPage() {
               </div>
               <div><span className="text-text-muted">Environment: </span>{c.environment ?? 'none'}</div>
               <div><span className="text-text-muted">Requested by: </span>{c.requestedBy}</div>
+              {c.failure && <p className="text-status-error break-words">Last attempt failed: {failureText(c.failure)}</p>}
+              {(!c.run || c.failure) && (
+                <input
+                  maxLength={2000}
+                  aria-label="What you did"
+                  value={note[c.id] ?? ''}
+                  onChange={e => setNote(prev => ({ ...prev, [c.id]: e.target.value }))}
+                  placeholder="What you did (required)"
+                  className="w-full px-2 py-1.5 text-xs bg-bg-raised border border-border-subtle rounded-sm text-text-primary placeholder:text-text-muted focus:outline-hidden focus:border-accent"
+                />
+              )}
               <div className="flex items-center justify-end gap-2">
                 <span className="text-text-muted mr-auto">
-                  {c.incidentStatus === 'closed' ? 'The incident is closed: approving only records the decision. It does not run the action.' : 'Approving marks the incident contained. It does not run the action.'}
+                  {c.run
+                    ? `Approving runs ${getActionLabel(c.run.actionType)} on ${c.run.target}${c.run.duration ? ` for ${c.run.duration}` : ''}.`
+                    : 'Orion cannot run this: do it by hand, then record it with a note.'}
+                  {c.incidentStatus === 'closed' && ' The incident is closed and stays closed.'}
                 </span>
                 <button
-                  onClick={() => decideContainment(c.id, 'reject')}
+                  onClick={() => decideContainment(c, 'reject')}
                   aria-label={`Reject ${c.action} for ${c.summary || c.incidentId}`}
                   disabled={acting.has(c.id)}
                   className="flex items-center gap-1 px-3 py-1.5 rounded-sm font-medium text-status-error border border-status-error/30 hover:bg-status-error/10 transition-colors disabled:opacity-50 shrink-0"
@@ -263,13 +290,23 @@ export default function SecurityApprovalsPage() {
                   <XCircle size={12} /> Reject
                 </button>
                 <button
-                  onClick={() => decideContainment(c.id, 'approve')}
-                  aria-label={`Approve ${c.action} for ${c.summary || c.incidentId}`}
-                  disabled={acting.has(c.id)}
+                  onClick={() => decideContainment(c, 'approve')}
+                  aria-label={`${c.run ? 'Approve' : 'I have done this myself:'} ${c.action} for ${c.summary || c.incidentId}`}
+                  disabled={acting.has(c.id) || (!c.run && !note[c.id]?.trim())}
                   className="flex items-center gap-1 px-3 py-1.5 rounded-sm font-medium bg-status-healthy/15 text-status-healthy border border-status-healthy/30 hover:bg-status-healthy/25 transition-colors disabled:opacity-50 shrink-0"
                 >
-                  <CheckCircle size={12} /> Approve
+                  <CheckCircle size={12} /> {c.run ? 'Approve' : 'I have done this myself'}
                 </button>
+                {c.run && c.failure && (
+                  <button
+                    onClick={() => decideContainment(c, 'approve', true)}
+                    aria-label={`I have done this myself: ${c.action} for ${c.summary || c.incidentId}`}
+                    disabled={acting.has(c.id) || !note[c.id]?.trim()}
+                    className="flex items-center gap-1 px-3 py-1.5 rounded-sm font-medium bg-status-healthy/15 text-status-healthy border border-status-healthy/30 hover:bg-status-healthy/25 transition-colors disabled:opacity-50 shrink-0"
+                  >
+                    <CheckCircle size={12} /> I have done this myself
+                  </button>
+                )}
               </div>
             </div>
           ))}

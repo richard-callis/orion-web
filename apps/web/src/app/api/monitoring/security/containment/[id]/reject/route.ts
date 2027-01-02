@@ -1,8 +1,8 @@
 /**
  * POST /api/monitoring/security/containment/[id]/reject
  *
- * Phase 4 containment: an admin rejects a pending ContainmentRequest.
- * Idempotent — only a request still in 'pending' is transitioned.
+ * Phase 4 containment: an admin rejects a ContainmentRequest that is pending, or
+ * whose run was interrupted. Idempotent: any other request is left as it is (409).
  * The linked incident status is left unchanged.
  */
 
@@ -10,6 +10,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/auth'
 import { prisma } from '@/lib/db'
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit'
+import { claimRequest, containmentRowId } from '@/lib/security/containment-action'
 
 export const dynamic = 'force-dynamic'
 
@@ -23,14 +24,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const request = await prisma.containmentRequest.findUnique({ where: { id } })
   if (!request) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
-  // Idempotency: only transition a request that is still pending.
+  const row = await prisma.actionAudit.findUnique({ where: { id: containmentRowId(id) } })
+
+  // Idempotency: only transition a request that is still pending (or was interrupted).
   // updateMany + actionAudit.create in a single transaction — no partial state.
-  const { count } = await prisma.$transaction(async (tx) => {
-    const updateResult = await tx.containmentRequest.updateMany({
-      where: { id, status: 'pending' },
-      data: { status: 'rejected', reviewedBy: admin.id, reviewedAt: new Date() },
-    })
-    if (updateResult.count === 0) return updateResult
+  const claimed = await prisma.$transaction(async (tx) => {
+    if (!await claimRequest(tx, id, row, { status: 'rejected', reviewedBy: admin.id, reviewedAt: new Date() })) return false
+    await tx.actionAudit.updateMany({ where: { id: containmentRowId(id) }, data: { status: 'denied' } })
 
     await tx.actionAudit.create({
       data: {
@@ -38,17 +38,17 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         actionType: 'containment_reject',
         target: request.incidentId,
         tier: 'approve',
-        proposedBy: request.requestedBy,
-        approvedBy: admin.id,
+        proposedBy: 'warden',
+        approvedBy: admin.username,
         status: 'denied',
         payload: { containmentRequestId: id, justification: request.justification } as any,
-        result: `Containment rejected by ${admin.id}`,
+        result: `Containment rejected by ${admin.username}`,
       },
     })
 
-    return updateResult
+    return true
   })
-  if (count === 0) {
+  if (!claimed) {
     return NextResponse.json({ error: 'Containment request is not pending' }, { status: 409 })
   }
 

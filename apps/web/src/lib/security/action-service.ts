@@ -32,6 +32,8 @@ const GATEWAY_ERROR_PREFIXES = [
 ]
 
 function isErrorResult(result: string): boolean {
+  // A success object echoes the caller's reason, so the words in it prove nothing.
+  try { if (JSON.parse(result)?.success === true) return false } catch { /* not JSON: check the text */ }
   const lower = result.toLowerCase()
   // The gateway pretty-prints its error objects, so allow whitespace in them.
   return /^\s*\{\s*"error"/.test(result) || GATEWAY_ERROR_PREFIXES.some(p => lower.includes(p.toLowerCase()))

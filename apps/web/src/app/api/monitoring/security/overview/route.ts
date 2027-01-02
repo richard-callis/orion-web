@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/auth'
 import { prisma } from '@/lib/db'
+import { openRequestsWhere } from '@/lib/security/containment-action'
 
 export const dynamic = 'force-dynamic'
 
@@ -53,6 +54,7 @@ export async function GET() {
 
   // Pending approvals: everything /security/approvals lists, in all environments.
   const pendingApprovalWhere = { status: 'pending', tier: { in: ['approve', 'escalate'] } }
+  const containmentWhere = await openRequestsWhere()
 
   const [actionCount, pendingActions, containmentCount, pendingContainment] = await Promise.all([
     prisma.actionAudit.count({ where: pendingApprovalWhere }),
@@ -62,9 +64,9 @@ export async function GET() {
       take: 10,
       select: { id: true, actionType: true, target: true, createdAt: true },
     }),
-    prisma.containmentRequest.count({ where: { status: 'pending' } }),
+    prisma.containmentRequest.count({ where: containmentWhere }),
     prisma.containmentRequest.findMany({
-      where: { status: 'pending' },
+      where: containmentWhere,
       orderBy: { createdAt: 'desc' },
       take: 10,
       select: { id: true, action: true, incidentId: true, createdAt: true },
